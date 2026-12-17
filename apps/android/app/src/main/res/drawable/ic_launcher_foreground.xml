@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 向量圖示替代 PNG foreground（首次上傳二進位未進 repo 時建置不失敗） -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M42,30 L74,48 L42,66 Z" />
+    <path android:fillColor="#22D3EE"
+        android:pathData="M30,74 h48 a4,4 0 0,1 4,4 a4,4 0 0,1 -4,4 h-48 a4,4 0 0,1 -4,-4 a4,4 0 0,1 4,-4 z" />
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M38,88 h32 a3,3 0 0,1 3,3 a3,3 0 0,1 -3,3 h-32 a3,3 0 0,1 -3,-3 a3,3 0 0,1 3,-3 z" />
+    <path android:fillColor="#FB7185"
+        android:pathData="M78,24 m-5,0 a5,5 0 1,0 10,0 a5,5 0 1,0 -10,0" />
+</vector>

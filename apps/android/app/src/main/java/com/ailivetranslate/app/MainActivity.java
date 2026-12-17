@@ -1,0 +1,2496 @@
+package com.ailivetranslate.app;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.ActivityInfo;
+import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
+import android.media.AudioFormat;
+import android.media.AudioManager;
+import android.media.AudioRecord;
+import android.media.MediaRecorder;
+import android.media.AudioPlaybackCaptureConfiguration;
+import android.media.projection.MediaProjection;
+import android.media.projection.MediaProjectionManager;
+import android.os.Build;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.speech.RecognitionListener;
+import android.speech.RecognizerIntent;
+import android.speech.SpeechRecognizer;
+import android.text.InputType;
+import android.util.Base64;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.view.WindowManager;
+import android.view.View;
+import android.view.ViewGroup;
+import android.webkit.WebChromeClient;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
+import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.ScrollView;
+import android.widget.Spinner;
+import android.widget.TextView;
+import android.widget.Toast;
+import android.widget.VideoView;
+
+import com.google.mlkit.common.model.DownloadConditions;
+import com.google.mlkit.nl.translate.TranslateLanguage;
+import com.google.mlkit.nl.translate.Translation;
+import com.google.mlkit.nl.translate.Translator;
+import com.google.mlkit.nl.translate.TranslatorOptions;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+// 愛翻譯（AI 翻譯）Android App（原 AI 直播自動翻譯，v1.5.9 改名，功能邏輯不變）
+// v1.5 新模式「內部音訊（推薦）」設為預設：MediaProjection 擷取本 App 播放音訊
+//   （AudioPlaybackCaptureConfiguration，USAGE_MEDIA/GAME/UNKNOWN，前景服務
+//   mediaProjection 類型），不用麥克風、不搶音訊焦點，解決 v1.4 辨識服務搶焦點
+//   中斷播放問題。裝置辨識用 whisper.cpp 原生庫（libwhisper_jni.so），模型首次
+//   使用下載到 App 私有目錄：預設 tiny-q5_1 量化版（約 31MB，確保中階機即時，
+//   如紅米 Note 10 5G Dimensity 700），base-q5_1（約 57MB）/small-q5_1（約
+//   181MB）為進階選項，設定頁標示此機型可能跟不上直播。16kHz 切塊＋VAD 跳
+//   靜音，原文→ML Kit 翻譯繁中疊加。狀態列顯示每塊辨識耗時與是否落後
+//   （耗時>音訊長度），持續落後自動提示切 tiny。效能模式省電/平衡/效能
+//   對應辨識執行緒 2/4/6（不超過裝置核心數）。
+// 三種模式：
+//  1) 裝置端（預設，免後端免金鑰）：Android 原生 SpeechRecognizer 麥克風辨識
+//     （辨識服務由裝置提供，可能走網路如 Google 服務，不宣稱完全離線）
+//     + ML Kit Translate 裝置端翻譯（語言模型首次使用需下載，約 30MB/語言，
+//     下載後在裝置上翻譯）。目標繁中對應 ML Kit 代碼 "zh"（中文模型，
+//     輸出可能偏簡體用字）。
+//  2) 本地版串流（不用麥克風）：呼叫 Windows 本地版
+//     /api/extension/stream/* 端點，本地版抓串流音訊辨識翻譯，App 輪詢字幕。
+//  3) 麥克風→後端（既有）：麥克風切塊送使用者自備後端（本地版區網或
+//     OpenAI 相容端點）。
+// v1.4：修復裝置端辨識時播放被中斷——App 先以 MAY_DUCK 取得音訊焦點且
+//   willPauseWhenDucked=false，焦點變化不暫停播放；WebView/HLS 播放守護
+//   每秒檢查，非使用者暫停時自動 play() 恢復並計數顯示；辨識重啟間隔拉長
+//   減少頻繁搶焦點。仍反覆中斷時引導改用本地版串流（不用麥克風）。
+// 誠實邊界：本 App 不能直接連 Muse（空間無公開 API）；不能擷取其他 App 的音訊。
+public class MainActivity extends Activity {
+    private static final String[] LANG_CODES = {"zh-TW","zh-CN","en","ja","ko","es","fr","de","vi","th","id"};
+    private static final String[] LANG_NAMES = {"繁體中文","簡體中文","English","日本語","한국어","español","français","Deutsch","tiếng Việt","ภาษาไทย","Bahasa Indonesia"};
+    private static final String[] BACKENDS = {"未設定（不會產生字幕）","Windows 本地版（區網）","OpenAI 相容端點（自備金鑰）"};
+    private static final String[] MODES = {"內部音訊（推薦）","裝置端麥克風（免設定）","本地版串流（不用麥克風）","麥克風→後端（既有）"};
+    private static final int MODE_INTERNAL = 0, MODE_DEVICE = 1, MODE_STREAM = 2, MODE_BACKEND = 3;
+    // Whisper 量化模型（首次使用下載，存 App 私有目錄）
+    private static final String[] WHISPER_MODELS = {"tiny-q5_1","base-q5_1","small-q5_1"};
+    private static final String[] WHISPER_MODEL_NAMES = {
+        "tiny 量化 q5（快速，預設，約 31MB）",
+        "base 量化 q5（平衡，約 57MB，紅米 Note 10 5G 等中階機可能跟不上直播）",
+        "small 量化 q5（準確，約 181MB，中階機很可能跟不上直播）"};
+    private static final long[] WHISPER_MODEL_BYTES = {32152673L, 59707625L, 190085487L};
+    private static final String WHISPER_MODEL_BASE_URL =
+        "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-";
+    private static final String[] PERF_NAMES = {"省電（2 執行緒，預設，優先保播放流暢）","平衡（4 執行緒）","效能（6 執行緒）"};
+    private static final int[] PERF_THREADS = {2, 4, 6};
+    private static final int REQ_PROJECTION = 2;
+    // 來源語言：辨識用 BCP-47 標籤（"" = 自動/裝置預設），BASE 為翻譯/後端用代碼
+    private static final String[] SRC_TAGS = {"","en-US","ja-JP","ko-KR","zh-TW","zh-CN","es-ES","fr-FR","de-DE","vi-VN","th-TH","id-ID"};
+    private static final String[] SRC_BASE = {"auto","en","ja","ko","zh-TW","zh-CN","es","fr","de","vi","th","id"};
+    private static final String[] SRC_NAMES = {"自動（裝置預設語言）","English","日本語","한국어","中文（繁體）","中文（簡體）","español","français","Deutsch","tiếng Việt","ภาษาไทย","Bahasa Indonesia"};
+
+    private SharedPreferences prefs;
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private final ExecutorService net = Executors.newFixedThreadPool(2);
+    private boolean uiReady = false;
+
+    private WebView web;
+    // v1.5.8 全螢幕：自製容器搬移整個播放舞台（播放器+字幕一起放大）
+    private FrameLayout stage;
+    private LinearLayout stageParent;
+    private int stageIndex = -1;
+    private ViewGroup.LayoutParams stageLpSaved;
+    private Button fullscreenBtn;
+    private FrameLayout fullscreenContainer;
+    private View customView;
+    private WebChromeClient.CustomViewCallback customCallback;
+    private boolean isFullscreen = false;
+    private int prevOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
+    private String currentUrl = "";
+    private VideoView video;
+    private TextView subtitle, status, micInfo;
+    private ProgressBar volumeBar;
+    private EditText urlInput;
+    private Spinner modeSpinner, sourceSpinner, langSpinner, backendSpinner;
+    private Spinner whisperModelSpinner, perfSpinner;
+    private TextView whisperModelInfo;
+    private CheckBox bilingualBox;
+    private EditText fLocalUrl, fLocalToken, fSttEndpoint, fSttModel, fSttKey,
+            fTrEndpoint, fTrModel, fTrKey;
+    private Button micBtn;
+    private float fontSize = 20f;
+
+    // 麥克風→後端模式狀態
+    private volatile boolean recording = false;
+    private Thread recThread;
+    private int chunkCount = 0;
+    private long lastChunkMs = 0;
+
+    // 裝置端模式狀態
+    private SpeechRecognizer recognizer;
+    private volatile boolean deviceActive = false;
+    private int deviceErrorStreak = 0;
+    private int deviceFinalCount = 0;
+    private Translator translator;
+    private String translatorPair = "";   // 目前 Translator 的 src->tgt（ML Kit 代碼）
+    private String modelReadyPair = "";   // 已確認模型下載完成的 pair
+    private String modelDownloadingPair = "";
+    private String pendingFinalText = null; // 模型下載中先排隊的最新一句
+    private long pendingFinalAt = 0;
+
+    // 本地版串流模式狀態
+    private volatile boolean streamActive = false;
+    private String streamSessionId = "";
+    private long streamSince = 0;
+    private int streamGeneration = 0;
+    private int streamFailures = 0;
+    private int streamLineCount = 0;
+
+    // 播放守護（v1.4）：辨識服務搶音訊焦點時自動恢復播放
+    private AudioManager audioManager;
+    private AudioFocusRequest focusRequest;
+    private boolean focusHeld = false;
+    private int playbackResumeCount = 0;
+    private boolean hlsStarted = false;
+    private boolean guardRunning = false;
+    private final Runnable playbackGuardRunnable = new Runnable() {
+        @Override public void run() {
+            if (!deviceActive && !recording && !internalActive) { guardRunning = false; return; }
+            checkPlaybackOnce();
+            ui.postDelayed(this, 1000);
+        }
+    };
+
+    private int pendingStartMode = -1; // 等麥克風權限核准後要啟動的模式
+
+    // 內部音訊模式狀態
+    private volatile boolean internalActive = false;
+    private volatile boolean modelDownloading = false;
+    private MediaProjection projection;
+    private AudioRecord captureRecord;
+    private Thread captureThread;
+    private final LinkedBlockingQueue<float[]> whisperQueue = new LinkedBlockingQueue<>(1);
+    private final LinkedBlockingQueue<long[]> whisperTimeQueue = new LinkedBlockingQueue<>(1); // 每塊 [語音開始, 切塊送出] 時間，算總延遲
+    private Thread whisperThread;
+    private int internalChunkCount = 0;
+    private int internalLagStreak = 0;
+    private int sessionThreads = 2;
+    private String sessionModel = "";
+    // v1.5.3 診斷與降載狀態（字幕零產出/播放卡住排查，狀態列即時顯示）
+    private volatile double diagRms = 0, diagMaxRms = 0, diagCapturedSec = 0, diagSpeechSec = 0;
+    private volatile int diagSentChunks = 0, diagDroppedChunks = 0, diagSkippedChunks = 0;
+    private volatile int diagLastChars = -1, diagTotalChars = 0;
+    private volatile boolean diagDegraded = false;
+    private volatile String diagWhisperState = "未啟動";
+    private volatile String diagMlkitState = "未啟動";
+    private volatile String diagLastError = "無";
+    private volatile boolean diagSilenceWarned = false;
+    private volatile int diagCaptureRate = 0, diagCaptureChannels = 0, diagLastSegments = -1;
+    private volatile int diagTranslateTimeouts = 0, diagWhisperTimeouts = 0;
+    private volatile long whisperChunkStartedAt = 0;
+    private volatile double whisperChunkAudioSec = 0;
+    private volatile boolean whisperChunkTimedOut = false;
+    private volatile long diagLastLatencyMs = -1; // 語音開始擷取→譯文字幕顯示
+    private int hlsLastPos = -1, hlsStallChecks = 0;
+
+    private String diagLine() {
+        return "診斷｜擷取音量 RMS " + (int) diagRms + "（最高 " + (int) diagMaxRms + "）"
+                + "｜已擷取 " + String.format("%.0f", diagCapturedSec) + " 秒（語音 "
+                + String.format("%.0f", diagSpeechSec) + " 秒）"
+                + "｜送辨識 " + diagSentChunks + " 塊（丟舊 " + diagDroppedChunks
+                + "、降載跳過 " + diagSkippedChunks + "）"
+                + "｜格式 " + (diagCaptureRate > 0
+                        ? diagCaptureRate + "Hz/" + diagCaptureChannels + "ch→16000Hz/1ch" : "未擷取")
+                + "｜辨識回傳 " + (diagLastChars < 0 ? "尚無" : diagLastChars + " 字")
+                + "（最近 " + (diagLastSegments < 0 ? "尚無" : diagLastSegments + " 段") + "）"
+                + "（累計 " + diagTotalChars + " 字）"
+                + "｜Whisper：" + diagWhisperState
+                + "｜ML Kit：" + diagMlkitState
+                + "｜翻譯逾時跳句 " + diagTranslateTimeouts + " 次"
+                + "｜辨識逾時 " + diagWhisperTimeouts + " 次"
+                + "｜總延遲估計 " + (diagLastLatencyMs < 0 ? "尚無" : String.format("%.1f", diagLastLatencyMs / 1000.0) + " 秒")
+                + "｜播放恢復 " + playbackResumeCount + " 次"
+                + (diagDegraded ? "｜已降載保播放" : "")
+                + "｜最近錯誤：" + diagLastError;
+    }
+    private final Runnable deviceRestartRunnable = () -> { if (deviceActive) beginListening(); };
+
+    @Override protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        prefs = getSharedPreferences("settings", MODE_PRIVATE);
+        fontSize = prefs.getFloat("fontSize", 20f);
+        // v1.5 模式遷移：舊版 mode 0/1/2（裝置/串流/後端）對應新版 1/2/3，
+        // 並把預設切到新模式「內部音訊（推薦）」（只做一次）
+        // v1.5.3：播放卡住修復，效能預設改省電 2 執行緒（只強制一次，之後尊重使用者選擇）
+        if (!prefs.getBoolean("v153PerfMigrated", false)) {
+            prefs.edit().putInt("perfIdx", 0)
+                    .putBoolean("v153PerfMigrated", true).apply();
+        }
+        if (!prefs.getBoolean("v15ModeMigrated", false)) {
+            prefs.edit().putInt("mode", MODE_INTERNAL)
+                    .putBoolean("v15ModeMigrated", true).apply();
+        }
+        buildUi();
+        loadSettingsIntoUi();
+        updateMainButton();
+        ui.post(() -> uiReady = true);
+        int m = mode();
+        if (m == MODE_INTERNAL) {
+            setStatus("內部音訊模式（推薦）：貼上直播連結播放，按「內部音訊翻譯」，"
+                    + "允許擷取畫面/音訊授權。直接擷取本 App 播放聲音，"
+                    + "不用麥克風、不會中斷播放；裝置辨識模型首次使用需下載（預設 tiny 量化約 31MB）。");
+        } else if (m == MODE_DEVICE) {
+            setStatus("裝置端模式（免設定）：貼上直播連結播放，不要戴耳機、音量開大，"
+                    + "按「裝置端辨識翻譯」。辨識用裝置辨識服務（可能走網路），"
+                    + "翻譯用 ML Kit 裝置端模型（首次需下載語言模型）。");
+        } else if (m == MODE_STREAM) {
+            setStatus("本地版串流模式：貼上直播連結，確認下方本地版位址/token 後按「本地版串流翻譯」，不用麥克風。");
+        } else {
+            setStatus("麥克風→後端模式：貼上直播連結播放；麥克風翻譯需先在下方設定後端。");
+        }
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            micInfo.setText("注意：此裝置沒有可用的語音辨識服務，裝置端模式無法使用，請改用本地版串流或麥克風→後端模式。");
+        }
+    }
+
+    private int mode() {
+        int m = prefs.getInt("mode", MODE_INTERNAL);
+        return (m >= 0 && m <= 3) ? m : MODE_INTERNAL;
+    }
+    private int whisperModelIdx() {
+        int i = prefs.getInt("whisperModelIdx", 0);
+        return (i >= 0 && i < WHISPER_MODELS.length) ? i : 0;
+    }
+    private int perfIdx() {
+        int i = prefs.getInt("perfIdx", 0);
+        return (i >= 0 && i < PERF_NAMES.length) ? i : 0;
+    }
+    private File whisperModelFile(int idx) {
+        return new File(getFilesDir(), "ggml-" + WHISPER_MODELS[idx] + ".bin");
+    }
+    private boolean whisperModelReady(int idx) {
+        File f = whisperModelFile(idx);
+        return f.exists() && f.length() > WHISPER_MODEL_BYTES[idx] * 9 / 10;
+    }
+    private String modeName() { return MODES[mode()]; }
+    private String sourceTag() { return SRC_TAGS[sourceSpinner.getSelectedItemPosition()]; }
+    private String sourceBase() { return SRC_BASE[sourceSpinner.getSelectedItemPosition()]; }
+
+    // v1.5.2 介面美化：現代深色風配色（與 Icon 深藍底＋亮青前景一致）
+    private static final int C_BG = 0xFF0B1226;        // 主背景深藍
+    private static final int C_CARD = 0xFF16233F;      // 卡片/輸入框
+    private static final int C_CARD2 = 0xFF1E2F52;     // 次要按鈕
+    private static final int C_STROKE = 0xFF2A3E66;    // 邊框
+    private static final int C_TEXT = 0xFFF1F5F9;      // 主文字
+    private static final int C_MUTED = 0xFF9FB0CC;     // 次要文字
+    private static final int C_ACCENT = 0xFF14B8A6;    // 亮青主色
+    private static final int C_ACCENT_D = 0xFF0F766E;
+
+    private GradientDrawable rounded(int fill, int radiusDp, int stroke, int strokeDp) {
+        GradientDrawable g = new GradientDrawable();
+        g.setShape(GradientDrawable.RECTANGLE);
+        g.setColor(fill);
+        g.setCornerRadius(dp(radiusDp));
+        if (strokeDp > 0) g.setStroke(dp(strokeDp), stroke);
+        return g;
+    }
+    private void stylePrimary(Button b) {
+        GradientDrawable g = new GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[]{C_ACCENT, C_ACCENT_D});
+        g.setCornerRadius(dp(14));
+        b.setBackground(g);
+        b.setTextColor(Color.WHITE);
+        b.setTypeface(Typeface.DEFAULT_BOLD);
+    }
+    private TextView label(String s) {
+        TextView t = new TextView(this); t.setText(s); t.setTextSize(13);
+        t.setTextColor(C_ACCENT); t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setPadding(dp(2), dp(18), 0, dp(6)); return t;
+    }
+    private EditText field(String hint, boolean secret) {
+        EditText e = new EditText(this); e.setHint(hint); e.setSingleLine(true);
+        e.setTextSize(15); e.setTextColor(C_TEXT); e.setHintTextColor(C_MUTED);
+        e.setBackground(rounded(C_CARD, 14, C_STROKE, 1));
+        e.setPadding(dp(14), dp(12), dp(14), dp(12));
+        e.setMinHeight(dp(52));
+        if (secret) e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        return e;
+    }
+    private Button btn(String s) {
+        Button x = new Button(this); x.setText(s); x.setTextSize(14);
+        x.setTextColor(C_TEXT); x.setAllCaps(false);
+        x.setBackground(rounded(C_CARD2, 14, C_STROKE, 1));
+        x.setPadding(dp(14), dp(10), dp(14), dp(10));
+        x.setMinHeight(dp(52));
+        x.setStateListAnimator(null);
+        return x;
+    }
+    private Spinner spinner(String[] items) {
+        Spinner s = new Spinner(this);
+        s.setBackground(rounded(C_CARD, 14, C_STROKE, 1));
+        s.setPadding(dp(6), dp(4), dp(6), dp(4));
+        s.setMinimumHeight(dp(52));
+        s.setAdapter(new ArrayAdapter<String>(this,
+                android.R.layout.simple_spinner_dropdown_item, items) {
+            private TextView style(TextView t, boolean drop) {
+                t.setTextColor(C_TEXT); t.setTextSize(15);
+                t.setPadding(dp(12), dp(drop ? 14 : 10), dp(12), dp(drop ? 14 : 10));
+                if (drop) t.setBackgroundColor(C_CARD);
+                return t;
+            }
+            @Override public View getView(int pos, View cv, ViewGroup parent) {
+                return style((TextView) super.getView(pos, cv, parent), false);
+            }
+            @Override public View getDropDownView(int pos, View cv, ViewGroup parent) {
+                return style((TextView) super.getDropDownView(pos, cv, parent), true);
+            }
+        });
+        return s;
+    }
+
+    private void buildUi() {
+        getWindow().setStatusBarColor(C_BG);
+        getWindow().setNavigationBarColor(C_BG);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(C_BG);
+        root.setPadding(dp(16), dp(18), dp(16), dp(28));
+
+        TextView title = new TextView(this);
+        title.setText("愛翻譯（AI 翻譯）"); title.setTextSize(26);
+        title.setTextColor(C_TEXT); title.setTypeface(Typeface.DEFAULT_BOLD);
+        root.addView(title);
+        TextView subtitleHint = new TextView(this);
+        subtitleHint.setText("AI 翻譯・即時辨識翻譯字幕（預設繁體中文）");
+        subtitleHint.setTextSize(13); subtitleHint.setTextColor(C_MUTED);
+        subtitleHint.setPadding(dp(2), dp(2), 0, dp(14));
+        root.addView(subtitleHint);
+
+        LinearLayout urlRow = new LinearLayout(this);
+        urlInput = field("貼上 YouTube / Twitch / HLS(.m3u8) 連結", false);
+        LinearLayout.LayoutParams urlLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        urlLp.setMarginEnd(dp(8));
+        urlInput.setLayoutParams(urlLp);
+        Button play = btn("▶ 播放");
+        stylePrimary(play);
+        play.setOnClickListener(v -> playUrl(urlInput.getText().toString().trim()));
+        urlRow.addView(urlInput); urlRow.addView(play);
+        root.addView(urlRow);
+
+        // 播放器 + 字幕疊加
+        stage = new FrameLayout(this);
+        stage.setBackground(rounded(Color.BLACK, 16, C_STROKE, 1));
+        stage.setClipToOutline(true);
+        LinearLayout.LayoutParams stageLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(240));
+        stageLp.topMargin = dp(12);
+        stage.setLayoutParams(stageLp);
+        web = new WebView(this);
+        web.setLayerType(View.LAYER_TYPE_HARDWARE, null); // v1.5.3 硬體加速解碼
+        WebSettings ws = web.getSettings();
+        ws.setJavaScriptEnabled(true); ws.setDomStorageEnabled(true);
+        ws.setMediaPlaybackRequiresUserGesture(false);
+        ws.setLoadWithOverviewMode(true); ws.setUseWideViewPort(true);
+        ws.setAllowFileAccess(true); ws.setAllowContentAccess(true);
+        ws.setJavaScriptCanOpenWindowsAutomatically(true);
+        // 避免 WebView UA（含 "; wv"）被 YouTube 嵌入擋下（錯誤 153）
+        ws.setUserAgentString("Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 "
+                + "(KHTML, like Gecko) Chrome/120.0.6099.43 Mobile Safari/537.36");
+        web.setWebViewClient(new WebViewClient() {
+            @Override public void onPageFinished(WebView view, String url) {
+                super.onPageFinished(view, url);
+                injectPlaybackGuardScript();
+            }
+        });
+        // v1.5.8：先前空的 WebChromeClient 未實作 onShowCustomView，
+        // YouTube/Twitch 播放器的全螢幕按鈕按了沒反應（HTML5 全螢幕請求
+        // 無人接手）。現在接手 custom view 並把字幕疊加層一併移入全螢幕容器。
+        web.setWebChromeClient(new WebChromeClient() {
+            @Override public void onShowCustomView(View view, CustomViewCallback callback) {
+                enterFullscreen(view, callback);
+            }
+            @Override public void onHideCustomView() {
+                exitFullscreen(false);
+            }
+        });
+        video = new VideoView(this); video.setVisibility(View.GONE);
+        subtitle = new TextView(this);
+        subtitle.setTextColor(Color.WHITE); subtitle.setTextSize(fontSize);
+        subtitle.setTypeface(Typeface.DEFAULT_BOLD);
+        subtitle.setGravity(Gravity.CENTER);
+        subtitle.setBackground(rounded(Color.argb(178, 5, 10, 24), 12, 0, 0));
+        subtitle.setShadowLayer(4f, 0f, 1f, Color.BLACK);
+        subtitle.setPadding(dp(14), dp(8), dp(14), dp(8));
+        FrameLayout.LayoutParams sp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        sp.gravity = Gravity.BOTTOM; sp.setMargins(dp(10), 0, dp(10), dp(10));
+        stage.addView(web, new FrameLayout.LayoutParams(-1, -1));
+        stage.addView(video, new FrameLayout.LayoutParams(-1, -1));
+        stage.addView(subtitle, sp);
+        // v1.5.8 自製全螢幕按鈕（右上角半透明）：不依賴播放器內建按鈕，
+        // YouTube/Twitch/HLS 都可用，且字幕疊加層跟著一起放大。
+        fullscreenBtn = new Button(this);
+        fullscreenBtn.setText("⛶ 全螢幕");
+        fullscreenBtn.setTextSize(13); fullscreenBtn.setAllCaps(false);
+        fullscreenBtn.setTextColor(Color.WHITE);
+        fullscreenBtn.setBackground(rounded(Color.argb(160, 5, 10, 24), 10, 0, 0));
+        fullscreenBtn.setMinWidth(0); fullscreenBtn.setMinHeight(dp(44));
+        fullscreenBtn.setPadding(dp(12), dp(6), dp(12), dp(6));
+        fullscreenBtn.setStateListAnimator(null);
+        FrameLayout.LayoutParams fsLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        fsLp.gravity = Gravity.TOP | Gravity.END;
+        fsLp.setMargins(0, dp(8), dp(8), 0);
+        fullscreenBtn.setLayoutParams(fsLp);
+        fullscreenBtn.setOnClickListener(v -> {
+            if (isFullscreen) exitFullscreen(true); else enterFullscreen(null, null);
+        });
+        stage.addView(fullscreenBtn);
+        root.addView(stage);
+
+        status = new TextView(this); status.setTextSize(13);
+        status.setTextColor(0xFFC7D2E8); status.setLineSpacing(0, 1.25f);
+        status.setBackground(rounded(C_CARD, 14, C_STROKE, 1));
+        status.setPadding(dp(14), dp(12), dp(14), dp(12));
+        LinearLayout.LayoutParams statusLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        statusLp.topMargin = dp(12);
+        status.setLayoutParams(statusLp);
+        root.addView(status);
+
+        root.addView(label("翻譯模式"));
+        modeSpinner = spinner(MODES);
+        modeSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
+                if (!uiReady) return;
+                if (pos == mode()) return;
+                stopAllModes();
+                prefs.edit().putInt("mode", pos).apply();
+                updateMainButton();
+                setStatus("已切換到「" + MODES[pos] + "」模式。");
+                micInfo.setText(pos == MODE_STREAM
+                        ? "本地版串流：不用麥克風，本地版抓串流音訊辨識翻譯，App 每約 2 秒輪詢字幕。"
+                        : pos == MODE_INTERNAL
+                        ? "內部音訊：未啟動（擷取本 App 播放聲音，不用麥克風、不中斷播放）"
+                        : "麥克風：未啟動（不要戴耳機、音量開大，麥克風聽喇叭聲音）");
+            }
+            @Override public void onNothingSelected(AdapterView<?> p) {}
+        });
+        root.addView(modeSpinner);
+
+        // v1.5.4 版面修正：開始/停止主按鈕獨佔整行，避免與外部開啟/雙語/字體
+        // 按鈕擠同一行被裁切成一條（真機截圖左下綠色直條即主按鈕被壓縮）。
+        micBtn = btn("🎙 裝置端辨識翻譯");
+        stylePrimary(micBtn);
+        micBtn.setMinWidth(0); micBtn.setSingleLine(true);
+        LinearLayout.LayoutParams micLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        micLp.topMargin = dp(12);
+        micBtn.setLayoutParams(micLp);
+        root.addView(micBtn);
+        LinearLayout row1 = new LinearLayout(this);
+        row1.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams row1Lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        row1Lp.topMargin = dp(8);
+        row1.setLayoutParams(row1Lp);
+        micBtn.setOnClickListener(v -> toggleMain());
+        bilingualBox = new CheckBox(this); bilingualBox.setText("雙語");
+        bilingualBox.setTextColor(C_TEXT); bilingualBox.setTextSize(14);
+        bilingualBox.setButtonTintList(ColorStateList.valueOf(C_ACCENT));
+        bilingualBox.setMinHeight(dp(52));
+        bilingualBox.setChecked(prefs.getBoolean("bilingual", true));
+        bilingualBox.setOnCheckedChangeListener((v, checked) -> {
+            if (uiReady) prefs.edit().putBoolean("bilingual", checked).apply();
+        });
+        Button smaller = btn("字-"), bigger = btn("字+");
+        smaller.setOnClickListener(v -> setFont(fontSize - 2));
+        bigger.setOnClickListener(v -> setFont(fontSize + 2));
+        Button extBtn = btn("外部開啟");
+        extBtn.setOnClickListener(v -> {
+            String u = currentUrl.isEmpty() ? urlInput.getText().toString().trim() : currentUrl;
+            if (u.isEmpty()) { toast("先貼上連結"); return; }
+            if (!u.startsWith("http")) u = "https://" + u;
+            try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(u))); }
+            catch (Exception e) { toast("無法外部開啟：" + e.getMessage()); }
+        });
+        // 次要控制列：等寬分配、minWidth 0，手機寬度不溢出
+        for (Button b : new Button[]{extBtn, smaller, bigger}) {
+            b.setMinWidth(0); b.setSingleLine(true);
+            b.setPadding(dp(6), dp(10), dp(6), dp(10));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            lp.setMarginEnd(dp(8)); b.setLayoutParams(lp);
+        }
+        bilingualBox.setMinWidth(0);
+        bilingualBox.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row1.addView(extBtn); row1.addView(bilingualBox);
+        row1.addView(smaller); row1.addView(bigger);
+        root.addView(row1);
+
+        volumeBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        volumeBar.setMax(100); volumeBar.setProgress(0);
+        volumeBar.setProgressTintList(ColorStateList.valueOf(C_ACCENT));
+        volumeBar.setProgressBackgroundTintList(ColorStateList.valueOf(C_CARD2));
+        LinearLayout.LayoutParams volLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(10));
+        volLp.topMargin = dp(12); volLp.bottomMargin = dp(6);
+        volumeBar.setLayoutParams(volLp);
+        root.addView(volumeBar);
+        micInfo = new TextView(this); micInfo.setTextSize(13);
+        micInfo.setTextColor(C_MUTED); micInfo.setLineSpacing(0, 1.25f);
+        micInfo.setText("麥克風：未啟動（不要戴耳機、音量開大，麥克風聽喇叭聲音）");
+        root.addView(micInfo);
+
+        root.addView(label("來源語言（裝置端辨識語言；自動＝裝置預設）"));
+        sourceSpinner = spinner(SRC_NAMES);
+        sourceSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
+                if (!uiReady) return;
+                prefs.edit().putInt("sourceLangIdx", pos).apply();
+                if (deviceActive) { // 以新語言重新開始連續辨識
+                    cancelRecognizer();
+                    scheduleDeviceRestart(300);
+                    preloadModelIfExplicit();
+                }
+            }
+            @Override public void onNothingSelected(AdapterView<?> p) {}
+        });
+        root.addView(sourceSpinner);
+
+        root.addView(label("目標語言"));
+        langSpinner = spinner(LANG_NAMES);
+        langSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
+                if (!uiReady) return;
+                prefs.edit().putString("targetLang", LANG_CODES[pos]).apply();
+                if (deviceActive) preloadModelIfExplicit();
+            }
+            @Override public void onNothingSelected(AdapterView<?> p) {}
+        });
+        root.addView(langSpinner);
+
+        root.addView(label("辨識模型設定（內部音訊模式用；變更後下次啟動辨識生效）"));
+        whisperModelSpinner = spinner(WHISPER_MODEL_NAMES);
+        whisperModelSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
+                if (!uiReady) return;
+                prefs.edit().putInt("whisperModelIdx", pos).apply();
+                updateWhisperModelInfo();
+                setStatus("辨識模型已改為 " + WHISPER_MODELS[pos]
+                        + "，下次啟動內部音訊辨識時生效"
+                        + (whisperModelReady(pos) ? "（已下載）" : "（尚未下載，啟動時會先下載）") + "。");
+            }
+            @Override public void onNothingSelected(AdapterView<?> p) {}
+        });
+        root.addView(whisperModelSpinner);
+        whisperModelInfo = new TextView(this); whisperModelInfo.setTextSize(13);
+        whisperModelInfo.setTextColor(C_MUTED); whisperModelInfo.setPadding(dp(2), dp(8), 0, dp(4));
+        root.addView(whisperModelInfo);
+        LinearLayout modelRow = new LinearLayout(this);
+        Button dlModel = btn("下載所選模型");
+        dlModel.setOnClickListener(v -> {
+            int idx = whisperModelSpinner.getSelectedItemPosition();
+            if (whisperModelReady(idx)) { toast("模型已下載"); updateWhisperModelInfo(); }
+            else downloadWhisperModel(idx, null);
+        });
+        Button delModel = btn("刪除所選模型");
+        delModel.setOnClickListener(v -> {
+            int idx = whisperModelSpinner.getSelectedItemPosition();
+            if (internalActive) { toast("辨識進行中，先停止再刪除模型"); return; }
+            File f = whisperModelFile(idx);
+            boolean ok = !f.exists() || f.delete();
+            toast(ok ? "已刪除 " + WHISPER_MODELS[idx] + " 模型，可重新下載" : "刪除失敗");
+            updateWhisperModelInfo();
+        });
+        LinearLayout.LayoutParams dlLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        dlLp.setMarginEnd(dp(8)); dlModel.setLayoutParams(dlLp);
+        delModel.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        modelRow.addView(dlModel); modelRow.addView(delModel);
+        root.addView(modelRow);
+
+        root.addView(label("辨識效能模式（執行緒數；變更後下次啟動辨識生效）"));
+        perfSpinner = spinner(PERF_NAMES);
+        perfSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
+                if (!uiReady) return;
+                prefs.edit().putInt("perfIdx", pos).apply();
+                setStatus("效能模式已改為「" + PERF_NAMES[pos] + "」，下次啟動辨識時生效。");
+            }
+            @Override public void onNothingSelected(AdapterView<?> p) {}
+        });
+        root.addView(perfSpinner);
+
+        root.addView(label("麥克風→後端模式的翻譯後端（內部音訊/裝置端/串流模式不用選）"));
+        backendSpinner = spinner(BACKENDS);
+        root.addView(backendSpinner);
+
+        TextView boundary = new TextView(this);
+        boundary.setTextSize(13); boundary.setTextColor(C_MUTED);
+        boundary.setLineSpacing(0, 1.3f);
+        boundary.setText("邊界說明：本 App 不能直接連 Muse，也不能擷取 YouTube App 等其他 App 的音訊。"
+                + "裝置端模式用裝置辨識服務（可能走網路）＋ML Kit 裝置端翻譯模型（首次下載後在裝置上翻譯，"
+                + "繁中對應 ML Kit 代碼 zh、譯文再做簡→繁轉換）；本地版串流由電腦本地版抓串流音訊；"
+                + "麥克風→後端送到你設定的後端。未設定後端時後端模式不會產生字幕。");
+        boundary.setPadding(dp(2), dp(12), dp(2), 0);
+        root.addView(boundary);
+
+        root.addView(label("Windows 本地版位址（串流模式與後端模式共用，例 http://192.168.1.10:8772）"));
+        fLocalUrl = field("http://192.168.1.10:8772", false); root.addView(fLocalUrl);
+        root.addView(label("本地版 token（區網模式主控台印出的那組）"));
+        fLocalToken = field("token", true); root.addView(fLocalToken);
+
+        root.addView(label("STT 端點（OpenAI 相容，例 https://api.openai.com/v1）"));
+        fSttEndpoint = field("https://api.openai.com/v1", false); root.addView(fSttEndpoint);
+        root.addView(label("STT 模型")); fSttModel = field("whisper-1", false); root.addView(fSttModel);
+        root.addView(label("STT 金鑰（只存手機本機）")); fSttKey = field("sk-...", true); root.addView(fSttKey);
+        root.addView(label("翻譯端點（OpenAI 相容）"));
+        fTrEndpoint = field("https://api.openai.com/v1", false); root.addView(fTrEndpoint);
+        root.addView(label("翻譯模型")); fTrModel = field("gpt-4o-mini", false); root.addView(fTrModel);
+        root.addView(label("翻譯金鑰（只存手機本機）")); fTrKey = field("sk-...", true); root.addView(fTrKey);
+
+        LinearLayout row2 = new LinearLayout(this);
+        Button save = btn("儲存設定");
+        save.setOnClickListener(v -> { saveSettings(); toast("已儲存"); });
+        Button test = btn("測試連線");
+        test.setOnClickListener(v -> { saveSettings(); testConnection(); });
+        stylePrimary(save);
+        LinearLayout.LayoutParams saveLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        saveLp.setMarginEnd(dp(8)); saveLp.topMargin = dp(16);
+        save.setLayoutParams(saveLp);
+        LinearLayout.LayoutParams testLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        testLp.topMargin = dp(16);
+        test.setLayoutParams(testLp);
+        row2.addView(save); row2.addView(test);
+        root.addView(row2);
+
+        root.setLayoutParams(new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(C_BG);
+        scroll.setFillViewport(true);
+        scroll.addView(root);
+        setContentView(scroll);
+    }
+
+    private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
+    private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_LONG).show(); }
+    private void setFont(float f) {
+        fontSize = Math.max(12f, Math.min(40f, f));
+        subtitle.setTextSize(fontSize);
+        prefs.edit().putFloat("fontSize", fontSize).apply();
+    }
+    private void setStatus(String s) { ui.post(() -> status.setText(s)); }
+    private void setMicInfo(String s) { ui.post(() -> micInfo.setText(s)); }
+    private String targetLang() { return LANG_CODES[langSpinner.getSelectedItemPosition()]; }
+
+    private void showSubtitle(String translated, String original) {
+        ui.post(() -> subtitle.setText(
+                bilingualBox.isChecked() && original != null && !original.isEmpty()
+                        && !original.equals(translated)
+                        ? translated + "\n" + original : translated));
+    }
+
+    private void updateMainButton() {
+        ui.post(() -> {
+            if (internalActive) micBtn.setText("⏹ 停止內部音訊翻譯");
+            else if (modelDownloading) micBtn.setText("模型下載中…（點此取消）");
+            else if (deviceActive) micBtn.setText("⏹ 停止裝置端辨識");
+            else if (streamActive) micBtn.setText("⏹ 停止串流翻譯");
+            else if (recording) micBtn.setText("⏹ 停止麥克風翻譯");
+            else if (mode() == MODE_INTERNAL) micBtn.setText("▶ 內部音訊翻譯（推薦）");
+            else if (mode() == MODE_DEVICE) micBtn.setText("🎙 裝置端辨識翻譯");
+            else if (mode() == MODE_STREAM) micBtn.setText("▶ 本地版串流翻譯");
+            else micBtn.setText("🎙 麥克風翻譯");
+        });
+    }
+
+    private void loadSettingsIntoUi() {
+        modeSpinner.setSelection(mode());
+        int srcIdx = prefs.getInt("sourceLangIdx", 0);
+        if (srcIdx < 0 || srcIdx >= SRC_NAMES.length) srcIdx = 0;
+        sourceSpinner.setSelection(srcIdx);
+        String lang = prefs.getString("targetLang", "zh-TW");
+        for (int i = 0; i < LANG_CODES.length; i++)
+            if (LANG_CODES[i].equals(lang)) langSpinner.setSelection(i);
+        backendSpinner.setSelection(prefs.getInt("backend", 0));
+        whisperModelSpinner.setSelection(whisperModelIdx());
+        perfSpinner.setSelection(perfIdx());
+        updateWhisperModelInfo();
+        fLocalUrl.setText(prefs.getString("localUrl", ""));
+        fLocalToken.setText(prefs.getString("localToken", ""));
+        fSttEndpoint.setText(prefs.getString("sttEndpoint", "https://api.openai.com/v1"));
+        fSttModel.setText(prefs.getString("sttModel", "whisper-1"));
+        fSttKey.setText(prefs.getString("sttKey", ""));
+        fTrEndpoint.setText(prefs.getString("trEndpoint", "https://api.openai.com/v1"));
+        fTrModel.setText(prefs.getString("trModel", "gpt-4o-mini"));
+        fTrKey.setText(prefs.getString("trKey", ""));
+    }
+
+    private void saveSettings() {
+        prefs.edit()
+            .putInt("mode", modeSpinner.getSelectedItemPosition())
+            .putInt("sourceLangIdx", sourceSpinner.getSelectedItemPosition())
+            .putString("targetLang", targetLang())
+            .putInt("backend", backendSpinner.getSelectedItemPosition())
+            .putInt("whisperModelIdx", whisperModelSpinner.getSelectedItemPosition())
+            .putInt("perfIdx", perfSpinner.getSelectedItemPosition())
+            .putBoolean("bilingual", bilingualBox.isChecked())
+            .putString("localUrl", fLocalUrl.getText().toString().trim())
+            .putString("localToken", fLocalToken.getText().toString().trim())
+            .putString("sttEndpoint", fSttEndpoint.getText().toString().trim())
+            .putString("sttModel", fSttModel.getText().toString().trim())
+            .putString("sttKey", fSttKey.getText().toString().trim())
+            .putString("trEndpoint", fTrEndpoint.getText().toString().trim())
+            .putString("trModel", fTrModel.getText().toString().trim())
+            .putString("trKey", fTrKey.getText().toString().trim())
+            .apply();
+    }
+
+    private boolean backendReady() {
+        int b = prefs.getInt("backend", 0);
+        if (b == 1) return !prefs.getString("localUrl", "").isEmpty();
+        if (b == 2) return !prefs.getString("sttEndpoint", "").isEmpty()
+                && !prefs.getString("trEndpoint", "").isEmpty();
+        return false;
+    }
+    private String backendName() {
+        int b = prefs.getInt("backend", 0);
+        return b == 1 ? "Windows 本地版" : b == 2 ? "OpenAI 相容端點" : "未設定";
+    }
+
+
+    // ---------- v1.5.8 全螢幕 ----------
+    // 兩條進入路徑，擇可靠者：自製按鈕搬移整個 stage（web/video/subtitle
+    // 一起放大，字幕保證可見、內部音訊擷取不受影響）；播放器內建全螢幕
+    // 按鈕走 onShowCustomView，接手 custom view 後把 subtitle 與退出按鈕
+    // 移到其上方，避免字幕被全螢幕畫面蓋掉。
+    private void enterFullscreen(View cv, WebChromeClient.CustomViewCallback cb) {
+        if (isFullscreen) { if (cb != null) cb.onCustomViewHidden(); return; }
+        isFullscreen = true;
+        customView = cv; customCallback = cb;
+        prevOrientation = getRequestedOrientation();
+        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+        fullscreenContainer = new FrameLayout(this);
+        fullscreenContainer.setBackgroundColor(Color.BLACK);
+        ViewGroup decor = (ViewGroup) getWindow().getDecorView();
+        decor.addView(fullscreenContainer, new FrameLayout.LayoutParams(-1, -1));
+        if (cv != null) {
+            if (cv.getParent() != null) ((ViewGroup) cv.getParent()).removeView(cv);
+            fullscreenContainer.addView(cv, new FrameLayout.LayoutParams(-1, -1));
+            // 字幕與退出按鈕移到 custom view 上方
+            stage.removeView(subtitle);
+            FrameLayout.LayoutParams sp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            sp.gravity = Gravity.BOTTOM; sp.setMargins(dp(10), 0, dp(10), dp(10));
+            fullscreenContainer.addView(subtitle, sp);
+            stage.removeView(fullscreenBtn);
+            FrameLayout.LayoutParams fsLp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            fsLp.gravity = Gravity.TOP | Gravity.END;
+            fsLp.setMargins(0, dp(8), dp(8), 0);
+            fullscreenContainer.addView(fullscreenBtn, fsLp);
+        } else {
+            // HLS VideoView 搬移會重建 surface，先記位置/播放狀態，搬完恢復
+            final int hlsPos = (video.getVisibility() == View.VISIBLE)
+                    ? video.getCurrentPosition() : -1;
+            final boolean hlsPlaying = hlsPos >= 0 && video.isPlaying();
+            stageParent = (LinearLayout) stage.getParent();
+            stageIndex = stageParent.indexOfChild(stage);
+            stageLpSaved = stage.getLayoutParams();
+            stageParent.removeView(stage);
+            fullscreenContainer.addView(stage, new FrameLayout.LayoutParams(-1, -1));
+            if (hlsPos >= 0) {
+                video.postDelayed(() -> {
+                    try {
+                        if (hlsPos > 0) video.seekTo(hlsPos);
+                        if (hlsPlaying) video.start();
+                    } catch (Exception ignored) {}
+                }, 300);
+            }
+        }
+        fullscreenBtn.setText("✕ 退出全螢幕");
+        applyImmersive(true);
+    }
+
+    private void exitFullscreen(boolean notifyCallback) {
+        if (!isFullscreen) return;
+        isFullscreen = false;
+        WebChromeClient.CustomViewCallback cb = customCallback;
+        customCallback = null;
+        if (customView != null) {
+            // 字幕與按鈕搬回 stage
+            fullscreenContainer.removeView(subtitle);
+            FrameLayout.LayoutParams sp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            sp.gravity = Gravity.BOTTOM; sp.setMargins(dp(10), 0, dp(10), dp(10));
+            stage.addView(subtitle, sp);
+            fullscreenContainer.removeView(fullscreenBtn);
+            FrameLayout.LayoutParams fsLp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            fsLp.gravity = Gravity.TOP | Gravity.END;
+            fsLp.setMargins(0, dp(8), dp(8), 0);
+            stage.addView(fullscreenBtn, fsLp);
+            fullscreenContainer.removeView(customView);
+            customView = null;
+        } else if (stageParent != null) {
+            final int hlsPos = (video.getVisibility() == View.VISIBLE)
+                    ? video.getCurrentPosition() : -1;
+            final boolean hlsPlaying = hlsPos >= 0 && video.isPlaying();
+            fullscreenContainer.removeView(stage);
+            stageParent.addView(stage, stageIndex, stageLpSaved);
+            stageParent = null;
+            if (hlsPos >= 0) {
+                video.postDelayed(() -> {
+                    try {
+                        if (hlsPos > 0) video.seekTo(hlsPos);
+                        if (hlsPlaying) video.start();
+                    } catch (Exception ignored) {}
+                }, 300);
+            }
+        }
+        ViewGroup decor = (ViewGroup) getWindow().getDecorView();
+        if (fullscreenContainer != null) decor.removeView(fullscreenContainer);
+        fullscreenContainer = null;
+        fullscreenBtn.setText("⛶ 全螢幕");
+        setRequestedOrientation(prevOrientation);
+        applyImmersive(false);
+        if (notifyCallback && cb != null) cb.onCustomViewHidden();
+    }
+
+    private void applyImmersive(boolean on) {
+        View decor = getWindow().getDecorView();
+        if (Build.VERSION.SDK_INT >= 28) {
+            WindowManager.LayoutParams lp = getWindow().getAttributes();
+            lp.layoutInDisplayCutoutMode = on
+                    ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT;
+            getWindow().setAttributes(lp);
+        }
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController c = getWindow().getInsetsController();
+            if (c != null) {
+                if (on) {
+                    c.setSystemBarsBehavior(
+                            WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                    c.hide(WindowInsets.Type.systemBars());
+                } else {
+                    c.show(WindowInsets.Type.systemBars());
+                }
+            }
+        }
+        // 舊版相容（API 26-29）與雙保險
+        decor.setSystemUiVisibility(on
+                ? View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                        | View.SYSTEM_UI_FLAG_FULLSCREEN
+                        | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                        | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                        | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                        | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                : View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
+    }
+
+    @Override public void onBackPressed() {
+        if (isFullscreen) { exitFullscreen(true); return; }
+        super.onBackPressed();
+    }
+
+    @Override public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (keyCode == KeyEvent.KEYCODE_BACK && isFullscreen) {
+            exitFullscreen(true); return true;
+        }
+        return super.onKeyDown(keyCode, event);
+    }
+
+    // ---------- 播放 ----------
+    private void playUrl(String url) {
+        if (url.isEmpty()) { toast("先貼上直播連結"); return; }
+        saveSettings();
+        currentUrl = url;
+        String ytId = youtubeId(url);
+        if (url.contains(".m3u8")) {
+            web.setVisibility(View.GONE); video.setVisibility(View.VISIBLE);
+            video.setVideoURI(Uri.parse(url));
+            hlsStarted = false;
+            video.setOnPreparedListener(mp -> { hlsStarted = true; video.start(); });
+            video.setOnErrorListener((mp, w, e) -> {
+                setStatus("HLS 播放失敗（錯誤碼 " + w + "/" + e + "），請確認連結可公開存取。");
+                return true;
+            });
+            setStatus("來源：HLS 串流（原生播放器）。字幕模式：" + modeName());
+        } else if (ytId != null) {
+            video.stopPlayback(); hlsStarted = false; video.setVisibility(View.GONE);
+            web.setVisibility(View.VISIBLE);
+            // v1.5.3：YouTube 2025-07 新增錯誤 153、2025-10 起嵌入播放強制
+            // HTTP Referer 識別 App（https://+applicationId），無 Referer 會
+            // 封鎖/一直轉圈。改官方 IFrame 嵌入：baseURL 與 origin 皆用
+            // https://com.ailivetranslate.app（v1.1 用 youtube.com 是錯的，
+            // v1.2 行動版觀看頁在 WebView 也易被擋）。enablejsapi 供播放守護
+            // 以 postMessage 監看狀態/恢復播放；cc 參數開啟官方字幕自動翻譯。
+            String tgt = targetLang();
+            String embed = "https://www.youtube.com/embed/" + ytId
+                    + "?autoplay=1&playsinline=1&enablejsapi=1&rel=0"
+                    + "&origin=https://com.ailivetranslate.app"
+                    + "&cc_load_policy=1&hl=" + tgt + "&cc_lang_pref=" + tgt;
+            String html = "<!DOCTYPE html><html><head><meta name=\"viewport\" "
+                    + "content=\"width=device-width,initial-scale=1\">"
+                    + "<style>html,body{margin:0;padding:0;background:#000;height:100%}"
+                    + "iframe{border:0;width:100%;height:100%;display:block}</style></head>"
+                    + "<body><iframe id=\"yt\" src=\"" + embed + "\" "
+                    + "allow=\"autoplay; encrypted-media; picture-in-picture; fullscreen\" "
+                    + "allowfullscreen referrerpolicy=\"strict-origin-when-cross-origin\">"
+                    + "</iframe></body></html>";
+            web.loadDataWithBaseURL("https://com.ailivetranslate.app", html,
+                    "text/html", "UTF-8", null);
+            setStatus("來源：YouTube 官方 IFrame 嵌入（Referer 識別 "
+                    + "https://com.ailivetranslate.app，符合 2025-10 規範）。"
+                    + "官方字幕自動翻譯已開啟（視影片有無字幕軌）；若仍轉圈/無法播放，"
+                    + "點「外部開啟」用瀏覽器看，翻譯仍可用。"
+                    + "即時翻譯字幕：按下方按鈕（模式：" + modeName() + "）");
+        } else if (url.contains("twitch.tv/")) {
+            video.stopPlayback(); hlsStarted = false; video.setVisibility(View.GONE);
+            web.setVisibility(View.VISIBLE);
+            String ch = url.replaceAll(".*twitch\\.tv/([A-Za-z0-9_]+).*", "$1");
+            // v1.2：同 YouTube，改載入行動版頻道頁，避免嵌入 parent 驗證失敗。
+            web.loadUrl("https://m.twitch.tv/" + ch);
+            setStatus("來源：Twitch 行動版頻道頁（若無法播放請點「外部開啟」用瀏覽器看，翻譯仍可用）。"
+                    + "字幕模式：" + modeName());
+        } else {
+            video.stopPlayback(); hlsStarted = false; video.setVisibility(View.GONE);
+            web.setVisibility(View.VISIBLE);
+            web.loadUrl(url.startsWith("http") ? url : "https://" + url);
+            setStatus("來源：網頁播放。字幕模式：" + modeName());
+        }
+    }
+
+    private String youtubeId(String url) {
+        Matcher m = Pattern.compile(
+            "(?:youtube\\.com/(?:watch\\?v=|live/|shorts/|embed/)|youtu\\.be/)([A-Za-z0-9_-]{6,})")
+            .matcher(url);
+        return m.find() ? m.group(1) : null;
+    }
+
+    // ---------- 主按鈕 / 模式啟停 ----------
+    private void toggleMain() {
+        saveSettings();
+        int m = mode();
+        if (modelDownloading) { modelDownloading = false; updateMainButton();
+            setStatus("模型下載已取消，之後按開始會重新下載。"); return; }
+        if (m == MODE_INTERNAL) {
+            if (internalActive) { stopInternal(); return; }
+            startInternal();
+        } else if (m == MODE_DEVICE) {
+            if (deviceActive) { stopDevice(); return; }
+            if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+                setStatus("此裝置沒有可用的語音辨識服務（SpeechRecognizer 不可用），裝置端模式無法使用。"
+                        + "請改用「本地版串流」或「麥克風→後端」模式。");
+                toast("此裝置無辨識服務");
+                return;
+            }
+            if (!ensureMicPermission(MODE_DEVICE)) return;
+            startDevice();
+        } else if (m == MODE_STREAM) {
+            if (streamActive) { stopStream(true); return; }
+            startStream();
+        } else {
+            toggleMic();
+        }
+    }
+
+    private boolean ensureMicPermission(int forMode) {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                == PackageManager.PERMISSION_GRANTED) return true;
+        pendingStartMode = forMode;
+        requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 1);
+        setStatus("需要麥克風權限才能收音翻譯，請允許後自動開始。");
+        return false;
+    }
+
+    @Override public void onRequestPermissionsResult(int code, String[] perms, int[] res) {
+        super.onRequestPermissionsResult(code, perms, res);
+        if (code == 1) {
+            int forMode = pendingStartMode;
+            pendingStartMode = -1;
+            if (res.length > 0 && res[0] == PackageManager.PERMISSION_GRANTED) {
+                if (forMode == MODE_DEVICE) startDevice();
+                else if (forMode == MODE_INTERNAL) startInternal();
+                else startMic();
+            } else {
+                setStatus("錄音權限被拒絕，無法收音/擷取音訊翻譯（內部音訊擷取依 Android 規定也需要錄音權限）。"
+                        + "可到系統設定→應用程式→愛翻譯→權限開啟，或改用「本地版串流」模式。");
+            }
+        }
+    }
+
+    private void stopAllModes() {
+        if (internalActive) stopInternal();
+        if (deviceActive) stopDevice();
+        if (streamActive) stopStream(true);
+        if (recording) stopMic();
+    }
+
+    // ---------- 裝置端模式：SpeechRecognizer + ML Kit ----------
+    private void startDevice() {
+        deviceActive = true;
+        playbackResumeCount = 0;
+        requestPlaybackFocus();
+        startPlaybackGuard();
+        deviceErrorStreak = 0;
+        deviceFinalCount = 0;
+        updateMainButton();
+        String src = sourceTag().isEmpty() ? "自動（裝置預設）" : SRC_NAMES[sourceSpinner.getSelectedItemPosition()];
+        setMicInfo("裝置端：辨識語言 " + src + "｜辨識＝裝置辨識服務（可能走網路，非完全離線）"
+                + "｜翻譯＝ML Kit 裝置端模型（目標 " + targetLang() + "→ML Kit 代碼 " + mlLang(targetLang()) + "）");
+        setStatus("裝置端模式啟動中…不要戴耳機、音量開大，麥克風聽喇叭聲音。");
+        preloadModelIfExplicit();
+        beginListening();
+    }
+
+    private void stopDevice() {
+        deviceActive = false;
+        if (!recording) abandonPlaybackFocus();
+        ui.removeCallbacks(deviceRestartRunnable);
+        destroyRecognizer();
+        volumeBar.setProgress(0);
+        setMicInfo("裝置端：已停止（共辨識 " + deviceFinalCount + " 句）");
+        updateMainButton();
+    }
+
+    private void destroyRecognizer() {
+        if (recognizer != null) {
+            try { recognizer.cancel(); } catch (Exception ignored) {}
+            try { recognizer.destroy(); } catch (Exception ignored) {}
+            recognizer = null;
+        }
+    }
+    private void cancelRecognizer() {
+        if (recognizer != null) {
+            try { recognizer.cancel(); } catch (Exception ignored) {}
+        }
+    }
+
+    private void beginListening() {
+        if (!deviceActive) return;
+        try {
+            if (recognizer == null) {
+                recognizer = SpeechRecognizer.createSpeechRecognizer(this);
+                recognizer.setRecognitionListener(deviceListener);
+            }
+            Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                    RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+            intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
+            intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
+            intent.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName());
+            // 拉長單次聆聽、減少重啟次數，避免頻繁搶音訊焦點中斷播放（v1.4；
+            // 部分辨識服務可能忽略這些參數）
+            intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 3000L);
+            intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L);
+            intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L);
+            String tag = sourceTag();
+            if (!tag.isEmpty()) intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, tag);
+            // 不強制 EXTRA_PREFER_OFFLINE：裝置未下載離線語音包時會直接失敗；
+            // 辨識服務可能走網路，狀態列已誠實標示。
+            recognizer.startListening(intent);
+        } catch (Exception e) {
+            setStatus("裝置辨識啟動失敗：" + e.getMessage() + "，稍後自動重試…");
+            scheduleDeviceRestart(1500);
+        }
+    }
+
+    private void scheduleDeviceRestart(long delayMs) {
+        if (!deviceActive) return;
+        ui.removeCallbacks(deviceRestartRunnable);
+        ui.postDelayed(deviceRestartRunnable, delayMs);
+    }
+
+    private String speechErrorText(int error) {
+        switch (error) {
+            case SpeechRecognizer.ERROR_AUDIO: return "錄音錯誤（麥克風被占用或裝置問題）";
+            case SpeechRecognizer.ERROR_CLIENT: return "辨識用戶端錯誤";
+            case SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS: return "麥克風權限不足";
+            case SpeechRecognizer.ERROR_NETWORK: return "辨識服務網路錯誤（辨識可能需要網路）";
+            case SpeechRecognizer.ERROR_NETWORK_TIMEOUT: return "辨識服務網路逾時";
+            case SpeechRecognizer.ERROR_NO_MATCH: return "未辨識到語音（音量太小、無人聲或語言不符）";
+            case SpeechRecognizer.ERROR_RECOGNIZER_BUSY: return "辨識服務忙碌中";
+            case SpeechRecognizer.ERROR_SERVER: return "辨識伺服器錯誤";
+            case SpeechRecognizer.ERROR_SPEECH_TIMEOUT: return "沒有偵測到說話（逾時）";
+            default: return "辨識錯誤（代碼 " + error + "）";
+        }
+    }
+
+    private final RecognitionListener deviceListener = new RecognitionListener() {
+        @Override public void onReadyForSpeech(Bundle params) {
+            if (deviceActive) setStatus("裝置端辨識中（裝置辨識服務）…等待語音，目標："
+                    + LANG_NAMES[langSpinner.getSelectedItemPosition()]);
+        }
+        @Override public void onBeginningOfSpeech() {}
+        @Override public void onRmsChanged(float rmsdB) {
+            int vol = (int) Math.max(0, Math.min(100, (rmsdB + 2) * 8));
+            ui.post(() -> volumeBar.setProgress(vol));
+        }
+        @Override public void onBufferReceived(byte[] buffer) {}
+        @Override public void onEndOfSpeech() {}
+        @Override public void onError(int error) {
+            if (!deviceActive) return;
+            deviceErrorStreak++;
+            String msg = speechErrorText(error);
+            if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                setStatus("裝置端辨識停止：" + msg + "。請到系統設定開啟麥克風權限，或改用本地版串流模式。");
+                stopDevice();
+                return;
+            }
+            long delay;
+            if (error == SpeechRecognizer.ERROR_NO_MATCH
+                    || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) delay = 1200;
+            else if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) delay = 2000;
+            else delay = Math.min(5000, 1000L * deviceErrorStreak);
+            setStatus("裝置端辨識：" + msg + "（連續 " + deviceErrorStreak + " 次），"
+                    + (delay / 1000.0) + " 秒後自動重啟辨識…");
+            if (error == SpeechRecognizer.ERROR_CLIENT
+                    || error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
+                destroyRecognizer(); // 重建 recognizer 避免卡在忙碌狀態
+            }
+            scheduleDeviceRestart(delay);
+        }
+        @Override public void onResults(Bundle results) {
+            if (!deviceActive) return;
+            deviceErrorStreak = 0;
+            ArrayList<String> list = results.getStringArrayList(
+                    SpeechRecognizer.RESULTS_RECOGNITION);
+            String text = (list != null && !list.isEmpty()) ? list.get(0).trim() : "";
+            if (!text.isEmpty()) {
+                deviceFinalCount++;
+                translateDevice(text, System.currentTimeMillis());
+            } else {
+                setStatus("裝置端辨識：這一句未辨識到文字，繼續聆聽…");
+            }
+            scheduleDeviceRestart(800);
+        }
+        @Override public void onPartialResults(Bundle partialResults) {
+            if (!deviceActive) return;
+            ArrayList<String> list = partialResults.getStringArrayList(
+                    SpeechRecognizer.RESULTS_RECOGNITION);
+            if (list != null && !list.isEmpty()) {
+                String text = list.get(0).trim();
+                if (!text.isEmpty()) ui.post(() -> subtitle.setText(text + " …"));
+            }
+        }
+        @Override public void onEvent(int eventType, Bundle params) {}
+    };
+
+    // ML Kit 語言代碼：zh-TW/zh-CN 都對應 "zh" 中文模型（輸出偏簡體，
+    // 目標繁體時譯文再經 TraditionalChinese 簡→繁轉換）
+    private String mlLang(String code) {
+        if (code == null) return TranslateLanguage.ENGLISH;
+        if (code.startsWith("zh")) return TranslateLanguage.CHINESE;
+        String ml = TranslateLanguage.fromLanguageTag(code);
+        return ml != null ? ml : code.split("-")[0];
+    }
+
+    // 來源自動時依文字字元簡單偵測翻譯來源
+    private String detectSourceBase(String text) {
+        boolean kana = false, hangul = false, han = false, thai = false;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if ((c >= 0x3040 && c <= 0x30FF) || (c >= 0x31F0 && c <= 0x31FF)) kana = true;
+            else if (c >= 0xAC00 && c <= 0xD7AF) hangul = true;
+            else if (c >= 0x0E00 && c <= 0x0E7F) thai = true;
+            else if (c >= 0x4E00 && c <= 0x9FFF) han = true;
+        }
+        if (kana) return "ja";
+        if (hangul) return "ko";
+        if (thai) return "th";
+        if (han) return "zh-TW";
+        return "en";
+    }
+
+    private Translator translatorFor(String srcMl, String tgtMl) {
+        String pair = srcMl + "->" + tgtMl;
+        if (translator == null || !pair.equals(translatorPair)) {
+            if (translator != null) { try { translator.close(); } catch (Exception ignored) {} }
+            TranslatorOptions options = new TranslatorOptions.Builder()
+                    .setSourceLanguage(srcMl)
+                    .setTargetLanguage(tgtMl)
+                    .build();
+            translator = Translation.getClient(options);
+            translatorPair = pair;
+        }
+        return translator;
+    }
+
+    private void preloadModelIfExplicit() {
+        String base = sourceBase();
+        if ("auto".equals(base)) {
+            // v1.5.7 預載：來源自動時先預載上次偵測語言（預設英文）的 ML Kit 模型，
+            // 第一句辨識完成即可直接翻譯，不等模型下載
+            base = prefs.getString("lastDetectedBase", "en");
+        }
+        String srcMl = mlLang(base), tgtMl = mlLang(targetLang());
+        if (srcMl.equals(tgtMl)) return;
+        ensureModel(srcMl, tgtMl, null, 0);
+    }
+
+    // 確保 ML Kit 模型已下載；pendingText 非空時下載完成後翻譯該句
+    private void ensureModel(String srcMl, String tgtMl, String pendingText, long pendingAt) {
+        String pair = srcMl + "->" + tgtMl;
+        Translator tr = translatorFor(srcMl, tgtMl);
+        if (pair.equals(modelReadyPair)) {
+            diagMlkitState = "已就緒（" + pair + "）";
+            if (pendingText != null) doTranslate(tr, pendingText, pendingAt, srcMl, tgtMl);
+            return;
+        }
+        if (pendingText != null) { pendingFinalText = pendingText; pendingFinalAt = pendingAt; }
+        if (pair.equals(modelDownloadingPair)) return;
+        modelDownloadingPair = pair;
+        diagMlkitState = "語言模型下載中（" + pair + "）";
+        setMicInfo("ML Kit 語言模型下載中（" + pair + "，每語言約 30MB，首次需網路）…");
+        setStatus("ML Kit 語言模型下載中（" + pair + "），下載完成後自動翻譯；辨識原文先顯示。");
+        DownloadConditions conditions = new DownloadConditions.Builder().build();
+        tr.downloadModelIfNeeded(conditions)
+            .addOnSuccessListener(v -> {
+                modelDownloadingPair = "";
+                modelReadyPair = pair;
+                diagMlkitState = "已就緒（" + pair + "）";
+                setMicInfo("ML Kit 語言模型已就緒（" + pair + "），裝置端翻譯中。");
+                if (pendingFinalText != null && pair.equals(translatorPair)) {
+                    String t = pendingFinalText; long at = pendingFinalAt;
+                    pendingFinalText = null;
+                    doTranslate(tr, t, at, srcMl, tgtMl);
+                }
+            })
+            .addOnFailureListener(e -> {
+                modelDownloadingPair = "";
+                diagMlkitState = "語言模型下載失敗（" + pair + "）";
+                diagLastError = "ML Kit 模型下載失敗：" + e.getMessage();
+                setStatus("ML Kit 語言模型下載失敗（" + pair + "）：" + e.getMessage()
+                        + "。請確認網路（模型經 Google Play 服務下載）後再試；目前只顯示辨識原文。");
+                if (pendingFinalText != null) {
+                    showSubtitle(pendingFinalText, "");
+                    pendingFinalText = null;
+                }
+            });
+    }
+
+    private void translateDevice(String text, long finalAt) {
+        translateDevice(text, finalAt, null);
+    }
+    private void translateDevice(String text, long finalAt, String detectedBase) {
+        String base = sourceBase();
+        if ("auto".equals(base)) base = detectedBase != null ? detectedBase : detectSourceBase(text);
+        String srcMl = mlLang(base), tgtMl = mlLang(targetLang());
+        if (srcMl.equals(tgtMl)) {
+            // 中文來源→繁體目標：ML Kit 同為 zh 不翻譯，但仍做簡→繁轉換
+            boolean toTrad = "zh-TW".equals(targetLang()) && "zh".equals(srcMl);
+            showSubtitle(toTrad ? TraditionalChinese.convert(text) : text, "");
+            setStatus("裝置端辨識｜來源與目標同為 " + srcMl
+                    + (toTrad ? "，ML Kit zh→繁體轉換" : "，不需翻譯")
+                    + "｜已辨識 " + deviceFinalCount + " 句");
+            return;
+        }
+        // 先顯示原文，譯文完成後疊加替換
+        showSubtitle(text, "");
+        ensureModel(srcMl, tgtMl, text, finalAt);
+    }
+
+    private void doTranslate(Translator tr, String text, long finalAt, String srcMl, String tgtMl) {
+        // v1.5.6 翻譯看門狗：ML Kit 10 秒未回傳就跳過該句、繼續下一塊，
+        // 遲到的回傳直接忽略，不讓整條管線卡死
+        final java.util.concurrent.atomic.AtomicBoolean done =
+                new java.util.concurrent.atomic.AtomicBoolean(false);
+        final boolean toTrad = "zh-TW".equals(targetLang()) && "zh".equals(tgtMl);
+        ui.postDelayed(() -> {
+            if (!done.compareAndSet(false, true)) return;
+            diagTranslateTimeouts++;
+            diagMlkitState = "翻譯逾時已跳句（" + srcMl + "->" + tgtMl + "）";
+            diagLastError = "ML Kit 翻譯逾時（10 秒未回傳），已跳過該句繼續下一塊";
+            setStatus("ML Kit 翻譯逾時（10 秒未回傳），已跳過該句繼續下一塊"
+                    + "｜已辨識 " + deviceFinalCount + " 句\n" + diagLine());
+        }, 10000);
+        tr.translate(text)
+            .addOnSuccessListener(translated -> {
+                if (!done.compareAndSet(false, true)) return; // 逾時後遲到回傳，忽略
+                String out = translated.trim();
+                if (toTrad) out = TraditionalChinese.convert(out);
+                diagMlkitState = "翻譯正常（" + srcMl + "->" + tgtMl
+                        + (toTrad ? "→繁體轉換" : "") + "）";
+                long ms = System.currentTimeMillis() - finalAt;
+                diagLastLatencyMs = ms;
+                showSubtitle(out, text);
+                setStatus("辨識完成＋ML Kit 翻譯 " + srcMl + "→" + tgtMl
+                        + (toTrad ? "→繁體轉換（ML Kit zh→繁體轉換）" : "")
+                        + "｜總延遲估計約 " + String.format("%.1f", ms / 1000.0) + " 秒（擷取→字幕）｜已辨識 " + deviceFinalCount + " 句");
+            })
+            .addOnFailureListener(e -> {
+                if (!done.compareAndSet(false, true)) return;
+                diagMlkitState = "翻譯失敗（" + srcMl + "->" + tgtMl + "）";
+                diagLastError = "ML Kit 翻譯失敗：" + e.getMessage();
+                showSubtitle(text, "");
+                setStatus("ML Kit 翻譯失敗（" + srcMl + "→" + tgtMl + "）：" + e.getMessage()
+                        + "，先顯示辨識原文。");
+            });
+    }
+
+    // ---------- 播放守護（v1.4：辨識搶焦點中斷播放的修復） ----------
+    // 1) App 先取得音訊焦點：MAY_DUCK + willPauseWhenDucked=false，
+    //    辨識服務取得焦點時播放只會被 duck（或不變），不應被暫停；
+    //    焦點變化回呼刻意不暫停播放，只觸發一次播放檢查。
+    private void requestPlaybackFocus() {
+        try {
+            if (audioManager == null)
+                audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+            if (audioManager == null) return;
+            audioManager.setMode(AudioManager.MODE_NORMAL);
+            if (focusRequest == null) {
+                AudioAttributes attrs = new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build();
+                focusRequest = new AudioFocusRequest.Builder(
+                        AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                        .setAudioAttributes(attrs)
+                        .setWillPauseWhenDucked(false)
+                        .setOnAudioFocusChangeListener(change -> {
+                            // 不暫停播放；焦點被搶時儘快檢查並恢復播放
+                            if (deviceActive || recording) {
+                                ui.postDelayed(this::checkPlaybackOnce, 300);
+                            }
+                        }, ui)
+                        .build();
+            }
+            int r = audioManager.requestAudioFocus(focusRequest);
+            focusHeld = (r == AudioManager.AUDIOFOCUS_REQUEST_GRANTED);
+        } catch (Exception ignored) {
+            focusHeld = false;
+        }
+    }
+
+    private void abandonPlaybackFocus() {
+        try {
+            if (audioManager != null && focusRequest != null && focusHeld)
+                audioManager.abandonAudioFocusRequest(focusRequest);
+        } catch (Exception ignored) {}
+        focusHeld = false;
+    }
+
+    // 2) 每秒檢查播放：WebView 注入 JS 監看 <video>，非使用者暫停時自動 play()；
+    //    HLS（VideoView）同理。使用者在播放器上點按後 2 秒內的 pause 視為
+    //    使用者操作，不自動恢復。
+    private void startPlaybackGuard() {
+        if (guardRunning) return;
+        guardRunning = true;
+        injectPlaybackGuardScript();
+        ui.postDelayed(playbackGuardRunnable, 1000);
+    }
+
+    private void injectPlaybackGuardScript() {
+        if (web == null) return;
+        String js = "(function(){if(window.__ailiveGuard)return 'ok';"
+            + "window.__ailiveGuard=1;window.__ailiveUserPaused=false;"
+            + "window.__ailiveLastPointer=0;window.__ailiveLastTime=-1;"
+            + "window.__ailiveLastAdvance=Date.now();"
+            + "document.addEventListener('pointerdown',function(){"
+            + "window.__ailiveLastPointer=Date.now();},true);"
+            + "document.addEventListener('pause',function(){"
+            + "if(Date.now()-window.__ailiveLastPointer<2000)"
+            + "window.__ailiveUserPaused=true;},true);"
+            + "document.addEventListener('play',function(){"
+            + "window.__ailiveUserPaused=false;},true);"
+            // YouTube IFrame API：postMessage 訂閱 infoDelivery 取得播放狀態
+            + "window.__ailiveYt={state:-99,time:-1,dur:0,lastAdvance:Date.now()};"
+            + "window.addEventListener('message',function(e){try{"
+            + "var d=typeof e.data==='string'?JSON.parse(e.data):e.data;"
+            + "if(d&&d.event==='infoDelivery'&&d.info){var y=window.__ailiveYt;"
+            + "if(typeof d.info.playerState==='number')y.state=d.info.playerState;"
+            + "if(typeof d.info.duration==='number')y.dur=d.info.duration;"
+            + "if(typeof d.info.currentTime==='number'){"
+            + "if(d.info.currentTime>y.time+0.1)y.lastAdvance=Date.now();"
+            + "y.time=d.info.currentTime;}}}catch(err){}});"
+            + "setInterval(function(){var f=document.getElementById('yt');"
+            + "if(f&&f.contentWindow)f.contentWindow.postMessage("
+            + "JSON.stringify({event:'listening',id:1}),'*');},2000);"
+            + "return 'installed';})()";
+        try { web.evaluateJavascript(js, null); } catch (Exception ignored) {}
+    }
+
+    private void checkPlaybackOnce() {
+        if (!deviceActive && !recording && !internalActive) return;
+        // HLS 原生播放器
+        if (video != null && video.getVisibility() == View.VISIBLE) {
+            if (hlsStarted && !video.isPlaying()) {
+                try { video.start(); onPlaybackResumed(); } catch (Exception ignored) {}
+            } else if (hlsStarted) {
+                int pos = video.getCurrentPosition();
+                if (pos > hlsLastPos + 100) { hlsLastPos = pos; hlsStallChecks = 0; }
+                else if (++hlsStallChecks >= 4) {
+                    hlsStallChecks = 0;
+                    try { video.start(); onPlaybackResumed(); } catch (Exception ignored) {}
+                }
+            }
+            return;
+        }
+        if (web == null || web.getVisibility() != View.VISIBLE) return;
+        injectPlaybackGuardScript();
+        String js = "(function(){var v=document.querySelector('video');"
+            + "if(!v){var f=document.getElementById('yt');"
+            + "if(!f||!f.contentWindow)return 'novideo';"
+            + "var y=window.__ailiveYt||{state:-99,time:-1,dur:0,lastAdvance:Date.now()};"
+            // state: 1 播放中、2 使用者暫停（不誤恢復）、3 緩衝、5/-1 已載入未播
+            + "if(y.state===2)return 'userpaused';"
+            + "if((y.state===1||y.state===3)&&Date.now()-y.lastAdvance>4000){"
+            + "y.lastAdvance=Date.now();"
+            + "try{if(y.dur>0&&y.dur-y.time>120)f.contentWindow.postMessage("
+            + "JSON.stringify({event:'command',func:'seekTo',args:[y.dur-1,true]}),'*');}catch(e){}"
+            + "f.contentWindow.postMessage(JSON.stringify("
+            + "{event:'command',func:'playVideo',args:[]}),'*');"
+            + "return 'stalled yt state='+y.state;}"
+            + "return 'yt state='+y.state;}"
+            + "if(window.__ailiveUserPaused)return 'userpaused';"
+            + "if(v.paused&&!v.ended){var p=v.play();"
+            + "if(p&&p.catch)p.catch(function(){});"
+            + "window.__ailiveLastAdvance=Date.now();return 'resumed';}"
+            + "if(v.ended)return 'ended';"
+            + "if(v.currentTime>window.__ailiveLastTime+0.1){"
+            + "window.__ailiveLastTime=v.currentTime;"
+            + "window.__ailiveLastAdvance=Date.now();return 'playing';}"
+            + "if(Date.now()-window.__ailiveLastAdvance>4000){"
+            + "window.__ailiveLastAdvance=Date.now();"
+            + "try{if(v.seekable&&v.seekable.length){"
+            + "var end=v.seekable.end(v.seekable.length-1);"
+            + "if((!isFinite(v.duration)||v.duration-v.currentTime>120)"
+            + "&&end-v.currentTime>5)v.currentTime=Math.max(0,end-1);}}catch(e){}"
+            + "var p2=v.play();if(p2&&p2.catch)p2.catch(function(){});"
+            + "return 'stalled rs='+v.readyState;}"
+            + "return 'buffering rs='+v.readyState;})()";
+        try {
+            web.evaluateJavascript(js, value -> {
+                if (value != null && (value.contains("resumed") || value.contains("stalled")))
+                    onPlaybackResumed();
+            });
+        } catch (Exception ignored) {}
+    }
+
+    private void onPlaybackResumed() {
+        playbackResumeCount++;
+        String msg = "播放停滯/中斷已自動恢復（第 " + playbackResumeCount + " 次）";
+        if (playbackResumeCount >= 3) {
+            msg += "。播放反覆卡住，已優先降載辨識保播放；若仍卡，"
+                    + "請確認效能模式為省電、模型為 tiny，或改用「本地版串流」模式由電腦辨識。";
+        }
+        if (internalActive) msg += "\n" + diagLine();
+        setStatus(msg);
+        setMicInfo(msg);
+    }
+
+    // ---------- 本地版串流模式 ----------
+    private String localBase() {
+        return prefs.getString("localUrl", "").replaceAll("/+$", "");
+    }
+    private void addLocalToken(HttpURLConnection c) {
+        String tok = prefs.getString("localToken", "");
+        if (!tok.isEmpty()) c.setRequestProperty("X-Lan-Token", tok);
+    }
+    private String streamErrorHint(String msg) {
+        if (msg.startsWith("HTTP 401") || msg.startsWith("HTTP 403"))
+            return msg + "（token 不正確，請核對本地版區網模式主控台印出的 token）";
+        if (msg.startsWith("HTTP 400"))
+            return msg + "（本地版缺元件/供應商未設定或參數錯誤，請看本地版設定頁與主控台）";
+        if (msg.startsWith("HTTP 409"))
+            return msg + "（本地版已有串流工作階段進行中，先停止舊的再試）";
+        if (msg.startsWith("HTTP 404"))
+            return msg + "（本地版沒有串流端點，請確認本地版已更新到支援 /api/extension/stream 的版本）";
+        return msg + "（檢查本地版位址、手機與電腦是否同 Wi-Fi、本地版是否已啟動區網模式）";
+    }
+
+    private void startStream() {
+        String base = localBase();
+        String url = urlInput.getText().toString().trim();
+        if (url.isEmpty()) url = currentUrl;
+        if (base.isEmpty()) {
+            setStatus("尚未填本地版位址。請在下方填 Windows 本地版區網位址（例 http://192.168.1.10:8772）與 token 後再按。");
+            toast("尚未填本地版位址");
+            return;
+        }
+        if (url.isEmpty()) {
+            setStatus("先貼上直播連結，再按「本地版串流翻譯」。");
+            toast("先貼上直播連結");
+            return;
+        }
+        streamActive = true;
+        streamSessionId = "";
+        streamSince = 0;
+        streamFailures = 0;
+        streamLineCount = 0;
+        final int gen = ++streamGeneration;
+        updateMainButton();
+        setMicInfo("本地版串流：連線中（不用麥克風）…");
+        setStatus("本地版串流：向 " + base + " 啟動串流翻譯…");
+        final String fUrl = url;
+        net.execute(() -> {
+            try {
+                JSONObject body = new JSONObject();
+                body.put("url", fUrl);
+                body.put("target_lang", prefs.getString("targetLang", "zh-TW"));
+                body.put("source_lang", sourceBase());
+                HttpURLConnection c = open(base + "/api/extension/stream/start", "POST", 30000);
+                addLocalToken(c);
+                JSONObject d = sendJson(c, body);
+                String sid = d.optString("session_id", d.optString("sessionId", d.optString("id", "")));
+                if (sid.isEmpty()) throw new Exception("本地版回應缺少 session_id：" + d.toString());
+                if (!streamActive || gen != streamGeneration) return;
+                streamSessionId = sid;
+                String st = d.optString("status", "running");
+                setStatus("本地版串流：已啟動（status=" + st + "），每約 2 秒輪詢字幕…");
+                setMicInfo("本地版串流：執行中（不用麥克風），已收到 0 行字幕。");
+                scheduleStreamPoll(gen, 800);
+            } catch (Exception e) {
+                if (gen != streamGeneration) return;
+                streamActive = false;
+                updateMainButton();
+                setMicInfo("本地版串流：啟動失敗。");
+                setStatus("本地版串流啟動失敗：" + streamErrorHint(String.valueOf(e.getMessage())));
+            }
+        });
+    }
+
+    private void scheduleStreamPoll(int gen, long delayMs) {
+        ui.postDelayed(() -> {
+            if (streamActive && gen == streamGeneration) pollStream(gen);
+        }, delayMs);
+    }
+
+    private void pollStream(int gen) {
+        final String base = localBase();
+        final String sid = streamSessionId;
+        final long since = streamSince;
+        net.execute(() -> {
+            long t0 = System.currentTimeMillis();
+            try {
+                String q = base + "/api/extension/stream/subtitles?session_id="
+                        + URLEncoder.encode(sid, "UTF-8") + "&since=" + since;
+                HttpURLConnection c = open(q, "GET", 15000);
+                addLocalToken(c);
+                JSONObject d = readJson(c);
+                if (!streamActive || gen != streamGeneration) return;
+                streamFailures = 0;
+                long ms = System.currentTimeMillis() - t0;
+                String err = d.optString("error", "");
+                String st = d.optString("status", d.optBoolean("running", true) ? "running" : "stopped");
+                JSONArray lines = null;
+                for (String key : new String[]{"lines", "subtitles", "items", "results"}) {
+                    if (d.has(key) && d.optJSONArray(key) != null) { lines = d.optJSONArray(key); break; }
+                }
+                String lastTranslated = null, lastOriginal = null;
+                if (lines != null) {
+                    for (int i = 0; i < lines.length(); i++) {
+                        JSONObject item = lines.optJSONObject(i);
+                        if (item == null) continue;
+                        long seq = item.optLong("seq", item.optLong("index",
+                                item.optLong("id", item.optLong("n", -1))));
+                        if (seq >= 0) streamSince = Math.max(streamSince, seq + 1);
+                        String original = item.optString("text",
+                                item.optString("original", item.optString("source", ""))).trim();
+                        String translated = item.optString("translated",
+                                item.optString("translation", item.optString("target", ""))).trim();
+                        if (!original.isEmpty() || !translated.isEmpty()) {
+                            streamLineCount++;
+                            lastOriginal = original;
+                            lastTranslated = translated.isEmpty() ? original : translated;
+                        }
+                    }
+                }
+                long nextSince = d.optLong("next_since",
+                        d.optLong("nextSince", d.optLong("latest_seq", -1)));
+                if (nextSince > streamSince) streamSince = nextSince;
+                if (lastTranslated != null) showSubtitle(lastTranslated, lastOriginal);
+                setMicInfo("本地版串流：執行中（不用麥克風），已收到 " + streamLineCount + " 行字幕。");
+                if (!err.isEmpty() && !"null".equals(err)) {
+                    setStatus("本地版串流 status=" + st + "｜錯誤：" + err);
+                } else {
+                    setStatus("本地版串流 status=" + st + "｜輪詢延遲約 " + ms
+                            + "ms｜目標：" + LANG_NAMES[langSpinner.getSelectedItemPosition()]);
+                }
+                if ("stopped".equals(st) || "error".equals(st)
+                        || "completed".equals(st) || "finished".equals(st)) {
+                    streamActive = false;
+                    updateMainButton();
+                    setMicInfo("本地版串流：已結束（status=" + st + "，共 " + streamLineCount + " 行）。");
+                    return;
+                }
+                scheduleStreamPoll(gen, 2000);
+            } catch (Exception e) {
+                if (!streamActive || gen != streamGeneration) return;
+                streamFailures++;
+                String msg = String.valueOf(e.getMessage());
+                boolean fatal = msg.startsWith("HTTP 401") || msg.startsWith("HTTP 403")
+                        || msg.startsWith("HTTP 404");
+                if (fatal || streamFailures >= 5) {
+                    streamActive = false;
+                    updateMainButton();
+                    setMicInfo("本地版串流：輪詢停止。");
+                    setStatus("本地版串流輪詢失敗：" + streamErrorHint(msg));
+                } else {
+                    setStatus("本地版串流輪詢失敗（第 " + streamFailures + " 次，自動重試）："
+                            + streamErrorHint(msg));
+                    scheduleStreamPoll(gen, 2000);
+                }
+            }
+        });
+    }
+
+    private void stopStream(boolean notifyServer) {
+        boolean wasActive = streamActive;
+        streamActive = false;
+        streamGeneration++;
+        final String sid = streamSessionId;
+        streamSessionId = "";
+        updateMainButton();
+        if (wasActive) setMicInfo("本地版串流：已停止（共收到 " + streamLineCount + " 行字幕）。");
+        if (notifyServer && sid != null && !sid.isEmpty()) {
+            final String base = localBase();
+            net.execute(() -> {
+                try {
+                    JSONObject body = new JSONObject();
+                    body.put("session_id", sid);
+                    HttpURLConnection c = open(base + "/api/extension/stream/stop", "POST", 10000);
+                    addLocalToken(c);
+                    sendJson(c, body);
+                    setStatus("本地版串流：已通知本地版停止。");
+                } catch (Exception e) {
+                    setStatus("本地版串流：本機已停止，但通知本地版停止失敗：" + e.getMessage());
+                }
+            });
+        }
+    }
+
+    // ---------- 麥克風→後端模式（既有） ----------
+    private void toggleMic() {
+        if (recording) { stopMic(); return; }
+        saveSettings();
+        if (!backendReady()) {
+            setStatus("尚未設定後端，無法辨識翻譯。請在下方選後端並填位址/金鑰後儲存，"
+                    + "或切換到免設定的「裝置端」模式。");
+            toast("尚未設定後端");
+            return;
+        }
+        if (!ensureMicPermission(MODE_BACKEND)) return;
+        startMic();
+    }
+
+    private void startMic() {
+        recording = true; chunkCount = 0;
+        playbackResumeCount = 0;
+        requestPlaybackFocus();
+        startPlaybackGuard();
+        updateMainButton();
+        micInfo.setText("麥克風：收音中（每約 5 秒送一塊到" + backendName() + "）");
+        recThread = new Thread(this::recordLoop, "mic");
+        recThread.start();
+    }
+
+    private void stopMic() {
+        recording = false;
+        if (!deviceActive) abandonPlaybackFocus();
+        updateMainButton();
+        micInfo.setText("麥克風：已停止（共送出 " + chunkCount + " 塊）");
+        volumeBar.setProgress(0);
+    }
+
+    private void recordLoop() {
+        int rate = 16000;
+        int minBuf = AudioRecord.getMinBufferSize(rate,
+                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+        AudioRecord rec;
+        try {
+            rec = new AudioRecord(MediaRecorder.AudioSource.MIC, rate,
+                    AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
+                    Math.max(minBuf, rate * 2));
+        } catch (SecurityException e) {
+            ui.post(() -> { stopMic(); setStatus("麥克風開啟失敗：" + e.getMessage()); });
+            return;
+        }
+        if (rec.getState() != AudioRecord.STATE_INITIALIZED) {
+            ui.post(() -> { stopMic(); setStatus("麥克風初始化失敗，此裝置可能不支援或被其他 App 占用。"); });
+            return;
+        }
+        rec.startRecording();
+        byte[] buf = new byte[rate * 2 / 2]; // 0.5 秒
+        ByteArrayOutputStream chunk = new ByteArrayOutputStream();
+        long chunkStart = System.currentTimeMillis();
+        try {
+            while (recording) {
+                int n = rec.read(buf, 0, buf.length);
+                if (n <= 0) continue;
+                chunk.write(buf, 0, n);
+                double sum = 0;
+                for (int i = 0; i + 1 < n; i += 2) {
+                    int s = (buf[i] & 0xff) | (buf[i + 1] << 8);
+                    sum += (double) s * s;
+                }
+                double rms = Math.sqrt(sum / (n / 2));
+                int vol = (int) Math.min(100, rms / 120.0);
+                ui.post(() -> volumeBar.setProgress(vol));
+                if (System.currentTimeMillis() - chunkStart >= 5000) {
+                    byte[] pcm = chunk.toByteArray();
+                    chunk.reset(); chunkStart = System.currentTimeMillis();
+                    chunkCount++;
+                    int idx = chunkCount;
+                    ui.post(() -> micInfo.setText("麥克風：收音中，已送出 " + idx
+                            + " 塊，辨識翻譯中…（後端：" + backendName() + "）"));
+                    byte[] wav = toWav(pcm, rate);
+                    net.execute(() -> transcribeAndShow(wav));
+                }
+            }
+        } finally {
+            try { rec.stop(); } catch (Exception ignored) {}
+            rec.release();
+        }
+    }
+
+    private byte[] toWav(byte[] pcm, int rate) {
+        ByteArrayOutputStream o = new ByteArrayOutputStream();
+        int dataLen = pcm.length;
+        writeStr(o, "RIFF"); writeIntLE(o, 36 + dataLen); writeStr(o, "WAVE");
+        writeStr(o, "fmt "); writeIntLE(o, 16); writeShortLE(o, 1); writeShortLE(o, 1);
+        writeIntLE(o, rate); writeIntLE(o, rate * 2); writeShortLE(o, 2); writeShortLE(o, 16);
+        writeStr(o, "data"); writeIntLE(o, dataLen);
+        o.write(pcm, 0, pcm.length);
+        return o.toByteArray();
+    }
+    private void writeStr(ByteArrayOutputStream o, String s) {
+        byte[] b = s.getBytes(StandardCharsets.US_ASCII); o.write(b, 0, b.length);
+    }
+    private void writeIntLE(ByteArrayOutputStream o, int v) {
+        o.write(v & 0xff); o.write((v >> 8) & 0xff); o.write((v >> 16) & 0xff); o.write((v >> 24) & 0xff);
+    }
+    private void writeShortLE(ByteArrayOutputStream o, int v) {
+        o.write(v & 0xff); o.write((v >> 8) & 0xff);
+    }
+
+    // ---------- 後端 ----------
+    private void transcribeAndShow(byte[] wav) {
+        long t0 = System.currentTimeMillis();
+        try {
+            String[] r = prefs.getInt("backend", 0) == 1
+                    ? transcribeLocal(wav) : transcribeOpenAI(wav);
+            String text = r[0].trim(), translated = r[1].trim();
+            long ms = System.currentTimeMillis() - t0;
+            lastChunkMs = ms;
+            if (text.isEmpty() && translated.isEmpty()) {
+                setStatus("來源：麥克風｜後端：" + backendName() + "｜延遲約 " + ms
+                        + "ms｜這一塊未辨識到語音（音量太小或無人聲）");
+                return;
+            }
+            showSubtitle(translated, text);
+            setStatus("來源：麥克風｜後端：" + backendName()
+                    + "｜延遲約 " + ms + "ms｜目標：" + LANG_NAMES[langSpinner.getSelectedItemPosition()]);
+        } catch (Exception e) {
+            setStatus("辨識/翻譯失敗：" + e.getMessage()
+                    + "（檢查後端位址、金鑰/token、手機與電腦是否同 Wi-Fi）");
+        }
+    }
+
+    private String[] transcribeLocal(byte[] wav) throws Exception {
+        String base = localBase();
+        JSONObject body = new JSONObject();
+        body.put("audio_base64", Base64.encodeToString(wav, Base64.NO_WRAP));
+        body.put("mime", "audio/wav");
+        body.put("target_lang", prefs.getString("targetLang", "zh-TW"));
+        body.put("source_lang", sourceBase());
+        HttpURLConnection c = open(base + "/api/extension/transcribe", "POST", 60000);
+        addLocalToken(c);
+        JSONObject d = sendJson(c, body);
+        return new String[]{d.optString("text", ""),
+                d.optString("translated", d.optString("translation", ""))};
+    }
+
+    private String[] transcribeOpenAI(byte[] wav) throws Exception {
+        String sttBase = prefs.getString("sttEndpoint", "").replaceAll("/+$", "");
+        String boundary = "----ailt" + System.currentTimeMillis();
+        HttpURLConnection c = open(sttBase + "/audio/transcriptions", "POST", 60000);
+        c.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
+        String key = prefs.getString("sttKey", "");
+        if (!key.isEmpty()) c.setRequestProperty("Authorization", "Bearer " + key);
+        ByteArrayOutputStream o = new ByteArrayOutputStream();
+        writeStr(o, "--" + boundary + "\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n"
+                + prefs.getString("sttModel", "whisper-1") + "\r\n");
+        String src = sourceBase();
+        if (!"auto".equals(src)) {
+            writeStr(o, "--" + boundary + "\r\nContent-Disposition: form-data; name=\"language\"\r\n\r\n"
+                    + src.split("-")[0] + "\r\n");
+        }
+        writeStr(o, "--" + boundary + "\r\nContent-Disposition: form-data; name=\"file\"; "
+                + "filename=\"chunk.wav\"\r\nContent-Type: audio/wav\r\n\r\n");
+        o.write(wav, 0, wav.length);
+        writeStr(o, "\r\n--" + boundary + "--\r\n");
+        JSONObject d = sendBytes(c, o.toByteArray());
+        String text = d.optString("text", "").trim();
+        if (text.isEmpty()) return new String[]{"", ""};
+        return new String[]{text, translateOpenAI(text)};
+    }
+
+    private String translateOpenAI(String text) throws Exception {
+        String base = prefs.getString("trEndpoint", "").replaceAll("/+$", "");
+        String langName = LANG_NAMES[langSpinner.getSelectedItemPosition()];
+        JSONObject body = new JSONObject();
+        body.put("model", prefs.getString("trModel", "gpt-4o-mini"));
+        body.put("temperature", 0.2);
+        JSONArray msgs = new JSONArray();
+        msgs.put(new JSONObject().put("role", "system").put("content",
+                "你是即時字幕翻譯。把使用者給的直播字幕翻成" + langName + "，只輸出譯文，不要解釋、不要加引號。"));
+        msgs.put(new JSONObject().put("role", "user").put("content", text));
+        body.put("messages", msgs);
+        HttpURLConnection c = open(base + "/chat/completions", "POST", 30000);
+        String key = prefs.getString("trKey", "");
+        if (!key.isEmpty()) c.setRequestProperty("Authorization", "Bearer " + key);
+        JSONObject d = sendJson(c, body);
+        JSONArray choices = d.optJSONArray("choices");
+        if (choices == null || choices.length() == 0) throw new Exception("翻譯端點回傳格式不符");
+        return choices.getJSONObject(0).getJSONObject("message").optString("content", "").trim();
+    }
+
+    private void testConnection() {
+        if (!backendReady()) {
+            setStatus("尚未設定後端，無法測試（裝置端模式免設定，不需測試）。");
+            return;
+        }
+        setStatus("測試連線中…");
+        net.execute(() -> {
+            long t0 = System.currentTimeMillis();
+            try {
+                if (prefs.getInt("backend", 0) == 1) {
+                    String base = localBase();
+                    HttpURLConnection c = open(base + "/api/status", "GET", 10000);
+                    addLocalToken(c);
+                    JSONObject d = readJson(c);
+                    setStatus("連線成功：本地版回應正常（" + (System.currentTimeMillis() - t0)
+                            + "ms）" + (d.has("config") ? "，設定已讀取" : ""));
+                } else {
+                    String out = translateOpenAI("Hello, this is a connection test.");
+                    setStatus("連線成功：翻譯端點測試譯文「" + out + "」（"
+                            + (System.currentTimeMillis() - t0) + "ms）");
+                }
+            } catch (Exception e) {
+                setStatus("連線失敗：" + e.getMessage());
+            }
+        });
+    }
+
+    private HttpURLConnection open(String url, String method, int timeout) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        c.setRequestMethod(method);
+        c.setConnectTimeout(10000); c.setReadTimeout(timeout);
+        if ("POST".equals(method)) c.setDoOutput(true);
+        return c;
+    }
+    private JSONObject sendJson(HttpURLConnection c, JSONObject body) throws Exception {
+        c.setRequestProperty("Content-Type", "application/json");
+        return sendBytes(c, body.toString().getBytes(StandardCharsets.UTF_8));
+    }
+    private JSONObject sendBytes(HttpURLConnection c, byte[] data) throws Exception {
+        try (OutputStream os = c.getOutputStream()) { os.write(data); }
+        return readJson(c);
+    }
+    private JSONObject readJson(HttpURLConnection c) throws Exception {
+        int code = c.getResponseCode();
+        InputStream in = code >= 200 && code < 300 ? c.getInputStream() : c.getErrorStream();
+        String text = "";
+        if (in != null) {
+            ByteArrayOutputStream o = new ByteArrayOutputStream();
+            byte[] b = new byte[8192]; int n;
+            while ((n = in.read(b)) > 0) o.write(b, 0, n);
+            text = new String(o.toByteArray(), StandardCharsets.UTF_8);
+        }
+        JSONObject d;
+        try { d = new JSONObject(text); } catch (Exception e) { d = new JSONObject(); }
+        if (code < 200 || code >= 300) {
+            String err = d.optString("error", "");
+            if (err.isEmpty() && d.has("error")) err = d.get("error").toString();
+            throw new Exception("HTTP " + code + (err.isEmpty()
+                    ? "：" + text.substring(0, Math.min(200, text.length())) : "：" + err));
+        }
+        return d;
+    }
+
+
+    // ---------- 內部音訊模式：MediaProjection 擷取 + whisper.cpp 裝置辨識 ----------
+    private void updateWhisperModelInfo() {
+        if (whisperModelInfo == null) return;
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < WHISPER_MODELS.length; i++) {
+            if (i > 0) sb.append("\n");
+            sb.append(WHISPER_MODELS[i]).append("：")
+              .append(whisperModelReady(i) ? "已下載" : "未下載")
+              .append("（約 ").append(WHISPER_MODEL_BYTES[i] / 1024 / 1024).append("MB）");
+        }
+        sb.append("\n紅米 Note 10 5G（Dimensity 700）建議 tiny 量化；base/small 可能跟不上直播，狀態列會顯示每塊耗時與是否落後。");
+        ui.post(() -> whisperModelInfo.setText(sb.toString()));
+    }
+
+    private void downloadWhisperModel(int idx, Runnable onReady) {
+        if (modelDownloading) {
+            setStatus("辨識模型下載進行中（" + diagWhisperState + "），尚未開始辨識，"
+                    + "請等下載完成或點主按鈕取消。");
+            return;
+        }
+        modelDownloading = true;
+        diagWhisperState = "模型下載中 0%（" + WHISPER_MODELS[idx] + "，尚未辨識）";
+        updateMainButton();
+        final File target = whisperModelFile(idx);
+        final File tmp = new File(getFilesDir(), target.getName() + ".part");
+        setStatus("下載辨識模型 " + WHISPER_MODELS[idx] + "（約 "
+                + (WHISPER_MODEL_BYTES[idx] / 1024 / 1024) + "MB）…");
+        net.execute(() -> {
+            try {
+                HttpURLConnection c = open(WHISPER_MODEL_BASE_URL + WHISPER_MODELS[idx] + ".bin", "GET", 120000);
+                int code = c.getResponseCode();
+                if (code < 200 || code >= 300) throw new Exception("HTTP " + code);
+                long total = c.getContentLengthLong();
+                if (total <= 0) total = WHISPER_MODEL_BYTES[idx];
+                long done = 0; long lastUi = 0;
+                try (InputStream in = c.getInputStream();
+                     FileOutputStream out = new FileOutputStream(tmp)) {
+                    byte[] buf = new byte[65536]; int n;
+                    while ((n = in.read(buf)) > 0) {
+                        if (!modelDownloading) throw new Exception("已取消下載");
+                        out.write(buf, 0, n); done += n;
+                        long now = System.currentTimeMillis();
+                        if (now - lastUi > 500) {
+                            lastUi = now;
+                            int pct = (int) Math.min(100, done * 100 / total);
+                            long doneMb = done / 1024 / 1024, totalMb = total / 1024 / 1024;
+                            diagWhisperState = "模型下載中 " + pct + "%（"
+                                    + WHISPER_MODELS[idx] + "，尚未辨識）";
+                            ui.post(() -> {
+                                volumeBar.setProgress(pct);
+                                micInfo.setText("模型下載中：" + WHISPER_MODELS[idx]
+                                        + " " + doneMb + "/" + totalMb + "MB（" + pct + "%）"
+                                        + "｜下載完成前不會辨識、沒有字幕");
+                                status.setText("辨識模型下載中 " + pct + "%（"
+                                        + doneMb + "/" + totalMb + "MB），下載完成後自動繼續；"
+                                        + "目前尚未辨識，不會產生字幕。");
+                            });
+                        }
+                    }
+                }
+                if (done < WHISPER_MODEL_BYTES[idx] * 9 / 10)
+                    throw new Exception("下載不完整（" + done + " bytes）");
+                if (target.exists()) target.delete();
+                if (!tmp.renameTo(target)) throw new Exception("模型檔案移動失敗");
+                modelDownloading = false;
+                diagWhisperState = "模型已下載（" + WHISPER_MODELS[idx] + "，待載入）";
+                ui.post(() -> { volumeBar.setProgress(0); updateMainButton(); updateWhisperModelInfo(); });
+                setStatus("辨識模型 " + WHISPER_MODELS[idx] + " 下載完成。");
+                if (onReady != null) ui.post(onReady);
+            } catch (Exception e) {
+                modelDownloading = false;
+                diagWhisperState = "模型下載失敗（" + WHISPER_MODELS[idx] + "）";
+                diagLastError = "辨識模型下載失敗：" + e.getMessage();
+                tmp.delete();
+                ui.post(() -> { volumeBar.setProgress(0); updateMainButton(); updateWhisperModelInfo(); });
+                setStatus("辨識模型下載失敗：" + e.getMessage()
+                        + "。檢查網路後按「下載所選模型」或開始翻譯重試；也可改用本地版串流模式。");
+            }
+        });
+    }
+
+    private void startInternal() {
+        if (Build.VERSION.SDK_INT < 29) {
+            setStatus("內部音訊擷取需要 Android 10（API 29）以上，此裝置不支援。"
+                    + "請改用「裝置端麥克風」或「本地版串流」模式。");
+            return;
+        }
+        if (!WhisperNative.isLoaded()) {
+            diagWhisperState = "原生庫載入失敗";
+            diagLastError = "Whisper 原生庫載入失敗：" + WhisperNative.loadError();
+            setStatus("Whisper 原生辨識庫載入失敗：" + WhisperNative.loadError()
+                    + "。此裝置 CPU 可能不支援，請改用「本地版串流」模式。");
+            return;
+        }
+        if (!ensureMicPermission(MODE_INTERNAL)) return;
+        int idx = whisperModelIdx();
+        if (!whisperModelReady(idx)) {
+            diagWhisperState = "模型未下載（" + WHISPER_MODELS[idx] + "，尚未辨識）";
+            setStatus("首次使用需下載辨識模型 " + WHISPER_MODELS[idx] + "，下載完成後自動繼續授權擷取…");
+            downloadWhisperModel(idx, this::requestProjection);
+            return;
+        }
+        requestProjection();
+    }
+
+    private void requestProjection() {
+        // Android 14：先啟動 mediaProjection 前景服務，再請求授權/取得 projection
+        try {
+            Intent svc = new Intent(this, CaptureService.class);
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(svc);
+            else startService(svc);
+        } catch (Exception e) {
+            setStatus("啟動擷取前景服務失敗：" + e.getMessage() + "，請改用本地版串流模式。");
+            return;
+        }
+        MediaProjectionManager mpm =
+                (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
+        if (mpm == null) {
+            setStatus("此裝置不支援 MediaProjection 擷取，請改用本地版串流模式。");
+            stopService(new Intent(this, CaptureService.class));
+            return;
+        }
+        setStatus("請允許擷取授權（系統會跳出確認，這是擷取本 App 播放聲音所需）…");
+        startActivityForResult(mpm.createScreenCaptureIntent(), REQ_PROJECTION);
+    }
+
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_PROJECTION) return;
+        if (resultCode != RESULT_OK || data == null) {
+            stopService(new Intent(this, CaptureService.class));
+            setStatus("你拒絕了擷取授權，內部音訊模式無法啟動。"
+                    + "可再按一次開始並允許，或改用「裝置端麥克風」「本地版串流」模式。");
+            return;
+        }
+        MediaProjectionManager mpm =
+                (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
+        try {
+            projection = mpm.getMediaProjection(resultCode, data);
+        } catch (Exception e) {
+            stopService(new Intent(this, CaptureService.class));
+            setStatus("取得擷取授權失敗：" + e.getMessage() + "，請改用本地版串流模式。");
+            return;
+        }
+        if (projection == null) {
+            stopService(new Intent(this, CaptureService.class));
+            setStatus("取得擷取授權失敗（projection 為空），請改用本地版串流模式。");
+            return;
+        }
+        // Android 14 要求註冊 callback
+        projection.registerCallback(new MediaProjection.Callback() {
+            @Override public void onStop() {
+                if (internalActive) {
+                    ui.post(() -> {
+                        setStatus("系統已停止音訊擷取（授權被收回或被其他擷取取代），內部音訊模式停止。");
+                        stopInternal();
+                    });
+                }
+            }
+        }, ui);
+        beginInternalCapture();
+    }
+
+    private void beginInternalCapture() {
+        int idx = whisperModelIdx();
+        sessionModel = WHISPER_MODELS[idx];
+        int cores = Runtime.getRuntime().availableProcessors();
+        sessionThreads = Math.max(1, Math.min(PERF_THREADS[perfIdx()], cores));
+        internalActive = true;
+        internalChunkCount = 0;
+        internalLagStreak = 0;
+        diagRms = 0; diagMaxRms = 0; diagCapturedSec = 0; diagSpeechSec = 0;
+        diagSentChunks = 0; diagDroppedChunks = 0; diagSkippedChunks = 0;
+        diagLastChars = -1; diagTotalChars = 0; diagDegraded = false;
+        diagSilenceWarned = false; diagLastError = "無";
+        diagWhisperState = "模型載入中（" + sessionModel + "）";
+        playbackResumeCount = 0; hlsLastPos = -1; hlsStallChecks = 0;
+        whisperQueue.clear();
+        startPlaybackGuard();
+        updateMainButton();
+        setMicInfo("內部音訊：擷取中（不用麥克風）｜模型 " + sessionModel
+                + "｜" + PERF_NAMES[perfIdx()] + "（實際 " + sessionThreads + " 執行緒）");
+        setStatus("內部音訊翻譯啟動：擷取本 App 播放聲音，Whisper " + sessionModel
+                + " 裝置辨識＋ML Kit 翻譯（" + sessionThreads + " 執行緒，優先保播放流暢）。"
+                + "\n" + diagLine());
+        preloadModelIfExplicit();
+        whisperThread = new Thread(this::whisperLoop, "whisper");
+        whisperThread.setPriority(Thread.MIN_PRIORITY + 1); // 辨識讓路給播放解碼
+        whisperThread.start();
+        captureThread = new Thread(this::captureLoop, "capture");
+        captureThread.start();
+    }
+
+    private void stopInternal() {
+        boolean was = internalActive;
+        internalActive = false;
+        whisperQueue.clear();
+        if (captureRecord != null) {
+            try { captureRecord.stop(); } catch (Exception ignored) {}
+        }
+        if (projection != null) {
+            try { projection.stop(); } catch (Exception ignored) {}
+            projection = null;
+        }
+        stopService(new Intent(this, CaptureService.class));
+        volumeBar.setProgress(0);
+        if (was) setMicInfo("內部音訊：已停止（共辨識 " + internalChunkCount + " 塊）");
+        updateMainButton();
+    }
+
+    private void captureLoop() {
+        int rate = 16000;
+        AudioRecord rec = null;
+        try {
+            AudioPlaybackCaptureConfiguration config =
+                    new AudioPlaybackCaptureConfiguration.Builder(projection)
+                            .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
+                            .addMatchingUsage(AudioAttributes.USAGE_GAME)
+                            .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
+                            .build();
+            int minBuf = AudioRecord.getMinBufferSize(rate,
+                    AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+            rec = new AudioRecord.Builder()
+                    .setAudioFormat(new AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(rate)
+                            .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
+                            .build())
+                    .setBufferSizeInBytes(Math.max(minBuf, rate * 2))
+                    .setAudioPlaybackCaptureConfig(config)
+                    .build();
+            captureRecord = rec;
+            if (rec.getState() != AudioRecord.STATE_INITIALIZED)
+                throw new Exception("AudioRecord 初始化失敗");
+            rec.startRecording();
+            diagCaptureRate = rec.getSampleRate();
+            diagCaptureChannels = Math.max(1, rec.getChannelCount());
+        } catch (Exception e) {
+            diagLastError = "內部音訊擷取啟動失敗：" + e.getMessage();
+            ui.post(() -> {
+                setStatus("內部音訊擷取啟動失敗：" + e.getMessage()
+                        + "。可能原因：授權失效、裝置不支援 playback capture。"
+                        + "請改用「裝置端麥克風」或「本地版串流」模式。");
+                stopInternal();
+            });
+            return;
+        }
+        // 切塊：累積語音，滿 6 秒或語音後靜音 0.8 秒（且至少 3 秒）送辨識；VAD 跳純靜音
+        // 擷取實際格式以裝置回報為準（可能 48kHz 立體聲），下方混音+線性降採樣
+        // 統一轉 16kHz 單聲道 float（/32768）再送 Whisper，不假設請求格式即實際格式。
+        int capRate = diagCaptureRate > 0 ? diagCaptureRate : rate;
+        int capCh = Math.max(1, diagCaptureChannels);
+        short[] buf = new short[9600];
+        java.util.ArrayList<Float> resampleBuf = new java.util.ArrayList<>();
+        double resampleStep = capRate / (double) rate, resampleIdx = 0;
+        java.util.ArrayList<Float> chunk = new java.util.ArrayList<>();
+        double speechSeconds = 0, silenceSeconds = 0;
+        long chunkSpeechStartAt = 0;
+        long lastLevelUi = 0, lastDiagUi = 0;
+        try {
+            while (internalActive) {
+                int n = rec.read(buf, 0, buf.length);
+                if (n <= 0) {
+                    if (n == AudioRecord.ERROR_INVALID_OPERATION
+                            || n == AudioRecord.ERROR_BAD_VALUE) break;
+                    continue;
+                }
+                int frames = n / capCh;
+                if (frames <= 0) continue;
+                double sum = 0;
+                float[] mono = new float[frames];
+                for (int i = 0; i < frames; i++) {
+                    int acc = 0;
+                    for (int c = 0; c < capCh; c++) acc += buf[i * capCh + c];
+                    mono[i] = acc / (float) capCh;
+                    sum += (double) mono[i] * mono[i];
+                }
+                double rms = Math.sqrt(sum / frames);
+                // 混音後降採樣到 16kHz（串流線性插值，跨 buffer 連續）
+                java.util.ArrayList<Float> pcm16k = new java.util.ArrayList<>();
+                if (capRate == rate) {
+                    for (float v : mono) pcm16k.add(v / 32768f);
+                } else {
+                    for (float v : mono) resampleBuf.add(v / 32768f);
+                    while (resampleIdx + 1 < resampleBuf.size()) {
+                        int i0 = (int) resampleIdx;
+                        float frac = (float) (resampleIdx - i0);
+                        pcm16k.add(resampleBuf.get(i0) * (1 - frac)
+                                + resampleBuf.get(i0 + 1) * frac);
+                        resampleIdx += resampleStep;
+                    }
+                    int consumed = (int) resampleIdx;
+                    if (consumed > 0) {
+                        resampleBuf.subList(0, Math.min(consumed, resampleBuf.size())).clear();
+                        resampleIdx -= consumed;
+                    }
+                }
+                long now = System.currentTimeMillis();
+                if (now - lastLevelUi > 300) {
+                    lastLevelUi = now;
+                    int vol = (int) Math.min(100, rms / 60.0);
+                    ui.post(() -> volumeBar.setProgress(vol));
+                }
+                boolean speech = rms > 180; // 內部音訊無環境噪音，門檻可低
+                double sec = frames / (double) capRate;
+                diagRms = rms;
+                if (rms > diagMaxRms) diagMaxRms = rms;
+                diagCapturedSec += sec;
+                if (speech) diagSpeechSec += sec;
+                if (!diagSilenceWarned && diagCapturedSec >= 8.0 && diagSpeechSec < 0.5) {
+                    diagSilenceWarned = true;
+                    diagLastError = "擷取到靜音（8 秒最高 RMS " + (int) diagMaxRms + "）";
+                    setStatus("擷取到靜音，播放器音訊可能被系統阻擋（或影片未播放/靜音）。"
+                            + "請確認影片正在播放且有聲音；若仍靜音，請改用「裝置端麥克風」"
+                            + "（麥克風聽喇叭）或「本地版串流」模式。\n" + diagLine());
+                }
+                if (now - lastDiagUi > 1000 && internalActive) {
+                    lastDiagUi = now;
+                    setMicInfo("內部音訊擷取中｜" + diagLine());
+                }
+                if (speech) { speechSeconds += sec; silenceSeconds = 0; }
+                else silenceSeconds += sec;
+                if (speech && speechSeconds <= sec && chunkSpeechStartAt == 0) chunkSpeechStartAt = now;
+                if (speechSeconds > 0) chunk.addAll(pcm16k);
+                double chunkSec = chunk.size() / (double) rate;
+                // v1.5.7 延遲優化：塊長上限 6→4.5 秒、停頓 0.8→0.45 秒即送辨識，
+                // 字幕更早出；降載時拉長切塊減少辨識次數，優先保播放
+                double maxChunk = diagDegraded ? 6.0 : 4.5;
+                double minChunk = diagDegraded ? 3.0 : 2.0;
+                boolean flush = chunkSec >= maxChunk
+                        || (chunkSec >= minChunk && silenceSeconds >= (diagDegraded ? 0.7 : 0.45));
+                if (flush) {
+                    float[] samples = new float[chunk.size()];
+                    for (int i = 0; i < chunk.size(); i++) samples[i] = chunk.get(i);
+                    chunk.clear(); speechSeconds = 0; silenceSeconds = 0;
+                    long chunkStartAt = chunkSpeechStartAt > 0 ? chunkSpeechStartAt : now;
+                    chunkSpeechStartAt = 0;
+                    if (diagDegraded && (diagSentChunks % 2 == 1)) {
+                        // 降載：跳過一半音訊塊，辨識不與播放搶 CPU
+                        diagSkippedChunks++;
+                    } else {
+                        diagSentChunks++;
+                        if (!whisperQueue.offer(samples)) {
+                            // 佇列只留最新一塊：丟舊塊不累積，立即降載保播放
+                            whisperQueue.poll(); whisperTimeQueue.poll();
+                            whisperQueue.offer(samples);
+                            whisperTimeQueue.offer(new long[]{chunkStartAt, now});
+                            diagDroppedChunks++;
+                            if (!diagDegraded) {
+                                diagDegraded = true;
+                                setStatus("辨識跟不上，已自動降載（丟棄舊音訊塊、跳過部分音訊）"
+                                        + "優先保播放流暢，字幕可能跳句。\n" + diagLine());
+                            }
+                        } else {
+                            whisperTimeQueue.offer(new long[]{chunkStartAt, now});
+                        }
+                    }
+                } else if (speechSeconds == 0 && silenceSeconds > 2.0) {
+                    chunk.clear(); chunkSpeechStartAt = 0; // 純靜音不累積
+                }
+            }
+        } finally {
+            try { rec.stop(); } catch (Exception ignored) {}
+            rec.release();
+            if (captureRecord == rec) captureRecord = null;
+        }
+    }
+
+    private void sleepQuiet(long ms) {
+        try { Thread.sleep(ms); } catch (InterruptedException ignored) {}
+    }
+
+    private String whisperLangCode() {
+        String base = sourceBase();
+        if ("auto".equals(base)) return "auto";
+        return base.split("-")[0]; // zh-TW/zh-CN -> zh
+    }
+
+    private void whisperLoop() {
+        int idx = whisperModelIdx();
+        File model = whisperModelFile(idx);
+        diagWhisperState = "模型載入中（" + sessionModel + "）";
+        setMicInfo("內部音訊：載入 Whisper 模型 " + sessionModel + " 中…｜" + diagLine());
+        boolean ok;
+        try {
+            ok = WhisperNative.init(model.getAbsolutePath());
+        } catch (Throwable t) {
+            ok = false;
+            diagWhisperState = "模型載入失敗（" + sessionModel + "）";
+            diagLastError = "Whisper 模型載入失敗：" + t.getMessage();
+            setStatus("Whisper 模型載入失敗：" + t.getMessage()
+                    + "。模型檔可能損壞，請在設定刪除後重新下載。");
+        }
+        if (!ok) {
+            if (internalActive) ui.post(() -> {
+                setStatus("Whisper 模型載入失敗（" + sessionModel
+                        + "）。模型檔可能不完整，請在設定刪除所選模型後重新下載，或改用本地版串流。");
+                stopInternal();
+            });
+            return;
+        }
+        diagWhisperState = "模型已載入（" + sessionModel + "，" + sessionThreads + " 執行緒）";
+        setMicInfo("內部音訊：擷取＋辨識中｜模型 " + sessionModel
+                + "｜" + sessionThreads + " 執行緒｜等待語音…｜" + diagLine());
+        while (internalActive) {
+            float[] samples;
+            try {
+                samples = whisperQueue.poll(500, java.util.concurrent.TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) { break; }
+            if (samples == null) continue;
+            long[] chunkTimes = whisperTimeQueue.poll();
+            long chunkSpeechStartAt = chunkTimes != null ? chunkTimes[0] : System.currentTimeMillis();
+            double audioSec = samples.length / 16000.0;
+            long t0 = System.currentTimeMillis();
+            // v1.5.6 辨識看門狗：原生辨識無法中斷，逾時先記錄錯誤並降載，
+            // 該塊回來後若已逾時就丟棄舊結果，管線繼續下一塊
+            whisperChunkStartedAt = t0;
+            whisperChunkAudioSec = audioSec;
+            whisperChunkTimedOut = false;
+            final long chunkT0 = t0;
+            final long whisperTimeoutMs = Math.max(15000L, (long) (audioSec * 3000));
+            Thread wd = new Thread(() -> {
+                sleepQuiet(whisperTimeoutMs);
+                if (internalActive && whisperChunkStartedAt == chunkT0
+                        && !whisperChunkTimedOut) {
+                    whisperChunkTimedOut = true;
+                    diagWhisperTimeouts++;
+                    diagDegraded = true;
+                    diagLastError = "Whisper 辨識逾時（>" + (whisperTimeoutMs / 1000)
+                            + " 秒），該塊將丟棄並自動降載";
+                    setStatus("Whisper 辨識逾時（>" + (whisperTimeoutMs / 1000)
+                            + " 秒），已記錄並自動降載，該塊回來後丟棄、繼續下一塊。\n"
+                            + diagLine());
+                }
+            });
+            wd.setDaemon(true);
+            wd.start();
+            String result = null;
+            try {
+                result = WhisperNative.transcribe(samples, whisperLangCode(), sessionThreads);
+            } catch (Throwable t) {
+                diagLastError = "Whisper 辨識失敗：" + t.getMessage();
+                diagLastChars = 0;
+                setStatus("Whisper 辨識失敗：" + t.getMessage() + "\n" + diagLine());
+            }
+            long ms = System.currentTimeMillis() - t0;
+            whisperChunkStartedAt = 0;
+            if (!internalActive) break;
+            if (whisperChunkTimedOut) {
+                diagLastChars = 0;
+                setStatus("內部音訊｜第 " + (internalChunkCount + 1)
+                        + " 塊辨識逾時已丟棄（耗時 " + ms + "ms），繼續下一塊。\n"
+                        + diagLine());
+                internalChunkCount++;
+                sleepQuiet(600);
+                continue;
+            }
+            internalChunkCount++;
+            boolean lagging = ms > audioSec * 1000;
+            internalLagStreak = lagging ? internalLagStreak + 1 : 0;
+            if (internalLagStreak >= 2 && !diagDegraded) {
+                diagDegraded = true;
+                setStatus("辨識持續落後，已自動降載（拉長切塊、跳過部分音訊）優先保播放流暢，"
+                        + "字幕可能跳句。\n" + diagLine());
+            }
+            String lagText = lagging
+                    ? "｜落後直播（耗時大於音訊長度）" : "｜即時跟得上";
+            if (internalLagStreak >= 3 && !"tiny-q5_1".equals(sessionModel)) {
+                lagText += "｜持續落後，建議改用 tiny 量化模型（設定頁變更，下次啟動生效）";
+            } else if (internalLagStreak >= 3) {
+                lagText += "｜持續落後，可試效能模式或本地版串流";
+            }
+            if (result == null) {
+                diagLastChars = 0;
+                setStatus("內部音訊｜模型 " + sessionModel + "｜第 " + internalChunkCount
+                        + " 塊辨識失敗｜耗時 " + ms + "ms（音訊 " + String.format("%.1f", audioSec) + " 秒）"
+                        + lagText + "\n" + diagLine());
+                sleepQuiet(diagDegraded ? 400 : 50);
+                continue;
+            }
+            String detected = null, text = result;
+            String[] parts = result.split("\t", 3);
+            if (parts.length == 3) {
+                detected = parts[0].trim();
+                try { diagLastSegments = Integer.parseInt(parts[1].trim()); }
+                catch (Exception ignored) { diagLastSegments = -1; }
+                text = parts[2].trim();
+            } else if (parts.length == 2) {
+                detected = parts[0].trim(); text = parts[1].trim();
+            }
+            // 過濾 whisper 非語音標記
+            text = text.replaceAll("\\[[^\\]]*\\]", "").replaceAll("\\([^)]*\\)", "").trim();
+            diagLastChars = text.length();
+            diagTotalChars += text.length();
+            if (text.isEmpty()) {
+                if (diagTotalChars == 0 && internalChunkCount >= 3)
+                    diagLastError = "已送 " + diagSentChunks + " 塊辨識但回傳 0 字"
+                            + "（擷取最高 RMS " + (int) diagMaxRms + "）";
+                setStatus("內部音訊｜模型 " + sessionModel + "｜第 " + internalChunkCount
+                        + " 塊未辨識到語音（回傳 0 字）｜耗時 " + ms + "ms（音訊 "
+                        + String.format("%.1f", audioSec) + " 秒）" + lagText
+                        + "\n" + diagLine());
+                sleepQuiet(diagDegraded ? 400 : 50);
+                continue;
+            }
+            deviceFinalCount++;
+            setMicInfo("內部音訊：擷取＋辨識中｜模型 " + sessionModel + "｜第 "
+                    + internalChunkCount + " 塊耗時 " + ms + "ms（音訊 "
+                    + String.format("%.1f", audioSec) + " 秒）" + lagText
+                    + (detected != null && !detected.isEmpty() ? "｜偵測語言 " + detected : "")
+                    + "\n" + diagLine());
+            String detectedBase = detected;
+            if ("zh".equals(detectedBase)) detectedBase = "zh-TW";
+            if (detectedBase != null && !detectedBase.isEmpty())
+                prefs.edit().putString("lastDetectedBase", detectedBase).apply();
+            // v1.5.7 流水線平行：翻譯是非同步的，送出後立刻辨識下一塊，
+            // 上一塊翻譯與下一塊辨識同時進行；只留短間隔與播放解碼錯峰
+            translateDevice(text, chunkSpeechStartAt, detectedBase);
+            sleepQuiet(diagDegraded ? 400 : 50);
+        }
+    }
+
+    @Override protected void onDestroy() {
+        recording = false;
+        internalActive = false;
+        deviceActive = false;
+        streamActive = false;
+        streamGeneration++;
+        destroyRecognizer();
+        if (translator != null) { try { translator.close(); } catch (Exception ignored) {} }
+        if (web != null) web.destroy();
+        super.onDestroy();
+    }
+}

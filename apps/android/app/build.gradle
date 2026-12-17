@@ -1,0 +1,62 @@
+plugins { id "com.android.application" }
+
+android {
+    namespace "com.ailivetranslate.app"
+    compileSdk 34
+    defaultConfig {
+        applicationId "com.ailivetranslate.app"
+        minSdk 26
+        targetSdk 33
+        versionCode 15
+        versionName "1.5.9"
+        // ML Kit translate 原生庫只打包真機 ARM ABI，控制 APK 大小（不支援 x86 模擬器）
+        ndk { abiFilters "arm64-v8a" }
+    }
+    signingConfigs {
+        release {
+            def ksPath = System.getenv("ANDROID_KEYSTORE_PATH")
+            if (ksPath && file(ksPath).exists()) {
+                storeFile file(ksPath)
+                storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias System.getenv("ANDROID_KEY_ALIAS")
+                keyPassword System.getenv("ANDROID_KEY_PASSWORD")
+            }
+        }
+        // 本機若有 toolchain/debug.keystore（與已發布 v1.1/v1.2 相同簽章）就用它，
+        // 可直接覆蓋安裝；GitHub Actions 等沒有該檔的環境用預設 debug 簽章。
+        debug {
+            def ks = file("../../toolchain/debug.keystore")
+            if (ks.exists()) {
+                storeFile ks
+                storePassword "android"
+                keyAlias "androiddebugkey"
+                keyPassword "android"
+            }
+        }
+    }
+    buildTypes {
+        release { minifyEnabled false; signingConfig signingConfigs.release }
+        debug { minifyEnabled false }
+    }
+    packaging {
+        // 原生庫壓縮打包、安裝時解壓，控制 APK 大小
+        jniLibs { useLegacyPackaging true }
+    }
+    externalNativeBuild {
+        cmake {
+            // whisper.cpp 原始碼放在 app/src/main/cpp/whisper.cpp（git submodule，
+            // 見 README）；CMake 產出 libwhisper_jni.so
+            path "src/main/cpp/CMakeLists.txt"
+            version "3.22.1"
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    // ML Kit 裝置端翻譯（語言模型首次使用時下載，之後裝置上翻譯）
+    implementation "com.google.mlkit:translate:17.0.3"
+}

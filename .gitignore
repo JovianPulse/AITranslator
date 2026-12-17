@@ -1,0 +1,11 @@
+.gradle/
+build/
+**/build/
+local.properties
+*.keystore
+*.jks
+*.apk
+*.aab
+toolchain/
+apps/android/app/src/main/cpp/whisper.cpp/
+.DS_Store

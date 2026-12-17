@@ -1,0 +1,83 @@
+// whisper.cpp JNI bridge：模型載入 + 16kHz float 音訊辨識。
+// 依 whisper.cpp v1.7.x 公開 C API（whisper.h）撰寫。
+#include <jni.h>
+#include <mutex>
+#include <string>
+#include "whisper.h"
+
+static whisper_context *g_ctx = nullptr;
+static std::string g_model_path;
+static std::mutex g_mutex;
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_ailivetranslate_app_WhisperNative_init(JNIEnv *env, jclass, jstring modelPath) {
+    const char *path = env->GetStringUTFChars(modelPath, nullptr);
+    if (!path) return JNI_FALSE;
+    std::string p(path);
+    env->ReleaseStringUTFChars(modelPath, path);
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (g_ctx && g_model_path == p) return JNI_TRUE;
+    if (g_ctx) { whisper_free(g_ctx); g_ctx = nullptr; g_model_path.clear(); }
+    whisper_context_params cparams = whisper_context_default_params();
+    cparams.use_gpu = false;
+    cparams.flash_attn = false;
+    g_ctx = whisper_init_from_file_with_params(p.c_str(), cparams);
+    if (!g_ctx) return JNI_FALSE;
+    g_model_path = p;
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_ailivetranslate_app_WhisperNative_transcribe(JNIEnv *env, jclass,
+        jfloatArray samples, jstring language, jint nThreads) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_ctx) return nullptr;
+    jsize n = env->GetArrayLength(samples);
+    if (n <= 0) return nullptr;
+    jfloat *data = env->GetFloatArrayElements(samples, nullptr);
+    if (!data) return nullptr;
+    const char *lang = env->GetStringUTFChars(language, nullptr);
+    std::string langStr = lang ? lang : "auto";
+    if (lang) env->ReleaseStringUTFChars(language, lang);
+
+    whisper_full_params params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
+    params.n_threads = nThreads > 0 ? nThreads : 4;
+    params.translate = false;
+    params.no_timestamps = true;
+    params.single_segment = false;
+    params.print_progress = false;
+    params.print_realtime = false;
+    params.print_timestamps = false;
+    params.print_special = false;
+    params.suppress_blank = true;
+    params.suppress_nst = true;
+    params.temperature = 0.0f;
+    params.language = langStr.c_str();
+    // v1.5.4 修正根因：detect_language=true 在 whisper.cpp 是「只偵測語言就
+    // return 0、不轉錄」（src/whisper.cpp），auto 預設下每塊回傳 0 段 0 字。
+    // language="auto" 本身就會自動偵測後繼續轉錄，detect_language 必須 false。
+    params.detect_language = false;
+    params.no_context = true; // 每塊獨立，避免跨塊上下文污染
+
+    int rc = whisper_full(g_ctx, params, data, (int)n);
+    env->ReleaseFloatArrayElements(samples, data, JNI_ABORT);
+    if (rc != 0) return nullptr;
+
+    std::string text;
+    int nseg = whisper_full_n_segments(g_ctx);
+    for (int i = 0; i < nseg; i++) {
+        const char *seg = whisper_full_get_segment_text(g_ctx, i);
+        if (seg) text += seg;
+    }
+    int langId = whisper_full_lang_id(g_ctx);
+    const char *langCode = langId >= 0 ? whisper_lang_str(langId) : "";
+    std::string out = std::string(langCode ? langCode : "") + "\t"
+            + std::to_string(nseg) + "\t" + text;
+    return env->NewStringUTF(out.c_str());
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_ailivetranslate_app_WhisperNative_release(JNIEnv *, jclass) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (g_ctx) { whisper_free(g_ctx); g_ctx = nullptr; g_model_path.clear(); }
+}
