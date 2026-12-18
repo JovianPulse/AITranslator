@@ -7,8 +7,8 @@ android {
         applicationId "com.ailivetranslate.app"
         minSdk 26
         targetSdk 33
-        versionCode 18
-        versionName "1.5.12"
+        versionCode 19
+        versionName "1.5.13"
         // ML Kit translate 原生庫只打包真機 ARM ABI，控制 APK 大小（不支援 x86 模擬器）
         ndk { abiFilters "arm64-v8a" }
     }
@@ -40,9 +40,19 @@ android {
         // 無正式 keystore 時退回 debug 簽章，仍可安裝測試（不能覆蓋正式版）。
         release {
             minifyEnabled false
-            signingConfig System.getenv("ANDROID_KEYSTORE_PATH") &&
-                    file(System.getenv("ANDROID_KEYSTORE_PATH")).exists()
-                    ? signingConfigs.release : signingConfigs.debug
+            def ksPath = System.getenv("ANDROID_KEYSTORE_PATH")
+            boolean hasKs = ksPath && file(ksPath).exists()
+            // tag/Release 建置（REQUIRE_RELEASE_SIGNING=1）缺正式 keystore 必須
+            // 明確失敗，不可靜默退回 debug 簽章冒充 release；一般 push artifact
+            // 保留 fallback 並警告，僅供測試、不能覆蓋正式安裝。
+            if (!hasKs && System.getenv("REQUIRE_RELEASE_SIGNING") == "1") {
+                throw new GradleException("Release signing required but ANDROID_KEYSTORE_PATH " +
+                        "is missing/unreadable. Set ANDROID_KEYSTORE_BASE64 / " +
+                        "ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD " +
+                        "secrets (see docs/SIGNING.md).")
+            }
+            if (!hasKs) println "WARNING: no release keystore; debug-signed APK (test only)"
+            signingConfig hasKs ? signingConfigs.release : signingConfigs.debug
         }
         debug { minifyEnabled false }
     }
