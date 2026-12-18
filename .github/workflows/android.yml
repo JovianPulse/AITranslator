@@ -32,7 +32,7 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y ninja-build
           git clone --depth 1 --branch v1.7.5 https://github.com/ggml-org/whisper.cpp app/src/main/cpp/whisper.cpp
-          ls "$ANDROID_NDK_HOME/shader-tools/linux-x86_64/glslc"
+          ls "$ANDROID_HOME/ndk/26.3.11579264/shader-tools/linux-x86_64/glslc"
       - name: Decode release keystore
         env:
           KS: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
