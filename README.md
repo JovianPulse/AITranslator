@@ -7,7 +7,7 @@
 
 | 版本 | 目錄 | 狀態 |
 |---|---|---|
-| Android App | `apps/android/` | v1.6.2：內部音訊擷取＋裝置辨識（CPU 主線：Whisper tiny-q5_1 固定預設・SenseVoice・Moonshine Base JA・Streaming Zipformer 八語；GPU 實驗：Whisper Vulkan）＋ML Kit 翻譯 |
+| Android App | `apps/android/` | v1.6.3：三模式（內部音訊／麥克風／本地後端串流）＋CPU ONNX 辨識（SenseVoice 預設・Moonshine Base JA・Streaming Zipformer 八語）＋ML Kit 翻譯＋硬體檢測建議 |
 | Windows 本地版 | `apps/windows/` | 待上傳：yt-dlp 抓串流＋STT/翻譯供應商 |
 | 瀏覽器插件 | `apps/extension/` | 待上傳：頁面字幕/captureStream 切塊送後端 |
 | Muse 空間版 | `apps/space/` | 待上傳：規格與匯出（沙盒無法擷取嵌入播放器音訊） |
@@ -17,30 +17,42 @@
 
 ## Android 建置
 
-需求：JDK 17、Android SDK 34、NDK、CMake 3.22.1。
-
-whisper.cpp 原始碼預期位於 `apps/android/app/src/main/cpp/whisper.cpp`
-（v1.7.5），建置前取得：
+需求：JDK 17、Android SDK 34（v1.6.3 起無自有原生碼，不需 NDK/CMake）。
 
 ```bash
-git clone --depth 1 --branch v1.7.5 https://github.com/ggml-org/whisper.cpp \
-  apps/android/app/src/main/cpp/whisper.cpp
 cd apps/android && ./gradlew assembleRelease
 ```
 
-## Android 辨識引擎（v1.6.2 分類）
+## Android 模式與辨識引擎（v1.6.3）
 
-內部音訊模式可在設定切換辨識引擎，預設不變。v1.6.2 起引擎依
-CPU 主線／GPU 實驗分類，Whisper 固定 tiny-q5_1，移除 tiny/base/small
-模型選項與下載/刪除 UI（舊設定遷移回 tiny，已下載 base/small 檔一次性
-清理）。ONNX 模型不進 APK/repo，由 App 內逐檔下載（釘 Hugging Face
-revision，逐檔驗 exact bytes＋SHA-256，可刪除、斷點續下已完整檔案）。
+模式分三種，設定頁只顯示目前模式相關選項：
 
-### CPU 引擎（主線）
+- **內部音訊（推薦）**：擷取本 App 播放聲音，裝置辨識＋ML Kit 翻譯。
+- **麥克風**：裝置端辨識（免設定）或後端 STT（自備後端）兩種方式，
+  含權限狀態與靈敏度（靜音門檻）。
+- **本地後端串流**：Windows 本地版抓串流音訊，手機填位址/token 輪詢字幕。
 
-- **Whisper（預設）**：whisper.cpp tiny-q5_1 固定（約 31MB），首次使用
-  App 內自動下載，多語言自動偵測。
-- **SenseVoice**：SenseVoiceSmall int8（共約 228.4MiB），僅中/英/
+共用設定（來源/目標語言，預設繁中、雙語、字體）獨立分區。設定頁含
+硬體檢測卡：裝置型號、Android 版本、CPU 核心、RAM、可用儲存、
+GPU/Vulkan 版本（實際查詢），並給引擎與執行緒建議，可一鍵套用。
+
+v1.6.3 起 Whisper（CPU 與 Vulkan）全部移除：Vulkan 後端僅 whisper.cpp
+可用、不能跑 ONNX 模型，且需 Vulkan 1.2、多數裝置驅動不支援
+（如紅米 Note 10 5G Mali-G57 僅 1.1）。舊引擎設定依來源語言遷移至支援的引擎（不支援語系明示引導本地後端），
+舊 Whisper 模型檔一次性清理。
+
+語系覆蓋（手機端合計約 10 種）：SenseVoice＝中/英/日/韓/粵；
+Moonshine Base JA＝僅日文；Streaming Zipformer＝阿/英/印尼/日/俄/泰/越/中。
+法/德/西/義/葡等歐洲語系與冷門語系手機端無引擎，請改用本地後端串流
+或麥克風後端模式（電腦/自備後端辨識），介面會明示、不假裝支援。原生 whisper.cpp/JNI 與 workflow clone
+步驟一併移除，APK 縮小。
+
+### CPU 引擎（sherpa-onnx，Apache-2.0，AAR 經 JitPack）
+
+ONNX 模型不進 APK/repo，由 App 內逐檔下載（釘 Hugging Face revision，
+逐檔驗 exact bytes＋SHA-256，可刪除）。
+
+- **SenseVoice（預設）**：SenseVoiceSmall int8（共約 228.4MiB），僅中/英/
   日/韓/粵來源，可自動偵測。模型 SenseVoiceSmall by FunASR/FunAudioLLM，
   依 FunASR Model Open Source License Agreement 使用。
 - **Moonshine Base JA**：Moonshine Base 日文 quantized 版
@@ -57,39 +69,28 @@ revision，逐檔驗 exact bytes＋SHA-256，可刪除、斷點續下已完整�
   （1 byte，修補後再驗 SHA-256），等效注入語言標籤；原檔保留。
   模型大，中階機可能跟不上直播，診斷 RTF 持續 >1 即無法即時。
 
-### GPU 引擎（實驗）
-
-- **Whisper Vulkan**：tiny-q5_1 固定，ggml-vulkan 後端，需 Vulkan 1.2
-  且支援 16-bit storage；probe 不通過或 GPU 初始化失敗自動退回 CPU
-  並在診斷明示目前裝置探測結果。紅米 Note 10 5G（Mali-G57）原廠驅動
-  僅 Vulkan 1.1，預期退回 CPU。Vulkan 只加速、不改善辨識品質，且不
-  通用於所有裝置（取決於 GPU 驅動）。Whisper 引擎原生庫因連結
-  Vulkan 1.1 符號，需要 Android 9（API 28）以上。
-
-ONNX 引擎共用 sherpa-onnx（Apache-2.0，AAR 經 JitPack）。
-
-同影片對照方式：同一支直播/影片，依序切換五個引擎各跑一段，
+同影片對照方式：同一支直播/影片，依序切換三個引擎各跑一段，
 截圖診斷行（引擎、來源語言、每塊/批辨識 ms、RTF、總延遲、過濾塊數；
-Zipformer 另有 partial/final 數與丟幀數）。實驗引擎在目標手機的實際
-延遲/品質以真機實測為準，建置通過不代表已驗證。
+Zipformer 另有 partial/final 數與丟幀數）。實際延遲/品質以真機實測為準，
+建置通過不代表已驗證。
 
-GitHub Actions（`.github/workflows/android.yml`）會自動完成上述步驟：
-push 到 `apps/android/**` 或手動觸發即建置 APK 並上傳 artifact；
-推 `android-v*` tag 時另發 Release 附 APK。
+GitHub Actions（`.github/workflows/android.yml`）：push 到
+`apps/android/**` 或手動觸發即建置 APK 並上傳 artifact；
+推 `android-v*` tag 時另發 Release 附 APK（tag 建置缺 signing secrets
+會明確失敗，不以 debug 簽章冒充正式版）。
 
 簽章：repo 不含任何 keystore。Actions 若設定 secrets
 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、
-`ANDROID_KEY_PASSWORD` 則以該金鑰簽 release；未設定時用 debug 簽章
-（與正式發布簽章不同，無法覆蓋安裝正式版，僅供測試）。
+`ANDROID_KEY_PASSWORD` 則以該金鑰簽 release；未設定時一般 push 用 debug
+簽章（僅供測試，無法覆蓋安裝正式版）。
 
-注意：App 只打包 arm64-v8a；Whisper 模型（tiny-q5_1 約 31MB）首次使用時
-由 App 下載，不進 repo。
+注意：App 只打包 arm64-v8a。
 
 ## 目錄分類（monorepo）
 
 ```
 AITranslator/
-  apps/android/      # Android App（v1.6.2）
+  apps/android/      # Android App（v1.6.3）
   apps/windows/      # Windows 本地版（待補上）
   apps/extension/    # 瀏覽器插件（待補上）
   apps/space/        # Muse 空間版規格/匯出（待補上）
