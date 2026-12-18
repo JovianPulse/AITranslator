@@ -24,17 +24,27 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.7"
-      - name: Fetch whisper.cpp v1.7.4
-        run: git clone --depth 1 --branch v1.7.4 https://github.com/ggml-org/whisper.cpp app/src/main/cpp/whisper.cpp
-      - name: Decode release keystore (optional)
+      - name: Fetch whisper.cpp v1.7.5
+        # v1.7.5 起 vulkan-shaders-gen 以 host toolchain 建置，Android
+        # 交叉編譯 ggml-vulkan 才可行（v1.6.0 Vulkan 實驗引擎）。
+        # Vulkan headers 由 CMake FetchContent 取得、glslc 用 NDK 內含版，
+        # 不需安裝 vulkan-sdk；host 端建 shaders-gen 需要 ninja。
+        run: |
+          sudo apt-get update && sudo apt-get install -y ninja-build
+          git clone --depth 1 --branch v1.7.5 https://github.com/ggml-org/whisper.cpp app/src/main/cpp/whisper.cpp
+          ls "$ANDROID_NDK_HOME/shader-tools/linux-x86_64/glslc"
+      - name: Decode release keystore
         env:
           KS: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
           if [ -n "$KS" ]; then
-            echo "$KS" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            printf '%s' "$KS" | base64 -d > "$RUNNER_TEMP/release.keystore"
             echo "HAS_KEYSTORE=1" >> "$GITHUB_ENV"
+          elif [[ "$GITHUB_REF" == refs/tags/android-v* ]]; then
+            echo "::error::Tag/Release build requires signing secrets (ANDROID_KEYSTORE_BASE64 etc., see docs/SIGNING.md). Refusing to publish a debug-signed APK as release."
+            exit 1
           else
-            echo "::warning::No ANDROID_KEYSTORE_BASE64 secret; building debug-signed APK (test only, cannot overwrite release installs)"
+            echo "::warning::No ANDROID_KEYSTORE_BASE64 secret; artifact will be debug-signed (test only, cannot overwrite release installs)"
           fi
       - name: Build
         env:
@@ -42,6 +52,7 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          REQUIRE_RELEASE_SIGNING: ${{ startsWith(github.ref, 'refs/tags/android-v') && '1' || '0' }}
         run: |
           # 一律 assembleRelease：debug 建置的原生庫是 -O0，Whisper 辨識會慢到逾時不出字幕。
           # 無 keystore secrets 時 build.gradle 退回 debug 簽章（僅供測試）。
@@ -50,6 +61,13 @@ jobs:
           VER=$(grep -o 'versionName "[^"]*"' app/build.gradle | cut -d'"' -f2)
           cp "$APK" "AITranslator-android-v${VER}.apk"
           echo "APK_NAME=AITranslator-android-v${VER}.apk" >> "$GITHUB_ENV"
+      - name: Verify APK signature
+        working-directory: apps/android
+        run: |
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs AITranslator-android-v*.apk
+      - name: Remove keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.keystore"
       - uses: actions/upload-artifact@v4
         with:
           name: AITranslator-android-apk
