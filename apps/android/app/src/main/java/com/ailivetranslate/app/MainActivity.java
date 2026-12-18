@@ -732,6 +732,15 @@ public class MainActivity extends Activity {
         if (am != null) am.getMemoryInfo(mi);
         return mi.totalMem / 1048576;
     }
+    // 裝置分級：預設路徑以大部分裝置能跑的 CPU ONNX int8 為準，
+    // 不依賴 Vulkan/NPU/旗艦晶片；Dimensity 700 級為入門/主流基準。
+    private String deviceTier() {
+        long ram = totalRamMb();
+        int cores = Runtime.getRuntime().availableProcessors();
+        if (ram < 4096 || cores < 6) return "入門";
+        if (ram >= 8192 && cores >= 8) return "旗艦";
+        return "主流";
+    }
     private int suggestedPerfIdx() {
         int cores = Runtime.getRuntime().availableProcessors();
         return (cores >= 8 && totalRamMb() >= 6144) ? 1 : 0;
@@ -748,6 +757,12 @@ public class MainActivity extends Activity {
         String txt = "裝置：" + Build.MANUFACTURER + " " + Build.MODEL
                 + "｜Android " + Build.VERSION.RELEASE + "（API " + Build.VERSION.SDK_INT + "）"
                 + "\nCPU 核心：" + cores + "｜RAM 約 " + ramMb + "MB｜可用儲存約 " + freeMb + "MB"
+                + "｜裝置分級：" + deviceTier()
+                + "（預設 CPU ONNX int8，大部分裝置可跑；Vulkan 僅可選加速、永遠 CPU 退路）"
+                + ("旗艦".equals(deviceTier())
+                        ? "\nZipformer 較重模型此裝置可試，仍以診斷 RTF 為準。"
+                        : "\nZipformer 為較重模型（約 323MiB），此分級可能跟不上直播，"
+                                + "建議先 SenseVoice/Moonshine，選 Zipformer 請看診斷 RTF。")
                 + "\nGPU／Vulkan：" + vulkanVersionText()
                 + (vk >= 0x402000
                         ? "（支援 1.2，但本 App 引擎為 CPU ONNX，不使用 GPU）"
@@ -1030,6 +1045,10 @@ public class MainActivity extends Activity {
                                 : "（模型約 " + pack.sizeText() + " 尚未下載，啟動時會先下載）")
                         + "。支援語言：" + pack.langs + "。"
                         + (langErr != null ? langErr : "")
+                        + (pos == ENGINE_ZIPFORMER && !"旗艦".equals(deviceTier())
+                                ? "注意：此裝置分級為" + deviceTier()
+                                        + "，Zipformer 較重、可能跟不上直播，診斷 RTF>1 請換引擎。"
+                                : "")
                         + "下次啟動內部音訊辨識時生效。");
             }
             @Override public void onNothingSelected(AdapterView<?> p) {}
