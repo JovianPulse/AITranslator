@@ -227,6 +227,7 @@ public class MainActivity extends Activity {
     private volatile boolean diagSilenceWarned = false;
     private volatile int diagCaptureRate = 0, diagCaptureChannels = 0, diagLastSegments = -1;
     private volatile int diagTranslateTimeouts = 0, diagWhisperTimeouts = 0;
+    private volatile int diagFilteredChunks = 0; // v1.5.12 重複/幻覺過濾塊數
     private volatile long whisperChunkStartedAt = 0;
     private volatile double whisperChunkAudioSec = 0;
     private volatile boolean whisperChunkTimedOut = false;
@@ -248,6 +249,7 @@ public class MainActivity extends Activity {
                 + "｜ML Kit：" + diagMlkitState
                 + "｜翻譯逾時跳句 " + diagTranslateTimeouts + " 次"
                 + "｜辨識逾時 " + diagWhisperTimeouts + " 次"
+                + "｜過濾重複/幻覺 " + diagFilteredChunks + " 塊"
                 + "｜總延遲估計 " + (diagLastLatencyMs < 0 ? "尚無" : String.format("%.1f", diagLastLatencyMs / 1000.0) + " 秒")
                 + "｜播放恢復 " + playbackResumeCount + " 次"
                 + (diagDegraded ? "｜已降載保播放" : "")
@@ -463,6 +465,8 @@ public class MainActivity extends Activity {
         subtitle.setBackground(rounded(Color.argb(178, 5, 10, 24), 12, 0, 0));
         subtitle.setShadowLayer(4f, 0f, 1f, Color.BLACK);
         subtitle.setPadding(dp(14), dp(8), dp(14), dp(8));
+        subtitle.setMaxLines(4); // v1.5.12 雙語各約 2 行，不可整屏蓋住影片
+        subtitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
         FrameLayout.LayoutParams sp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         sp.gravity = Gravity.BOTTOM; sp.setMargins(dp(10), 0, dp(10), dp(10));
@@ -731,11 +735,66 @@ public class MainActivity extends Activity {
     private void setMicInfo(String s) { ui.post(() -> micInfo.setText(s)); }
     private String targetLang() { return LANG_CODES[langSpinner.getSelectedItemPosition()]; }
 
+    private static String capSubtitle(String t) {
+        if (t == null) return "";
+        t = t.trim();
+        // 超長只顯示最新部分（尾端），避免迴圈文整屏覆蓋影片與全螢幕按鈕
+        return t.length() > 90 ? "…" + t.substring(t.length() - 90) : t;
+    }
+
     private void showSubtitle(String translated, String original) {
+        String tr = capSubtitle(translated), og = capSubtitle(original);
         ui.post(() -> subtitle.setText(
-                bilingualBox.isChecked() && original != null && !original.isEmpty()
-                        && !original.equals(translated)
-                        ? translated + "\n" + original : translated));
+                bilingualBox.isChecked() && !og.isEmpty() && !og.equals(tr)
+                        ? tr + "\n" + og : tr));
+    }
+
+    // v1.5.12 Whisper 重複幻覺後處理：tiny 模型遇音樂/停頓/聽不清時會輸出
+    // 「asaasaasa…」「Lily Lily Lily…」「同句重複多次」的迴圈文，ML Kit 照翻
+    // 就整屏垃圾。偵測連續重複子字串/詞/句，截斷為一次；短單位大量重複
+    // （整塊幾乎都是迴圈）直接移除該段。正常重複兩次保留，不誤殺。
+    static String cleanRepetition(String text) {
+        if (text == null) return "";
+        String t = text.replaceAll("\\s+", " ").trim();
+        if (t.length() < 12) return t;
+        // 1) 連續重複子字串（涵蓋 CJK 無空格與拉丁詞迴圈）
+        for (int iter = 0; iter < 4; iter++) {
+            int bestStart = -1, bestPeriod = 0, bestCount = 0, bestCover = 0;
+            for (int period = 1; period <= 40 && period * 3 <= t.length(); period++) {
+                for (int i = 0; i + period * 3 <= t.length(); i++) {
+                    String unit = t.substring(i, i + period);
+                    if (unit.trim().isEmpty()) continue;
+                    int count = 1;
+                    while (i + period * (count + 1) <= t.length()
+                            && t.substring(i + period * count, i + period * (count + 1)).equals(unit))
+                        count++;
+                    int cover = period * count;
+                    if (count >= 3 && cover >= 12 && cover > bestCover) {
+                        bestStart = i; bestPeriod = period; bestCount = count; bestCover = cover;
+                    }
+                }
+            }
+            if (bestStart < 0) break;
+            String unit = t.substring(bestStart, bestStart + bestPeriod);
+            // 短單位（<=3 字）大量重複多半是純幻覺（asaasa…、百合百合…），整段移除；
+            // 較長單位保留一次（同句重複多次只留一句）
+            String keep = (bestPeriod <= 3 && bestCount >= 4) ? "" : unit;
+            t = (t.substring(0, bestStart) + keep
+                    + t.substring(bestStart + bestCover)).replaceAll("\\s+", " ").trim();
+            if (t.length() < 12) break;
+        }
+        // 2) 空格分隔的詞連續重複 >=3 次只留一次（Lily Lily Lily）
+        String[] words = t.split(" ");
+        if (words.length >= 3) {
+            StringBuilder sb = new StringBuilder();
+            int run = 1;
+            for (int i = 0; i < words.length; i++) {
+                if (i > 0 && words[i].equalsIgnoreCase(words[i - 1])) run++; else run = 1;
+                if (run <= 2) { if (sb.length() > 0) sb.append(' '); sb.append(words[i]); }
+            }
+            t = sb.toString().trim();
+        }
+        return t;
     }
 
     private void updateMainButton() {
@@ -2132,7 +2191,7 @@ public class MainActivity extends Activity {
         internalChunkCount = 0;
         internalLagStreak = 0;
         diagRms = 0; diagMaxRms = 0; diagCapturedSec = 0; diagSpeechSec = 0;
-        diagSentChunks = 0; diagDroppedChunks = 0; diagSkippedChunks = 0;
+        diagSentChunks = 0; diagDroppedChunks = 0; diagSkippedChunks = 0; diagFilteredChunks = 0;
         diagLastChars = -1; diagTotalChars = 0; diagDegraded = false;
         diagSilenceWarned = false; diagLastError = "無";
         diagWhisperState = "模型載入中（" + sessionModel + "）";
@@ -2452,6 +2511,12 @@ public class MainActivity extends Activity {
             }
             // 過濾 whisper 非語音標記
             text = text.replaceAll("\\[[^\\]]*\\]", "").replaceAll("\\([^)]*\\)", "").trim();
+            String cleaned = cleanRepetition(text);
+            if (!cleaned.equals(text)) {
+                diagFilteredChunks++;
+                diagLastError = "已過濾重複/幻覺辨識（" + text.length() + "→" + cleaned.length() + " 字）";
+                text = cleaned;
+            }
             diagLastChars = text.length();
             diagTotalChars += text.length();
             if (text.isEmpty()) {

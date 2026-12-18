@@ -55,6 +55,12 @@ Java_com_ailivetranslate_app_WhisperNative_transcribe(JNIEnv *env, jclass,
     // 即時字幕延遲優化：關閉 temperature fallback（預設 0.2 會在低信心時
     // 以多個溫度重跑解碼，是單塊逾時 >15 秒的主因之一），只跑一次 greedy。
     params.temperature_inc = 0.0f;
+    // v1.5.12 幻覺門檻（OpenAI Whisper 預設值）：無語音/低信心段落不輸出，
+    // 避免音樂與停頓段產生重複迴圈文；max_tokens 限制單塊失控生成長度。
+    params.no_speech_thold = 0.6f;
+    params.logprob_thold = -1.0f;
+    params.entropy_thold = 2.4f;
+    params.max_tokens = 80;
     // Whisper encoder 預設處理完整 30 秒 mel（audio_ctx=1500），短音訊塊也
     // 付全額成本；依實際塊長縮小 audio_ctx（50/秒，加 1 秒餘裕、上限 1500），
     // 4.5 秒塊約降到 275，encoder 成本大幅下降。
@@ -75,10 +81,14 @@ Java_com_ailivetranslate_app_WhisperNative_transcribe(JNIEnv *env, jclass,
 
     std::string text;
     int nseg = whisper_full_n_segments(g_ctx);
+    int kept = 0;
     for (int i = 0; i < nseg; i++) {
+        // 無語音機率過高的段落多半是幻覺，直接丟棄不送翻譯
+        if (whisper_full_get_segment_no_speech_prob(g_ctx, i) > 0.6f) continue;
         const char *seg = whisper_full_get_segment_text(g_ctx, i);
-        if (seg) text += seg;
+        if (seg) { text += seg; kept++; }
     }
+    nseg = kept;
     int langId = whisper_full_lang_id(g_ctx);
     const char *langCode = langId >= 0 ? whisper_lang_str(langId) : "";
     std::string out = std::string(langCode ? langCode : "") + "\t"
