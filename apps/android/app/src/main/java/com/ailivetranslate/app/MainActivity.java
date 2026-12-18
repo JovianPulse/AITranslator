@@ -56,6 +56,12 @@ import android.widget.Toast;
 import android.widget.VideoView;
 
 import com.google.mlkit.common.model.DownloadConditions;
+import com.k2fsa.sherpa.onnx.OfflineModelConfig;
+import com.k2fsa.sherpa.onnx.OfflineRecognizer;
+import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig;
+import com.k2fsa.sherpa.onnx.OfflineRecognizerResult;
+import com.k2fsa.sherpa.onnx.OfflineSenseVoiceModelConfig;
+import com.k2fsa.sherpa.onnx.OfflineStream;
 import com.google.mlkit.nl.translate.TranslateLanguage;
 import com.google.mlkit.nl.translate.Translation;
 import com.google.mlkit.nl.translate.Translator;
@@ -121,6 +127,22 @@ public class MainActivity extends Activity {
     private static final long[] WHISPER_MODEL_BYTES = {32152673L, 59707625L, 190085487L};
     private static final String WHISPER_MODEL_BASE_URL =
         "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-";
+    // v1.6.0 辨識引擎（內部音訊模式）：預設 Whisper CPU 不變，
+    // Vulkan 與 SenseVoice 為實驗選項，同影片 A/B 對照用。
+    private static final String[] ENGINE_NAMES = {
+        "Whisper CPU（預設）",
+        "Whisper Vulkan GPU（實驗，需 Vulkan 1.2，不支援自動退回 CPU）",
+        "SenseVoice（實驗，約 239MB 下載，僅中/英/日/韓/粵）"};
+    private static final int ENGINE_WHISPER_CPU = 0, ENGINE_WHISPER_VULKAN = 1, ENGINE_SENSEVOICE = 2;
+    // SenseVoiceSmall int8（sherpa-onnx 轉換版，App 內下載不進 APK）
+    private static final String SENSEVOICE_BASE_URL =
+        "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/";
+    private static final long SENSEVOICE_MODEL_BYTES = 239233841L;
+    private static final long SENSEVOICE_TOKENS_BYTES = 315894L;
+    private static final String SENSEVOICE_MODEL_SHA256 =
+        "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51";
+    private static final String SENSEVOICE_TOKENS_SHA256 =
+        "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc";
     private static final String[] PERF_NAMES = {"省電（2 執行緒，預設，優先保播放流暢）","平衡（4 執行緒）","效能（6 執行緒）"};
     private static final int[] PERF_THREADS = {2, 4, 6};
     private static final int REQ_PROJECTION = 2;
@@ -152,8 +174,8 @@ public class MainActivity extends Activity {
     private ProgressBar volumeBar;
     private EditText urlInput;
     private Spinner modeSpinner, sourceSpinner, langSpinner, backendSpinner;
-    private Spinner whisperModelSpinner, perfSpinner;
-    private TextView whisperModelInfo;
+    private Spinner whisperModelSpinner, perfSpinner, engineSpinner;
+    private TextView whisperModelInfo, senseVoiceInfo;
     private CheckBox bilingualBox;
     private EditText fLocalUrl, fLocalToken, fSttEndpoint, fSttModel, fSttKey,
             fTrEndpoint, fTrModel, fTrKey;
@@ -216,6 +238,8 @@ public class MainActivity extends Activity {
     private int internalLagStreak = 0;
     private int sessionThreads = 2;
     private String sessionModel = "";
+    private int sessionEngine = ENGINE_WHISPER_CPU;
+    private volatile long diagLastChunkMs = -1; // 最近一塊辨識耗時（A/B 對照）
     // v1.5.3 診斷與降載狀態（字幕零產出/播放卡住排查，狀態列即時顯示）
     private volatile double diagRms = 0, diagMaxRms = 0, diagCapturedSec = 0, diagSpeechSec = 0;
     private volatile int diagSentChunks = 0, diagDroppedChunks = 0, diagSkippedChunks = 0;
@@ -245,7 +269,9 @@ public class MainActivity extends Activity {
                 + "｜辨識回傳 " + (diagLastChars < 0 ? "尚無" : diagLastChars + " 字")
                 + "（最近 " + (diagLastSegments < 0 ? "尚無" : diagLastSegments + " 段") + "）"
                 + "（累計 " + diagTotalChars + " 字）"
-                + "｜Whisper：" + diagWhisperState
+                + "｜引擎：" + ENGINE_NAMES[sessionEngine]
+                + "｜每塊辨識 " + (diagLastChunkMs < 0 ? "尚無" : diagLastChunkMs + "ms")
+                + "｜引擎狀態：" + diagWhisperState
                 + "｜ML Kit：" + diagMlkitState
                 + "｜翻譯逾時跳句 " + diagTranslateTimeouts + " 次"
                 + "｜辨識逾時 " + diagWhisperTimeouts + " 次"
@@ -306,6 +332,29 @@ public class MainActivity extends Activity {
     private int perfIdx() {
         int i = prefs.getInt("perfIdx", 0);
         return (i >= 0 && i < PERF_NAMES.length) ? i : 0;
+    }
+    private int engineIdx() {
+        int i = prefs.getInt("engineIdx", ENGINE_WHISPER_CPU);
+        return (i >= 0 && i < ENGINE_NAMES.length) ? i : ENGINE_WHISPER_CPU;
+    }
+    // SenseVoice 支援語言對應；null = 不支援（西/法/德/越/泰/印尼）
+    private String senseVoiceLang() {
+        String base = sourceBase();
+        if ("auto".equals(base)) return "auto";
+        if (base.startsWith("zh")) return "zh";
+        if ("en".equals(base) || "ja".equals(base) || "ko".equals(base)) return base;
+        return null;
+    }
+    private File senseVoiceModelFile() {
+        return new File(getFilesDir(), "sensevoice-model.int8.onnx");
+    }
+    private File senseVoiceTokensFile() {
+        return new File(getFilesDir(), "sensevoice-tokens.txt");
+    }
+    private boolean senseVoiceReady() {
+        File m = senseVoiceModelFile(), t = senseVoiceTokensFile();
+        return m.exists() && m.length() > SENSEVOICE_MODEL_BYTES * 9 / 10
+                && t.exists() && t.length() > SENSEVOICE_TOKENS_BYTES * 9 / 10;
     }
     private File whisperModelFile(int idx) {
         return new File(getFilesDir(), "ggml-" + WHISPER_MODELS[idx] + ".bin");
@@ -617,7 +666,57 @@ public class MainActivity extends Activity {
         });
         root.addView(langSpinner);
 
-        root.addView(label("辨識模型設定（內部音訊模式用；變更後下次啟動辨識生效）"));
+        root.addView(label("辨識引擎（內部音訊模式用；變更後下次啟動辨識生效）"));
+        engineSpinner = spinner(ENGINE_NAMES);
+        engineSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
+                if (!uiReady) return;
+                prefs.edit().putInt("engineIdx", pos).apply();
+                updateSenseVoiceInfo();
+                if (pos == ENGINE_WHISPER_VULKAN) {
+                    String probe = WhisperNative.isLoaded() ? WhisperNative.vulkanProbe()
+                            : "原生庫未載入：" + WhisperNative.loadError();
+                    setStatus("辨識引擎已改為 Whisper Vulkan（實驗）。裝置探測：" + probe
+                            + "。ggml-vulkan 需要 Vulkan 1.2；不支援會自動退回 CPU 並在診斷明示，"
+                            + "建議搭配 base-q5_1 模型對照。下次啟動內部音訊辨識時生效。");
+                } else if (pos == ENGINE_SENSEVOICE) {
+                    setStatus("辨識引擎已改為 SenseVoice（實驗）"
+                            + (senseVoiceReady() ? "（模型已下載）"
+                                    : "（模型約 239MB 尚未下載，啟動時會先下載）")
+                            + "。僅支援中/英/日/韓/粵來源；下次啟動內部音訊辨識時生效。");
+                } else {
+                    setStatus("辨識引擎已改為 Whisper CPU（預設），下次啟動內部音訊辨識時生效。");
+                }
+            }
+            @Override public void onNothingSelected(AdapterView<?> p) {}
+        });
+        root.addView(engineSpinner);
+        senseVoiceInfo = new TextView(this); senseVoiceInfo.setTextSize(13);
+        senseVoiceInfo.setTextColor(C_MUTED); senseVoiceInfo.setPadding(dp(2), dp(8), 0, dp(4));
+        root.addView(senseVoiceInfo);
+        LinearLayout senseRow = new LinearLayout(this);
+        Button dlSense = btn("下載 SenseVoice 模型");
+        dlSense.setOnClickListener(v -> {
+            if (senseVoiceReady()) { toast("SenseVoice 模型已下載"); updateSenseVoiceInfo(); }
+            else downloadSenseVoiceModel(null);
+        });
+        Button delSense = btn("刪除 SenseVoice 模型");
+        delSense.setOnClickListener(v -> {
+            if (internalActive) { toast("辨識進行中，先停止再刪除模型"); return; }
+            boolean ok = (!senseVoiceModelFile().exists() || senseVoiceModelFile().delete())
+                    && (!senseVoiceTokensFile().exists() || senseVoiceTokensFile().delete());
+            toast(ok ? "已刪除 SenseVoice 模型，可重新下載" : "刪除失敗");
+            updateSenseVoiceInfo();
+        });
+        LinearLayout.LayoutParams senseLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        senseLp.setMarginEnd(dp(8)); dlSense.setLayoutParams(senseLp);
+        delSense.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        senseRow.addView(dlSense); senseRow.addView(delSense);
+        root.addView(senseRow);
+
+        root.addView(label("Whisper 辨識模型設定（Whisper 引擎用；變更後下次啟動辨識生效）"));
         whisperModelSpinner = spinner(WHISPER_MODEL_NAMES);
         whisperModelSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
@@ -820,9 +919,11 @@ public class MainActivity extends Activity {
         for (int i = 0; i < LANG_CODES.length; i++)
             if (LANG_CODES[i].equals(lang)) langSpinner.setSelection(i);
         backendSpinner.setSelection(prefs.getInt("backend", 0));
+        engineSpinner.setSelection(engineIdx());
         whisperModelSpinner.setSelection(whisperModelIdx());
         perfSpinner.setSelection(perfIdx());
         updateWhisperModelInfo();
+        updateSenseVoiceInfo();
         fLocalUrl.setText(prefs.getString("localUrl", ""));
         fLocalToken.setText(prefs.getString("localToken", ""));
         fSttEndpoint.setText(prefs.getString("sttEndpoint", "https://api.openai.com/v1"));
@@ -839,6 +940,7 @@ public class MainActivity extends Activity {
             .putInt("sourceLangIdx", sourceSpinner.getSelectedItemPosition())
             .putString("targetLang", targetLang())
             .putInt("backend", backendSpinner.getSelectedItemPosition())
+            .putInt("engineIdx", engineSpinner.getSelectedItemPosition())
             .putInt("whisperModelIdx", whisperModelSpinner.getSelectedItemPosition())
             .putInt("perfIdx", perfSpinner.getSelectedItemPosition())
             .putBoolean("bilingual", bilingualBox.isChecked())
@@ -2033,6 +2135,95 @@ public class MainActivity extends Activity {
         ui.post(() -> whisperModelInfo.setText(sb.toString()));
     }
 
+    private void updateSenseVoiceInfo() {
+        if (senseVoiceInfo == null) return;
+        String txt = "SenseVoiceSmall int8：" + (senseVoiceReady() ? "已下載" : "未下載")
+                + "（模型約 239MB＋tokens，下載時驗 SHA-256）"
+                + "\n僅支援中/英/日/韓/粵來源；模型 SenseVoiceSmall by FunASR/FunAudioLLM"
+                + "（FunASR Model Open Source License），引擎 sherpa-onnx（Apache-2.0）。";
+        ui.post(() -> senseVoiceInfo.setText(txt));
+    }
+
+    // 下載 SenseVoice 模型兩檔（model.int8.onnx + tokens.txt），逐檔驗 SHA-256
+    private void downloadSenseVoiceModel(Runnable onReady) {
+        if (modelDownloading) {
+            setStatus("辨識模型下載進行中（" + diagWhisperState + "），尚未開始辨識，"
+                    + "請等下載完成或點主按鈕取消。");
+            return;
+        }
+        modelDownloading = true;
+        diagWhisperState = "SenseVoice 模型下載中 0%（尚未辨識）";
+        updateMainButton();
+        setStatus("下載 SenseVoice 模型（約 239MB，建議 Wi-Fi）…");
+        net.execute(() -> {
+            try {
+                downloadSenseVoiceFile("model.int8.onnx", senseVoiceModelFile(),
+                        SENSEVOICE_MODEL_BYTES, SENSEVOICE_MODEL_SHA256);
+                downloadSenseVoiceFile("tokens.txt", senseVoiceTokensFile(),
+                        SENSEVOICE_TOKENS_BYTES, SENSEVOICE_TOKENS_SHA256);
+                modelDownloading = false;
+                diagWhisperState = "SenseVoice 模型已下載（待載入）";
+                ui.post(() -> { volumeBar.setProgress(0); updateMainButton(); updateSenseVoiceInfo(); });
+                setStatus("SenseVoice 模型下載完成（SHA-256 驗證通過）。");
+                if (onReady != null) ui.post(onReady);
+            } catch (Exception e) {
+                modelDownloading = false;
+                diagWhisperState = "SenseVoice 模型下載失敗";
+                diagLastError = "SenseVoice 模型下載失敗：" + e.getMessage();
+                ui.post(() -> { volumeBar.setProgress(0); updateMainButton(); updateSenseVoiceInfo(); });
+                setStatus("SenseVoice 模型下載失敗：" + e.getMessage()
+                        + "。檢查網路後按「下載 SenseVoice 模型」或開始翻譯重試；"
+                        + "也可切回 Whisper CPU 引擎。");
+            }
+        });
+    }
+
+    private void downloadSenseVoiceFile(String name, File target, long expectBytes,
+            String expectSha256) throws Exception {
+        File tmp = new File(getFilesDir(), target.getName() + ".part");
+        try {
+            HttpURLConnection c = open(SENSEVOICE_BASE_URL + name, "GET", 300000);
+            int code = c.getResponseCode();
+            if (code < 200 || code >= 300) throw new Exception("HTTP " + code + "（" + name + "）");
+            long total = c.getContentLengthLong();
+            if (total <= 0) total = expectBytes;
+            long done = 0; long lastUi = 0;
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            try (InputStream in = c.getInputStream();
+                 FileOutputStream out = new FileOutputStream(tmp)) {
+                byte[] buf = new byte[65536]; int n;
+                while ((n = in.read(buf)) > 0) {
+                    if (!modelDownloading) throw new Exception("已取消下載");
+                    out.write(buf, 0, n); md.update(buf, 0, n); done += n;
+                    long now = System.currentTimeMillis();
+                    if (now - lastUi > 500) {
+                        lastUi = now;
+                        int pct = (int) Math.min(100, done * 100 / total);
+                        long doneMb = done / 1024 / 1024, totalMb = total / 1024 / 1024;
+                        diagWhisperState = "SenseVoice 下載中 " + pct + "%（" + name + "，尚未辨識）";
+                        ui.post(() -> {
+                            volumeBar.setProgress(pct);
+                            micInfo.setText("SenseVoice 模型下載中：" + name + " "
+                                    + doneMb + "/" + totalMb + "MB（" + pct + "%）"
+                                    + "｜下載完成前不會辨識、沒有字幕");
+                        });
+                    }
+                }
+            }
+            if (done < expectBytes * 9 / 10)
+                throw new Exception("下載不完整（" + name + " " + done + " bytes）");
+            StringBuilder hex = new StringBuilder();
+            for (byte b : md.digest()) hex.append(String.format("%02x", b));
+            if (!expectSha256.equals(hex.toString()))
+                throw new Exception("SHA-256 不符（" + name + "），檔案可能損壞，請重試");
+            if (target.exists()) target.delete();
+            if (!tmp.renameTo(target)) throw new Exception("模型檔案移動失敗（" + name + "）");
+        } catch (Exception e) {
+            tmp.delete();
+            throw e;
+        }
+    }
+
     private void downloadWhisperModel(int idx, Runnable onReady) {
         if (modelDownloading) {
             setStatus("辨識模型下載進行中（" + diagWhisperState + "），尚未開始辨識，"
@@ -2106,11 +2297,30 @@ public class MainActivity extends Activity {
                     + "請改用「裝置端麥克風」或「本地版串流」模式。");
             return;
         }
+        int engine = engineIdx();
+        if (engine == ENGINE_SENSEVOICE) {
+            if (senseVoiceLang() == null) {
+                setStatus("SenseVoice 僅支援中/英/日/韓/粵來源，目前來源語言不支援。"
+                        + "請改來源語言，或把辨識引擎切回 Whisper CPU/Vulkan。");
+                return;
+            }
+            if (!ensureMicPermission(MODE_INTERNAL)) return;
+            if (!senseVoiceReady()) {
+                diagWhisperState = "SenseVoice 模型未下載（尚未辨識）";
+                setStatus("首次使用需下載 SenseVoice 模型（約 239MB，建議 Wi-Fi），"
+                        + "下載完成後自動繼續授權擷取…");
+                downloadSenseVoiceModel(this::requestProjection);
+                return;
+            }
+            requestProjection();
+            return;
+        }
         if (!WhisperNative.isLoaded()) {
             diagWhisperState = "原生庫載入失敗";
             diagLastError = "Whisper 原生庫載入失敗：" + WhisperNative.loadError();
             setStatus("Whisper 原生辨識庫載入失敗：" + WhisperNative.loadError()
-                    + "。此裝置 CPU 可能不支援，請改用「本地版串流」模式。");
+                    + "。此裝置可能不支援（Whisper 引擎需 Android 9 以上），"
+                    + "可改用 SenseVoice 引擎或「本地版串流」模式。");
             return;
         }
         if (!ensureMicPermission(MODE_INTERNAL)) return;
@@ -2183,8 +2393,10 @@ public class MainActivity extends Activity {
     }
 
     private void beginInternalCapture() {
+        sessionEngine = engineIdx();
         int idx = whisperModelIdx();
-        sessionModel = WHISPER_MODELS[idx];
+        sessionModel = sessionEngine == ENGINE_SENSEVOICE
+                ? "sensevoice-int8" : WHISPER_MODELS[idx];
         int cores = Runtime.getRuntime().availableProcessors();
         sessionThreads = Math.max(1, Math.min(PERF_THREADS[perfIdx()], cores));
         internalActive = true;
@@ -2192,7 +2404,7 @@ public class MainActivity extends Activity {
         internalLagStreak = 0;
         diagRms = 0; diagMaxRms = 0; diagCapturedSec = 0; diagSpeechSec = 0;
         diagSentChunks = 0; diagDroppedChunks = 0; diagSkippedChunks = 0; diagFilteredChunks = 0;
-        diagLastChars = -1; diagTotalChars = 0; diagDegraded = false;
+        diagLastChars = -1; diagTotalChars = 0; diagDegraded = false; diagLastChunkMs = -1;
         diagSilenceWarned = false; diagLastError = "無";
         diagWhisperState = "模型載入中（" + sessionModel + "）";
         playbackResumeCount = 0; hlsLastPos = -1; hlsStallChecks = 0;
@@ -2201,8 +2413,9 @@ public class MainActivity extends Activity {
         updateMainButton();
         setMicInfo("內部音訊：擷取中（不用麥克風）｜模型 " + sessionModel
                 + "｜" + PERF_NAMES[perfIdx()] + "（實際 " + sessionThreads + " 執行緒）");
-        setStatus("內部音訊翻譯啟動：擷取本 App 播放聲音，Whisper " + sessionModel
-                + " 裝置辨識＋ML Kit 翻譯（" + sessionThreads + " 執行緒，優先保播放流暢）。"
+        setStatus("內部音訊翻譯啟動：擷取本 App 播放聲音，" + ENGINE_NAMES[sessionEngine]
+                + "（" + sessionModel + "）裝置辨識＋ML Kit 翻譯（"
+                + sessionThreads + " 執行緒，優先保播放流暢）。"
                 + "\n" + diagLine());
         preloadModelIfExplicit();
         whisperThread = new Thread(this::whisperLoop, "whisper");
@@ -2398,29 +2611,73 @@ public class MainActivity extends Activity {
     }
 
     private void whisperLoop() {
-        int idx = whisperModelIdx();
-        File model = whisperModelFile(idx);
         diagWhisperState = "模型載入中（" + sessionModel + "）";
-        setMicInfo("內部音訊：載入 Whisper 模型 " + sessionModel + " 中…｜" + diagLine());
+        setMicInfo("內部音訊：載入辨識模型 " + sessionModel + " 中…｜" + diagLine());
+        OfflineRecognizer senseRecognizer = null;
         boolean ok;
-        try {
-            ok = WhisperNative.init(model.getAbsolutePath());
-        } catch (Throwable t) {
-            ok = false;
-            diagWhisperState = "模型載入失敗（" + sessionModel + "）";
-            diagLastError = "Whisper 模型載入失敗：" + t.getMessage();
-            setStatus("Whisper 模型載入失敗：" + t.getMessage()
-                    + "。模型檔可能損壞，請在設定刪除後重新下載。");
+        if (sessionEngine == ENGINE_SENSEVOICE) {
+            try {
+                OfflineSenseVoiceModelConfig sv = new OfflineSenseVoiceModelConfig();
+                sv.setModel(senseVoiceModelFile().getAbsolutePath());
+                sv.setLanguage(senseVoiceLang());
+                sv.setUseInverseTextNormalization(true);
+                OfflineModelConfig mc = new OfflineModelConfig();
+                mc.setSenseVoice(sv);
+                mc.setTokens(senseVoiceTokensFile().getAbsolutePath());
+                mc.setNumThreads(sessionThreads);
+                mc.setProvider("cpu");
+                mc.setDebug(false);
+                OfflineRecognizerConfig cfg = new OfflineRecognizerConfig();
+                cfg.setModelConfig(mc);
+                senseRecognizer = new OfflineRecognizer(null, cfg);
+                ok = true;
+                diagWhisperState = "模型已載入（sensevoice-int8，" + sessionThreads
+                        + " 執行緒，語言 " + senseVoiceLang() + "）";
+            } catch (Throwable t) {
+                ok = false;
+                diagWhisperState = "SenseVoice 模型載入失敗";
+                diagLastError = "SenseVoice 模型載入失敗：" + t.getMessage();
+                setStatus("SenseVoice 模型載入失敗：" + t.getMessage()
+                        + "。模型檔可能損壞或記憶體不足，請在設定刪除後重新下載，"
+                        + "或切回 Whisper CPU 引擎。");
+            }
+        } else {
+            int idx = whisperModelIdx();
+            File model = whisperModelFile(idx);
+            boolean wantGpu = sessionEngine == ENGINE_WHISPER_VULKAN;
+            int initRc = 0;
+            try {
+                initRc = WhisperNative.init(model.getAbsolutePath(), wantGpu);
+            } catch (Throwable t) {
+                diagWhisperState = "模型載入失敗（" + sessionModel + "）";
+                diagLastError = "Whisper 模型載入失敗：" + t.getMessage();
+                setStatus("Whisper 模型載入失敗：" + t.getMessage()
+                        + "。模型檔可能損壞，請在設定刪除後重新下載。");
+            }
+            ok = initRc > 0;
+            if (ok) {
+                if (wantGpu && initRc == 2) {
+                    diagWhisperState = "模型已載入（" + sessionModel + "，Vulkan GPU，"
+                            + sessionThreads + " 執行緒）";
+                } else if (wantGpu) {
+                    diagWhisperState = "模型已載入（" + sessionModel + "，Vulkan 不支援已退回 CPU，"
+                            + sessionThreads + " 執行緒）";
+                    diagLastError = "Vulkan 不支援已退回 CPU：" + WhisperNative.vulkanProbe();
+                } else {
+                    diagWhisperState = "模型已載入（" + sessionModel + "，CPU，"
+                            + sessionThreads + " 執行緒）";
+                }
+            }
         }
         if (!ok) {
+            if (senseRecognizer != null) { try { senseRecognizer.release(); } catch (Throwable ignored) {} }
             if (internalActive) ui.post(() -> {
-                setStatus("Whisper 模型載入失敗（" + sessionModel
-                        + "）。模型檔可能不完整，請在設定刪除所選模型後重新下載，或改用本地版串流。");
+                setStatus("辨識模型載入失敗（" + sessionModel
+                        + "）。模型檔可能不完整，請在設定刪除模型後重新下載，或改用本地版串流。");
                 stopInternal();
             });
             return;
         }
-        diagWhisperState = "模型已載入（" + sessionModel + "，" + sessionThreads + " 執行緒）";
         setMicInfo("內部音訊：擷取＋辨識中｜模型 " + sessionModel
                 + "｜" + sessionThreads + " 執行緒｜等待語音…｜" + diagLine());
         while (internalActive) {
@@ -2447,9 +2704,9 @@ public class MainActivity extends Activity {
                     whisperChunkTimedOut = true;
                     diagWhisperTimeouts++;
                     diagDegraded = true;
-                    diagLastError = "Whisper 辨識逾時（>" + (whisperTimeoutMs / 1000)
+                    diagLastError = "辨識逾時（>" + (whisperTimeoutMs / 1000)
                             + " 秒），該塊將丟棄並自動降載";
-                    setStatus("Whisper 辨識逾時（>" + (whisperTimeoutMs / 1000)
+                    setStatus("辨識逾時（>" + (whisperTimeoutMs / 1000)
                             + " 秒），已記錄並自動降載，該塊回來後丟棄、繼續下一塊。\n"
                             + diagLine());
                 }
@@ -2458,13 +2715,28 @@ public class MainActivity extends Activity {
             wd.start();
             String result = null;
             try {
-                result = WhisperNative.transcribe(samples, whisperLangCode(), sessionThreads);
+                if (sessionEngine == ENGINE_SENSEVOICE) {
+                    OfflineStream stream = senseRecognizer.createStream();
+                    try {
+                        stream.acceptWaveform(samples, 16000);
+                        senseRecognizer.decode(stream);
+                        OfflineRecognizerResult r = senseRecognizer.getResult(stream);
+                        String lang = r.getLang() == null ? "" : r.getLang();
+                        String txt = r.getText() == null ? "" : r.getText();
+                        result = lang + "\t1\t" + txt;
+                    } finally {
+                        try { stream.release(); } catch (Throwable ignored) {}
+                    }
+                } else {
+                    result = WhisperNative.transcribe(samples, whisperLangCode(), sessionThreads);
+                }
             } catch (Throwable t) {
-                diagLastError = "Whisper 辨識失敗：" + t.getMessage();
+                diagLastError = "辨識失敗：" + t.getMessage();
                 diagLastChars = 0;
-                setStatus("Whisper 辨識失敗：" + t.getMessage() + "\n" + diagLine());
+                setStatus("辨識失敗：" + t.getMessage() + "\n" + diagLine());
             }
             long ms = System.currentTimeMillis() - t0;
+            diagLastChunkMs = ms;
             whisperChunkStartedAt = 0;
             if (!internalActive) break;
             if (whisperChunkTimedOut) {
@@ -2486,7 +2758,9 @@ public class MainActivity extends Activity {
             }
             String lagText = lagging
                     ? "｜落後直播（耗時大於音訊長度）" : "｜即時跟得上";
-            if (internalLagStreak >= 3 && !"tiny-q5_1".equals(sessionModel)) {
+            if (internalLagStreak >= 3 && sessionEngine == ENGINE_SENSEVOICE) {
+                lagText += "｜持續落後，可試效能模式或切回 Whisper tiny";
+            } else if (internalLagStreak >= 3 && !"tiny-q5_1".equals(sessionModel)) {
                 lagText += "｜持續落後，建議改用 tiny 量化模型（設定頁變更，下次啟動生效）";
             } else if (internalLagStreak >= 3) {
                 lagText += "｜持續落後，可試效能模式或本地版串流";
@@ -2510,7 +2784,8 @@ public class MainActivity extends Activity {
                 detected = parts[0].trim(); text = parts[1].trim();
             }
             // 過濾 whisper 非語音標記
-            text = text.replaceAll("\\[[^\\]]*\\]", "").replaceAll("\\([^)]*\\)", "").trim();
+            text = text.replaceAll("\\[[^\\]]*\\]", "").replaceAll("\\([^)]*\\)", "")
+                    .replaceAll("<\\|[^|]*\\|>", "").trim();
             String cleaned = cleanRepetition(text);
             if (!cleaned.equals(text)) {
                 diagFilteredChunks++;
@@ -2544,6 +2819,9 @@ public class MainActivity extends Activity {
             // 上一塊翻譯與下一塊辨識同時進行；只留短間隔與播放解碼錯峰
             translateDevice(text, chunkSpeechStartAt, detectedBase);
             sleepQuiet(diagDegraded ? 400 : 50);
+        }
+        if (senseRecognizer != null) {
+            try { senseRecognizer.release(); } catch (Throwable ignored) {}
         }
     }
 

@@ -7,8 +7,8 @@ android {
         applicationId "com.ailivetranslate.app"
         minSdk 26
         targetSdk 33
-        versionCode 19
-        versionName "1.5.13"
+        versionCode 20
+        versionName "1.6.0"
         // ML Kit translate 原生庫只打包真機 ARM ABI，控制 APK 大小（不支援 x86 模擬器）
         ndk { abiFilters "arm64-v8a" }
     }
@@ -77,4 +77,9 @@ android {
 dependencies {
     // ML Kit 裝置端翻譯（語言模型首次使用時下載，之後裝置上翻譯）
     implementation "com.google.mlkit:translate:17.0.3"
+    // v1.6.0 SenseVoice 實驗引擎：sherpa-onnx 官方 Android AAR 經 JitPack
+    // 取得（官方文件釘 v1.13.5）；AAR 為 Kotlin API，需 kotlin-stdlib。
+    // 模型（約 239MB）由 App 內下載，不進 APK/repo。
+    implementation "com.github.k2-fsa.sherpa-onnx:sherpa-onnx:v1.13.5"
+    implementation "org.jetbrains.kotlin:kotlin-stdlib:1.9.24"
 }

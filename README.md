@@ -7,7 +7,7 @@
 
 | 版本 | 目錄 | 狀態 |
 |---|---|---|
-| Android App | `apps/android/` | 已上傳（v1.5.9）：內部音訊擷取＋裝置 Whisper 辨識＋ML Kit 翻譯 |
+| Android App | `apps/android/` | v1.6.0：內部音訊擷取＋裝置辨識（Whisper CPU 預設／Vulkan・SenseVoice 實驗）＋ML Kit 翻譯 |
 | Windows 本地版 | `apps/windows/` | 待上傳：yt-dlp 抓串流＋STT/翻譯供應商 |
 | 瀏覽器插件 | `apps/extension/` | 待上傳：頁面字幕/captureStream 切塊送後端 |
 | Muse 空間版 | `apps/space/` | 待上傳：規格與匯出（沙盒無法擷取嵌入播放器音訊） |
@@ -20,13 +20,32 @@
 需求：JDK 17、Android SDK 34、NDK、CMake 3.22.1。
 
 whisper.cpp 原始碼預期位於 `apps/android/app/src/main/cpp/whisper.cpp`
-（v1.7.4），建置前取得：
+（v1.7.5），建置前取得：
 
 ```bash
-git clone --depth 1 --branch v1.7.4 https://github.com/ggml-org/whisper.cpp \
+git clone --depth 1 --branch v1.7.5 https://github.com/ggml-org/whisper.cpp \
   apps/android/app/src/main/cpp/whisper.cpp
-cd apps/android && ./gradlew assembleDebug
+cd apps/android && ./gradlew assembleRelease
 ```
+
+## Android 辨識引擎（v1.6.0 實驗）
+
+內部音訊模式可在設定切換辨識引擎，預設不變：
+
+- **Whisper CPU（預設）**：whisper.cpp tiny/base/small-q5_1，模型 App 內下載。
+- **Whisper Vulkan GPU（實驗）**：ggml-vulkan 後端，需 Vulkan 1.2 且支援
+  16-bit storage；probe 不通過或 GPU 初始化失敗自動退回 CPU 並在診斷明示。
+  紅米 Note 10 5G（Mali-G57）原廠驅動僅 Vulkan 1.1，預期退回 CPU。
+  Vulkan 只加速、不改善辨識品質，建議搭配 base-q5_1 對照。
+  Whisper 引擎原生庫因連結 Vulkan 1.1 符號，需要 Android 9（API 28）以上。
+- **SenseVoice（實驗）**：SenseVoiceSmall int8（約 239MB，App 內下載並驗
+  SHA-256，不進 APK），僅中/英/日/韓/粵來源。模型
+  SenseVoiceSmall by FunASR/FunAudioLLM，依 FunASR Model Open Source
+  License Agreement 使用；引擎 sherpa-onnx（Apache-2.0，AAR 經 JitPack）。
+
+診斷行顯示引擎、模型、執行緒、每塊辨識耗時（ms）與總延遲，
+方便同影片 A/B 截圖對照。實驗引擎在目標手機的實際延遲/品質
+以真機實測為準，建置通過不代表已驗證。
 
 GitHub Actions（`.github/workflows/android.yml`）會自動完成上述步驟：
 push 到 `apps/android/**` 或手動觸發即建置 APK 並上傳 artifact；
