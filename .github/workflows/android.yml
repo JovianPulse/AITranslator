@@ -1,6 +1,9 @@
 name: Android APK
 on:
   push:
+    # branches 必須明寫：只寫 tags 時 main push 不會觸發（paths 不會單獨
+    # 讓分支 push 執行），先前 main artifact 一直沒產出就是這個原因。
+    branches: ["main"]
     paths: ["apps/android/**", ".github/workflows/android.yml"]
     tags: ["android-v*"]
   workflow_dispatch:
