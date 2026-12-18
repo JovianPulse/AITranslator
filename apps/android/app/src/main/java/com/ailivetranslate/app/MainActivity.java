@@ -334,7 +334,8 @@ public class MainActivity extends Activity {
         }
     }
     private final LinkedBlockingQueue<AudioFrame> streamQueue = new LinkedBlockingQueue<>(80);
-    private volatile int sessionGeneration = 0; // 快速重啟時隔離舊執行緒
+    private volatile int sessionGeneration = 0; // 擷取管線世代
+    private volatile int recognizeGeneration = 0; // 辨識管線世代（設定變更自動重啟用）
     private volatile String sessionSourceBase = "auto";
     private Runnable pendingDownloadReady = null;
     private volatile String downloadingPackId = "";
@@ -793,7 +794,8 @@ public class MainActivity extends Activity {
         engineSpinner.setSelection(engine);
         perfSpinner.setSelection(perf);
         updateOnnxInfo(); updateHardwareInfo();
-        setStatus("已套用硬體建議：引擎 " + ENGINE_NAMES[engine] + "，執行緒 "
+        if (internalActive) restartInternalRecognizer("硬體建議已套用");
+        else setStatus("已套用硬體建議：引擎 " + ENGINE_NAMES[engine] + "，執行緒 "
                 + PERF_THREADS[perf] + "。模型未下載時啟動會先下載。");
     }
 
@@ -999,6 +1001,7 @@ public class MainActivity extends Activity {
                 if (!uiReady) return;
                 prefs.edit().putInt("sourceLangIdx", pos).apply();
                 updateHardwareInfo();
+                if (internalActive) restartInternalRecognizer("來源語言已變更");
                 if (deviceActive) {
                     cancelRecognizer();
                     scheduleDeviceRestart(300);
@@ -1014,7 +1017,9 @@ public class MainActivity extends Activity {
             @Override public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
                 if (!uiReady) return;
                 prefs.edit().putString("targetLang", LANG_CODES[pos]).apply();
-                if (deviceActive) preloadModelIfExplicit();
+                preloadModelIfExplicit();
+                if (internalActive || deviceActive || recording || streamActive)
+                    setStatus("目標語言已改為 " + LANG_NAMES[pos] + "，下一句字幕起生效。");
             }
             @Override public void onNothingSelected(AdapterView<?> p) {}
         });
@@ -1038,6 +1043,7 @@ public class MainActivity extends Activity {
                 if (!uiReady) return;
                 prefs.edit().putInt("engineIdx", pos).apply();
                 updateOnnxInfo();
+                if (internalActive) restartInternalRecognizer("辨識引擎已變更");
                 ModelPack pack = packForEngine(pos);
                 String langErr = engineLanguageError(pos);
                 setStatus("辨識引擎已改為【CPU】" + pack.name
@@ -1085,13 +1091,14 @@ public class MainActivity extends Activity {
             row.addView(dl); row.addView(del);
             internalSection.addView(row);
         }
-        internalSection.addView(label("辨識效能（執行緒數；下次啟動生效）"));
+        internalSection.addView(label("辨識效能（執行緒數；變更自動套用）"));
         perfSpinner = spinner(PERF_NAMES);
         perfSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
                 if (!uiReady) return;
                 prefs.edit().putInt("perfIdx", pos).apply();
-                setStatus("效能模式已改為「" + PERF_NAMES[pos] + "」，下次啟動辨識時生效。");
+                if (internalActive) restartInternalRecognizer("效能模式已變更");
+                else setStatus("效能模式已改為「" + PERF_NAMES[pos] + "」，按開始時生效。");
             }
             @Override public void onNothingSelected(AdapterView<?> p) {}
         });
@@ -2563,6 +2570,14 @@ public class MainActivity extends Activity {
             }
             return;
         }
+        long freeBytes = 0;
+        try { freeBytes = new StatFs(getFilesDir().getAbsolutePath()).getAvailableBytes(); }
+        catch (Exception ignored) {}
+        if (freeBytes > 0 && freeBytes < pack.totalBytes() + 64L * 1048576) {
+            setStatus("儲存空間不足：下載 " + pack.name + " 需約 " + pack.sizeText()
+                    + "，可用約 " + (freeBytes / 1048576) + "MB。請先刪除其他模型或釋放空間。");
+            return;
+        }
         modelDownloading = true;
         downloadingPackId = pack.id;
         pendingDownloadReady = onReady;
@@ -2757,20 +2772,51 @@ public class MainActivity extends Activity {
         preloadModelIfExplicit();
         if (sessionEngine == ENGINE_MOONSHINE && "auto".equals(sessionSourceBase))
             setStatus("Moonshine Base JA 為日文專用模型，來源選自動時假設日文辨識。\n" + diagLine());
+        startRecognizeThread();
+        captureThread = new Thread(() -> captureLoop(gen), "capture");
+        captureThread.start();
+    }
+
+    private void startRecognizeThread() {
+        final int gen = ++recognizeGeneration;
         recognizeThread = new Thread(
                 sessionEngine == ENGINE_ZIPFORMER
                         ? () -> onlineLoop(gen) : () -> offlineLoop(gen),
                 sessionEngine == ENGINE_ZIPFORMER ? "zipformer" : "onnx-offline");
-        recognizeThread.setPriority(Thread.MIN_PRIORITY + 1); // 辨識讓路給播放解碼
+        recognizeThread.setPriority(Thread.MIN_PRIORITY + 1);
         recognizeThread.start();
-        captureThread = new Thread(() -> captureLoop(gen), "capture");
-        captureThread.start();
+    }
+    // 設定變更自動套用：只重啟辨識管線，保留擷取授權、播放與字幕，
+    // 不用停用語音再重新開啟。舊 recognizer 由舊執行緒 finally 釋放。
+    private void restartInternalRecognizer(String reason) {
+        if (!internalActive) return;
+        int engine = engineIdx();
+        String langErr = engineLanguageError(engine);
+        if (langErr != null) { setStatus(langErr + "（目前辨識維持原設定）"); return; }
+        ModelPack pack = packForEngine(engine);
+        if (!modelPackReady(pack)) {
+            setStatus(reason + "：需先下載 " + pack.name + "（" + pack.sizeText()
+                    + "），下載完成自動套用，目前辨識不中斷…");
+            downloadOnnxModel(pack, () -> restartInternalRecognizer(reason));
+            return;
+        }
+        sessionEngine = engine;
+        sessionSourceBase = sourceBase();
+        sessionModel = pack.id;
+        int cores = Runtime.getRuntime().availableProcessors();
+        sessionThreads = Math.max(1, Math.min(PERF_THREADS[perfIdx()], cores));
+        chunkQueue.clear(); chunkTimeQueue.clear(); streamQueue.clear();
+        diagEngineState = "模型載入中（" + sessionModel + "）";
+        startRecognizeThread();
+        setStatus(reason + "，已自動套用：" + ENGINE_NAMES[sessionEngine]
+                + "｜來源 " + sessionSourceBase + "｜" + sessionThreads
+                + " 執行緒（播放與擷取不中斷）。\n" + diagLine());
     }
 
     private void stopInternal() {
         boolean was = internalActive;
         internalActive = false;
-        sessionGeneration++; // 舊辨識/擷取執行緒自行退出並釋放 recognizer
+        sessionGeneration++; recognizeGeneration++; // 舊執行緒自行退出並釋放 recognizer
         chunkQueue.clear(); chunkTimeQueue.clear(); streamQueue.clear();
         if (captureRecord != null) {
             try { captureRecord.stop(); } catch (Exception ignored) {}
@@ -3027,7 +3073,7 @@ public class MainActivity extends Activity {
         }
         if (!ok) {
             if (offlineRecognizer != null) { try { offlineRecognizer.release(); } catch (Throwable ignored) {} }
-            if (internalActive && gen == sessionGeneration) ui.post(() -> {
+            if (internalActive && gen == recognizeGeneration) ui.post(() -> {
                 setStatus("辨識模型載入失敗（" + sessionModel
                         + "）。模型檔可能不完整，請在設定刪除模型後重新下載，或改用本地版串流。");
                 stopInternal();
@@ -3036,7 +3082,7 @@ public class MainActivity extends Activity {
         }
         setMicInfo("內部音訊：擷取＋辨識中｜模型 " + sessionModel
                 + "｜" + sessionThreads + " 執行緒｜等待語音…｜" + diagLine());
-        while (internalActive && gen == sessionGeneration) {
+        while (internalActive && gen == recognizeGeneration) {
             float[] samples;
             try {
                 samples = chunkQueue.poll(500, java.util.concurrent.TimeUnit.MILLISECONDS);
@@ -3055,7 +3101,7 @@ public class MainActivity extends Activity {
             final long recognizeTimeoutMs = Math.max(15000L, (long) (audioSec * 3000));
             Thread wd = new Thread(() -> {
                 sleepQuiet(recognizeTimeoutMs);
-                if (internalActive && gen == sessionGeneration
+                if (internalActive && gen == recognizeGeneration
                         && chunkStartedAt == chunkT0
                         && !chunkTimedOut) {
                     chunkTimedOut = true;
@@ -3093,7 +3139,7 @@ public class MainActivity extends Activity {
             diagLastChunkMs = ms;
             diagLastRtf = audioSec > 0 ? ms / (audioSec * 1000.0) : -1;
             chunkStartedAt = 0;
-            if (!internalActive || gen != sessionGeneration) break;
+            if (!internalActive || gen != recognizeGeneration) break;
             if (chunkTimedOut) {
                 diagLastChars = 0;
                 setStatus("內部音訊｜第 " + (internalChunkCount + 1)
@@ -3273,14 +3319,14 @@ public class MainActivity extends Activity {
                     + "請在設定刪除後重新下載，或改用其他 CPU 引擎。");
             if (stream != null) { try { stream.release(); } catch (Throwable ignored) {} }
             if (recognizer != null) { try { recognizer.release(); } catch (Throwable ignored) {} }
-            if (internalActive && gen == sessionGeneration) ui.post(this::stopInternal);
+            if (internalActive && gen == recognizeGeneration) ui.post(this::stopInternal);
             return;
         }
         String lastPartial = "";
         long utteranceStartAt = 0, lastPartialUi = 0;
         int lagStreak = 0;
         try {
-            while (internalActive && gen == sessionGeneration) {
+            while (internalActive && gen == recognizeGeneration) {
                 AudioFrame frame;
                 try {
                     frame = streamQueue.poll(200, java.util.concurrent.TimeUnit.MILLISECONDS);
@@ -3352,7 +3398,7 @@ public class MainActivity extends Activity {
             diagLastError = "Zipformer 串流辨識失敗：" + t.getMessage();
             setStatus("Streaming Zipformer 辨識失敗：" + t.getMessage()
                     + "。請停止後重新開始，或改用其他 CPU 引擎。\n" + diagLine());
-            if (internalActive && gen == sessionGeneration) ui.post(this::stopInternal);
+            if (internalActive && gen == recognizeGeneration) ui.post(this::stopInternal);
         } finally {
             if (stream != null) { try { stream.release(); } catch (Throwable ignored) {} }
             if (recognizer != null) { try { recognizer.release(); } catch (Throwable ignored) {} }
