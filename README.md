@@ -7,7 +7,7 @@
 
 | 版本 | 目錄 | 狀態 |
 |---|---|---|
-| Android App | `apps/android/` | v1.6.0：內部音訊擷取＋裝置辨識（Whisper CPU 預設／Vulkan・SenseVoice 實驗）＋ML Kit 翻譯 |
+| Android App | `apps/android/` | v1.6.0：內部音訊擷取＋裝置辨識（Whisper CPU 預設／Vulkan・SenseVoice・Moonshine Base JA・Streaming Zipformer 八語實驗）＋ML Kit 翻譯 |
 | Windows 本地版 | `apps/windows/` | 待上傳：yt-dlp 抓串流＋STT/翻譯供應商 |
 | 瀏覽器插件 | `apps/extension/` | 待上傳：頁面字幕/captureStream 切塊送後端 |
 | Muse 空間版 | `apps/space/` | 待上傳：規格與匯出（沙盒無法擷取嵌入播放器音訊） |
@@ -30,7 +30,9 @@ cd apps/android && ./gradlew assembleRelease
 
 ## Android 辨識引擎（v1.6.0 實驗）
 
-內部音訊模式可在設定切換辨識引擎，預設不變：
+內部音訊模式可在設定切換辨識引擎，預設不變。ONNX 模型不進 APK/repo，
+由 App 內逐檔下載（釘 Hugging Face revision，逐檔驗 exact bytes＋
+SHA-256，可刪除、斷點續下已完整檔案）：
 
 - **Whisper CPU（預設）**：whisper.cpp tiny/base/small-q5_1，模型 App 內下載。
 - **Whisper Vulkan GPU（實驗）**：ggml-vulkan 後端，需 Vulkan 1.2 且支援
@@ -38,14 +40,29 @@ cd apps/android && ./gradlew assembleRelease
   紅米 Note 10 5G（Mali-G57）原廠驅動僅 Vulkan 1.1，預期退回 CPU。
   Vulkan 只加速、不改善辨識品質，建議搭配 base-q5_1 對照。
   Whisper 引擎原生庫因連結 Vulkan 1.1 符號，需要 Android 9（API 28）以上。
-- **SenseVoice（實驗）**：SenseVoiceSmall int8（約 239MB，App 內下載並驗
-  SHA-256，不進 APK），僅中/英/日/韓/粵來源。模型
-  SenseVoiceSmall by FunASR/FunAudioLLM，依 FunASR Model Open Source
-  License Agreement 使用；引擎 sherpa-onnx（Apache-2.0，AAR 經 JitPack）。
+- **SenseVoice（實驗）**：SenseVoiceSmall int8（共約 228.4MiB），僅中/英/
+  日/韓/粵來源，可自動偵測。模型 SenseVoiceSmall by FunASR/FunAudioLLM，
+  依 FunASR Model Open Source License Agreement 使用。
+- **Moonshine Base JA（實驗）**：Moonshine Base 日文 quantized 版
+  （encoder＋merged decoder＋tokens，共約 134.8MiB），僅日文來源；
+  來源選自動時假設日文，選其他語言會拒絕啟動。Moonshine 非英文模型為
+  Moonshine Community License（非商業授權，不是 MIT），LICENSE 隨模型
+  一併下載保存。Powered by Moonshine AI。
+- **Streaming Zipformer 八語（實驗）**：PengChengStarling 八語串流模型
+  （encoder/joiner int8＋decoder＋tokens，共約 323.2MiB，Apache-2.0），
+  支援阿/英/印尼/日/俄/泰/越/中，須明確選來源語言、不自動切換。
+  真串流：100ms 幀餵入、partial 即時顯示原文、endpoint 定稿後翻譯。
+  sherpa-onnx 無語言標籤 API，App 下載原 decoder 驗證 SHA-256 後，
+  在本機把 decoder 圖中 Clip 常數由 blank(0) 改為所選語言 token id
+  （1 byte，修補後再驗 SHA-256），等效注入語言標籤；原檔保留。
+  模型大，中階機可能跟不上直播，診斷 RTF 持續 >1 即無法即時。
 
-診斷行顯示引擎、模型、執行緒、每塊辨識耗時（ms）與總延遲，
-方便同影片 A/B 截圖對照。實驗引擎在目標手機的實際延遲/品質
-以真機實測為準，建置通過不代表已驗證。
+ONNX 引擎共用 sherpa-onnx（Apache-2.0，AAR 經 JitPack）。
+
+同影片對照方式：同一支直播/影片，依序切換五個引擎各跑一段，
+截圖診斷行（引擎、來源語言、每塊/批辨識 ms、RTF、總延遲、過濾塊數；
+Zipformer 另有 partial/final 數與丟幀數）。實驗引擎在目標手機的實際
+延遲/品質以真機實測為準，建置通過不代表已驗證。
 
 GitHub Actions（`.github/workflows/android.yml`）會自動完成上述步驟：
 push 到 `apps/android/**` 或手動觸發即建置 APK 並上傳 artifact；
@@ -63,7 +80,7 @@ push 到 `apps/android/**` 或手動觸發即建置 APK 並上傳 artifact；
 
 ```
 AITranslator/
-  apps/android/      # Android App（已上傳 v1.5.9）
+  apps/android/      # Android App（v1.6.0）
   apps/windows/      # Windows 本地版（待補上）
   apps/extension/    # 瀏覽器插件（待補上）
   apps/space/        # Muse 空間版規格/匯出（待補上）

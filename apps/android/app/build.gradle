@@ -77,9 +77,10 @@ android {
 dependencies {
     // ML Kit 裝置端翻譯（語言模型首次使用時下載，之後裝置上翻譯）
     implementation "com.google.mlkit:translate:17.0.3"
-    // v1.6.0 SenseVoice 實驗引擎：sherpa-onnx 官方 Android AAR 經 JitPack
-    // 取得（官方文件釘 v1.13.5）；AAR 為 Kotlin API，需 kotlin-stdlib。
-    // 模型（約 239MB）由 App 內下載，不進 APK/repo。
+    // v1.6.0 ONNX 實驗引擎（SenseVoice/Moonshine Base JA/Streaming
+    // Zipformer 八語）：sherpa-onnx 官方 Android AAR 經 JitPack 取得
+    // （官方文件釘 v1.13.5）；AAR 為 Kotlin API，需 kotlin-stdlib。
+    // 模型由 App 內逐檔下載並驗 SHA-256，不進 APK/repo。
     implementation "com.github.k2-fsa.sherpa-onnx:sherpa-onnx:v1.13.5"
     implementation "org.jetbrains.kotlin:kotlin-stdlib:1.9.24"
 }
