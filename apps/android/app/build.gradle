@@ -3,16 +3,12 @@ plugins { id "com.android.application" }
 android {
     namespace "com.ailivetranslate.app"
     compileSdk 34
-    // 釘住 workflow setup-android 安裝的 NDK 版本；未釘時 AGP 8.5.2
-    // 會找其 preferred NDK 26.1.10909125 並嘗試自動下載，CI 上
-    // 下載/授權失敗即在 configure 階段報 "NDK not configured"。
-    ndkVersion "26.3.11579264"
     defaultConfig {
         applicationId "com.ailivetranslate.app"
         minSdk 26
         targetSdk 33
-        versionCode 22
-        versionName "1.6.2"
+        versionCode 23
+        versionName "1.6.3"
         // ML Kit translate 原生庫只打包真機 ARM ABI，控制 APK 大小（不支援 x86 模擬器）
         ndk { abiFilters "arm64-v8a" }
     }
@@ -39,8 +35,7 @@ android {
         }
     }
     buildTypes {
-        // 一律用 release 建置：debug 建置會讓 CMake 以 -O0 編譯 whisper.cpp，
-        // 裝置辨識慢到逾時、完全不出字幕（v1.5.9 Actions debug APK 實測）。
+        // 一律用 release 建置（原生 ONNX 庫最佳化，debug 建置辨識會慢到逾時）。
         // 無正式 keystore 時退回 debug 簽章，仍可安裝測試（不能覆蓋正式版）。
         release {
             minifyEnabled false
@@ -63,14 +58,6 @@ android {
     packaging {
         // 原生庫壓縮打包、安裝時解壓，控制 APK 大小
         jniLibs { useLegacyPackaging true }
-    }
-    externalNativeBuild {
-        cmake {
-            // whisper.cpp 原始碼放在 app/src/main/cpp/whisper.cpp（git submodule，
-            // 見 README）；CMake 產出 libwhisper_jni.so
-            path "src/main/cpp/CMakeLists.txt"
-            version "3.22.1"
-        }
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
