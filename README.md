@@ -7,7 +7,7 @@
 
 | 版本 | 目錄 | 狀態 |
 |---|---|---|
-| Android App | `apps/android/` | v1.6.0：內部音訊擷取＋裝置辨識（Whisper CPU 預設／Vulkan・SenseVoice・Moonshine Base JA・Streaming Zipformer 八語實驗）＋ML Kit 翻譯 |
+| Android App | `apps/android/` | v1.6.1：內部音訊擷取＋裝置辨識（Whisper CPU 預設／Vulkan・SenseVoice・Moonshine Base JA・Streaming Zipformer 八語實驗）＋ML Kit 翻譯 |
 | Windows 本地版 | `apps/windows/` | 待上傳：yt-dlp 抓串流＋STT/翻譯供應商 |
 | 瀏覽器插件 | `apps/extension/` | 待上傳：頁面字幕/captureStream 切塊送後端 |
 | Muse 空間版 | `apps/space/` | 待上傳：規格與匯出（沙盒無法擷取嵌入播放器音訊） |
@@ -80,7 +80,7 @@ push 到 `apps/android/**` 或手動觸發即建置 APK 並上傳 artifact；
 
 ```
 AITranslator/
-  apps/android/      # Android App（v1.6.0）
+  apps/android/      # Android App（v1.6.1）
   apps/windows/      # Windows 本地版（待補上）
   apps/extension/    # 瀏覽器插件（待補上）
   apps/space/        # Muse 空間版規格/匯出（待補上）
