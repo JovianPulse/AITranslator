@@ -43,13 +43,19 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ "$HAS_KEYSTORE" = "1" ]; then gradle assembleRelease; else gradle assembleDebug; fi
+          # 一律 assembleRelease：debug 建置的原生庫是 -O0，Whisper 辨識會慢到逾時不出字幕。
+          # 無 keystore secrets 時 build.gradle 退回 debug 簽章（僅供測試）。
+          gradle assembleRelease
+          APK=$(find app/build/outputs/apk -name '*.apk' | head -1)
+          VER=$(grep -o 'versionName "[^"]*"' app/build.gradle | cut -d'"' -f2)
+          cp "$APK" "AITranslator-android-v${VER}.apk"
+          echo "APK_NAME=AITranslator-android-v${VER}.apk" >> "$GITHUB_ENV"
       - uses: actions/upload-artifact@v4
         with:
           name: AITranslator-android-apk
-          path: apps/android/app/build/outputs/apk/**/*.apk
+          path: apps/android/AITranslator-android-v*.apk
       - name: Release on tag
         if: startsWith(github.ref, 'refs/tags/android-v')
         uses: softprops/action-gh-release@v2
         with:
-          files: apps/android/app/build/outputs/apk/**/*.apk
+          files: apps/android/AITranslator-android-v*.apk
