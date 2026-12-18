@@ -3,6 +3,10 @@ plugins { id "com.android.application" }
 android {
     namespace "com.ailivetranslate.app"
     compileSdk 34
+    // 釘住 workflow setup-android 安裝的 NDK 版本；未釘時 AGP 8.5.2
+    // 會找其 preferred NDK 26.1.10909125 並嘗試自動下載，CI 上
+    // 下載/授權失敗即在 configure 階段報 "NDK not configured"。
+    ndkVersion "26.3.11579264"
     defaultConfig {
         applicationId "com.ailivetranslate.app"
         minSdk 26
