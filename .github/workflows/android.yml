@@ -23,19 +23,10 @@ jobs:
           java-version: "17"
       - uses: android-actions/setup-android@v3
         with:
-          packages: "platform-tools platforms;android-34 build-tools;34.0.0 ndk;26.3.11579264 cmake;3.22.1"
+          packages: "platform-tools platforms;android-34 build-tools;34.0.0"
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.7"
-      - name: Fetch whisper.cpp v1.7.5
-        # v1.7.5 起 vulkan-shaders-gen 以 host toolchain 建置，Android
-        # 交叉編譯 ggml-vulkan 才可行（v1.6.0 Vulkan 實驗引擎）。
-        # Vulkan headers 由 CMake FetchContent 取得、glslc 用 NDK 內含版，
-        # 不需安裝 vulkan-sdk；host 端建 shaders-gen 需要 ninja。
-        run: |
-          sudo apt-get update && sudo apt-get install -y ninja-build
-          git clone --depth 1 --branch v1.7.5 https://github.com/ggml-org/whisper.cpp app/src/main/cpp/whisper.cpp
-          ls "$ANDROID_HOME/ndk/26.3.11579264/shader-tools/linux-x86_64/glslc"
       - name: Decode release keystore
         env:
           KS: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -57,7 +48,7 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           REQUIRE_RELEASE_SIGNING: ${{ startsWith(github.ref, 'refs/tags/android-v') && '1' || '0' }}
         run: |
-          # 一律 assembleRelease：debug 建置的原生庫是 -O0，Whisper 辨識會慢到逾時不出字幕。
+          # 一律 assembleRelease：debug 建置原生庫未最佳化，辨識會慢到逾時。
           # 無 keystore secrets 時 build.gradle 退回 debug 簽章（僅供測試）。
           gradle assembleRelease
           APK=$(find app/build/outputs/apk -name '*.apk' | head -1)
