@@ -102,11 +102,11 @@ import java.util.regex.Pattern;
 //   （AudioPlaybackCaptureConfiguration，USAGE_MEDIA/GAME/UNKNOWN，前景服務
 //   mediaProjection 類型），不用麥克風、不搶音訊焦點，解決 v1.4 辨識服務搶焦點
 //   中斷播放問題。裝置辨識用 whisper.cpp 原生庫（libwhisper_jni.so），模型首次
-//   使用下載到 App 私有目錄：預設 tiny-q5_1 量化版（約 31MB，確保中階機即時，
-//   如紅米 Note 10 5G Dimensity 700），base-q5_1（約 57MB）/small-q5_1（約
-//   181MB）為進階選項，設定頁標示此機型可能跟不上直播。16kHz 切塊＋VAD 跳
-//   靜音，原文→ML Kit 翻譯繁中疊加。狀態列顯示每塊辨識耗時與是否落後
-//   （耗時>音訊長度），持續落後自動提示切 tiny。效能模式省電/平衡/效能
+//   使用下載到 App 私有目錄：v1.6.2 起 Whisper 固定 tiny-q5_1 量化版
+//   （約 31MB，確保中階機即時，如紅米 Note 10 5G Dimensity 700），移除
+//   base/small 模型選項，舊檔一次性清理。引擎依 CPU 主線／GPU 實驗分類。
+//   16kHz 切塊＋VAD 跳靜音，原文→ML Kit 翻譯繁中疊加。狀態列顯示每塊
+//   辨識耗時與是否落後（耗時>音訊長度）。效能模式省電/平衡/效能
 //   對應辨識執行緒 2/4/6（不超過裝置核心數）。
 // 三種模式：
 //  1) 裝置端（預設，免後端免金鑰）：Android 原生 SpeechRecognizer 麥克風辨識
@@ -129,25 +129,30 @@ public class MainActivity extends Activity {
     private static final String[] BACKENDS = {"未設定（不會產生字幕）","Windows 本地版（區網）","OpenAI 相容端點（自備金鑰）"};
     private static final String[] MODES = {"內部音訊（推薦）","裝置端麥克風（免設定）","本地版串流（不用麥克風）","麥克風→後端（既有）"};
     private static final int MODE_INTERNAL = 0, MODE_DEVICE = 1, MODE_STREAM = 2, MODE_BACKEND = 3;
-    // Whisper 量化模型（首次使用下載，存 App 私有目錄）
-    private static final String[] WHISPER_MODELS = {"tiny-q5_1","base-q5_1","small-q5_1"};
-    private static final String[] WHISPER_MODEL_NAMES = {
-        "tiny 量化 q5（快速，預設，約 31MB）",
-        "base 量化 q5（平衡，約 57MB，紅米 Note 10 5G 等中階機可能跟不上直播）",
-        "small 量化 q5（準確，約 181MB，中階機很可能跟不上直播）"};
-    private static final long[] WHISPER_MODEL_BYTES = {32152673L, 59707625L, 190085487L};
-    private static final String WHISPER_MODEL_BASE_URL =
-        "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-";
-    // v1.6.0 辨識引擎（內部音訊模式）：預設 Whisper CPU 不變，其餘為實驗
-    // 選項，同影片 A/B 對照用。索引只能尾端追加（prefs 已存舊值）。
+    // Whisper 固定模型（v1.6.2 起移除 tiny/base/small 選項，手機效能預設
+    // tiny-q5_1；首次使用下載，存 App 私有目錄）
+    private static final String WHISPER_MODEL = "tiny-q5_1";
+    private static final long WHISPER_MODEL_BYTES = 32152673L;
+    private static final String WHISPER_MODEL_URL =
+        "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny-q5_1.bin";
+    // 辨識引擎（內部音訊模式）依分類：CPU 主線／GPU 實驗。索引只能尾端
+    // 追加（prefs 已存舊值），顯示順序由 ENGINE_DISPLAY_ORDER 決定。
     private static final String[] ENGINE_NAMES = {
-        "Whisper CPU（預設）",
-        "Whisper Vulkan GPU（實驗，需 Vulkan 1.2，不支援自動退回 CPU）",
-        "SenseVoice（實驗，約 228MiB 下載，僅中/英/日/韓/粵）",
-        "Moonshine Base JA（實驗，僅日文）",
-        "Streaming Zipformer 八語（實驗，真串流）"};
+        "【CPU】Whisper（tiny-q5_1 固定，預設）",
+        "【GPU 實驗】Whisper Vulkan（tiny-q5_1，需 Vulkan 1.2）",
+        "【CPU】SenseVoice（約 228MiB，僅中/英/日/韓/粵）",
+        "【CPU】Moonshine Base JA（僅日文）",
+        "【CPU】Streaming Zipformer 八語（真串流）"};
     private static final int ENGINE_WHISPER_CPU = 0, ENGINE_WHISPER_VULKAN = 1,
             ENGINE_SENSEVOICE = 2, ENGINE_MOONSHINE = 3, ENGINE_ZIPFORMER = 4;
+    // 顯示順序：CPU 主線在前（Whisper/SenseVoice/Moonshine/Zipformer），
+    // GPU 實驗（Vulkan）最後。
+    private static final int[] ENGINE_DISPLAY_ORDER = {
+        ENGINE_WHISPER_CPU, ENGINE_SENSEVOICE, ENGINE_MOONSHINE,
+        ENGINE_ZIPFORMER, ENGINE_WHISPER_VULKAN};
+    private static String engineCategory(int engine) {
+        return engine == ENGINE_WHISPER_VULKAN ? "GPU（實驗）" : "CPU";
+    }
 
     // ONNX 模型目錄（sherpa-onnx）：模型不進 APK/repo，App 內逐檔下載，
     // 逐檔驗 exact bytes＋SHA-256。來源一律釘 HF revision，避免上游更新
@@ -265,8 +270,8 @@ public class MainActivity extends Activity {
     private ProgressBar volumeBar;
     private EditText urlInput;
     private Spinner modeSpinner, sourceSpinner, langSpinner, backendSpinner;
-    private Spinner whisperModelSpinner, perfSpinner, engineSpinner;
-    private TextView whisperModelInfo;
+    private Spinner perfSpinner, engineSpinner;
+    private TextView whisperModelInfo, vulkanInfo;
     private final TextView[] onnxInfoViews = new TextView[ONNX_PACKS.length];
     private CheckBox bilingualBox;
     private EditText fLocalUrl, fLocalToken, fSttEndpoint, fSttModel, fSttKey,
@@ -343,6 +348,7 @@ public class MainActivity extends Activity {
     private int internalLagStreak = 0;
     private int sessionThreads = 2;
     private String sessionModel = "";
+    private String whisperMigrationNotice = "";
     private int sessionEngine = ENGINE_WHISPER_CPU;
     private volatile long diagLastChunkMs = -1; // 最近一塊/批辨識耗時（A/B 對照）
     private volatile double diagLastRtf = -1; // 辨識耗時/音訊長度，>1 跟不上直播
@@ -377,7 +383,9 @@ public class MainActivity extends Activity {
                 + "｜辨識回傳 " + (diagLastChars < 0 ? "尚無" : diagLastChars + " 字")
                 + "（最近 " + (diagLastSegments < 0 ? "尚無" : diagLastSegments + " 段") + "）"
                 + "（累計 " + diagTotalChars + " 字）"
+                + "｜分類：" + engineCategory(sessionEngine)
                 + "｜引擎：" + ENGINE_NAMES[sessionEngine]
+                + "｜模型：" + sessionModel
                 + "｜來源 " + sessionSourceBase
                 + "｜每塊/批辨識 " + (diagLastChunkMs < 0 ? "尚無" : diagLastChunkMs + "ms")
                 + "（RTF " + (diagLastRtf < 0 ? "尚無" : String.format("%.2f", diagLastRtf)) + "）"
@@ -411,6 +419,25 @@ public class MainActivity extends Activity {
             prefs.edit().putInt("mode", MODE_INTERNAL)
                     .putBoolean("v15ModeMigrated", true).apply();
         }
+        // v1.6.2：Whisper 固定 tiny-q5_1。舊設定指向 base/small 時遷移回
+        // tiny 並明示；已下載的 base/small 檔一次性清理（只刪這兩個模型檔）。
+        if (!prefs.getBoolean("v162WhisperFixedTiny", false)) {
+            int oldIdx = prefs.getInt("whisperModelIdx", 0);
+            long freed = 0;
+            for (String old : new String[]{"ggml-base-q5_1.bin", "ggml-small-q5_1.bin",
+                    "ggml-base-q5_1.bin.part", "ggml-small-q5_1.bin.part"}) {
+                File f = new File(getFilesDir(), old);
+                if (f.exists()) { freed += f.length(); f.delete(); }
+            }
+            prefs.edit().putInt("whisperModelIdx", 0)
+                    .putBoolean("v162WhisperFixedTiny", true).apply();
+            if (oldIdx != 0 || freed > 0) {
+                whisperMigrationNotice = "Whisper 已固定使用 tiny-q5_1"
+                        + (oldIdx != 0 ? "（舊模型設定已遷移）" : "")
+                        + (freed > 0 ? "，已清理舊 base/small 模型檔約 "
+                                + (freed / 1024 / 1024) + "MB" : "") + "。";
+            }
+        }
         buildUi();
         loadSettingsIntoUi();
         updateMainButton();
@@ -419,7 +446,8 @@ public class MainActivity extends Activity {
         if (m == MODE_INTERNAL) {
             setStatus("內部音訊模式（推薦）：貼上直播連結播放，按「內部音訊翻譯」，"
                     + "允許擷取畫面/音訊授權。直接擷取本 App 播放聲音，"
-                    + "不用麥克風、不會中斷播放；裝置辨識模型首次使用需下載（預設 tiny 量化約 31MB）。");
+                    + "不用麥克風、不會中斷播放；裝置辨識模型首次使用需下載（Whisper 固定 tiny-q5_1 約 31MB）。"
+                    + whisperMigrationNotice);
         } else if (m == MODE_DEVICE) {
             setStatus("裝置端模式（免設定）：貼上直播連結播放，不要戴耳機、音量開大，"
                     + "按「裝置端辨識翻譯」。辨識用裝置辨識服務（可能走網路），"
@@ -437,10 +465,6 @@ public class MainActivity extends Activity {
     private int mode() {
         int m = prefs.getInt("mode", MODE_INTERNAL);
         return (m >= 0 && m <= 3) ? m : MODE_INTERNAL;
-    }
-    private int whisperModelIdx() {
-        int i = prefs.getInt("whisperModelIdx", 0);
-        return (i >= 0 && i < WHISPER_MODELS.length) ? i : 0;
     }
     private int perfIdx() {
         int i = prefs.getInt("perfIdx", 0);
@@ -527,12 +551,12 @@ public class MainActivity extends Activity {
         }
         return null;
     }
-    private File whisperModelFile(int idx) {
-        return new File(getFilesDir(), "ggml-" + WHISPER_MODELS[idx] + ".bin");
+    private File whisperModelFile() {
+        return new File(getFilesDir(), "ggml-" + WHISPER_MODEL + ".bin");
     }
-    private boolean whisperModelReady(int idx) {
-        File f = whisperModelFile(idx);
-        return f.exists() && f.length() > WHISPER_MODEL_BYTES[idx] * 9 / 10;
+    private boolean whisperModelReady() {
+        File f = whisperModelFile();
+        return f.exists() && f.length() > WHISPER_MODEL_BYTES * 9 / 10;
     }
     private String modeName() { return MODES[mode()]; }
     private String sourceTag() { return SRC_TAGS[sourceSpinner.getSelectedItemPosition()]; }
@@ -838,38 +862,58 @@ public class MainActivity extends Activity {
         root.addView(langSpinner);
 
         root.addView(label("辨識引擎（內部音訊模式用；變更後下次啟動辨識生效）"));
-        engineSpinner = spinner(ENGINE_NAMES);
+        TextView engineGuide = new TextView(this); engineGuide.setTextSize(13);
+        engineGuide.setTextColor(C_MUTED); engineGuide.setLineSpacing(0, 1.3f);
+        engineGuide.setPadding(dp(2), dp(4), 0, dp(4));
+        engineGuide.setText("分類：【CPU】主線引擎，所有裝置可用；"
+                + "【GPU 實驗】需 Vulkan 1.2，不支援的裝置自動退回 CPU。"
+                + "Whisper 固定 tiny-q5_1（約 31MB），不再提供模型選擇。");
+        root.addView(engineGuide);
+        String[] engineDisplayNames = new String[ENGINE_DISPLAY_ORDER.length];
+        for (int i = 0; i < ENGINE_DISPLAY_ORDER.length; i++)
+            engineDisplayNames[i] = ENGINE_NAMES[ENGINE_DISPLAY_ORDER[i]];
+        engineSpinner = spinner(engineDisplayNames);
         engineSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
                 if (!uiReady) return;
-                prefs.edit().putInt("engineIdx", pos).apply();
-                updateOnnxInfo();
-                ModelPack pack = packForEngine(pos);
-                if (pos == ENGINE_WHISPER_VULKAN) {
+                int engine = ENGINE_DISPLAY_ORDER[pos];
+                prefs.edit().putInt("engineIdx", engine).apply();
+                updateOnnxInfo(); updateWhisperModelInfo(); updateVulkanInfo();
+                ModelPack pack = packForEngine(engine);
+                if (engine == ENGINE_WHISPER_VULKAN) {
                     String probe = WhisperNative.isLoaded() ? WhisperNative.vulkanProbe()
                             : "原生庫未載入：" + WhisperNative.loadError();
-                    setStatus("辨識引擎已改為 Whisper Vulkan（實驗）。裝置探測：" + probe
-                            + "。ggml-vulkan 需要 Vulkan 1.2；不支援會自動退回 CPU 並在診斷明示，"
-                            + "建議搭配 base-q5_1 模型對照。下次啟動內部音訊辨識時生效。");
+                    setStatus("辨識引擎已改為【GPU 實驗】Whisper Vulkan（tiny-q5_1 固定）。"
+                            + "裝置探測：" + probe
+                            + "。ggml-vulkan 需要 Vulkan 1.2；不支援會自動退回 CPU 並在診斷明示。"
+                            + "Vulkan 只加速、不改善品質。下次啟動內部音訊辨識時生效。");
                 } else if (pack != null) {
-                    String langErr = engineLanguageError(pos);
-                    setStatus("辨識引擎已改為 " + pack.name + "（實驗）"
+                    String langErr = engineLanguageError(engine);
+                    setStatus("辨識引擎已改為【CPU】" + pack.name
                             + (modelPackReady(pack) ? "（模型已下載）"
                                     : "（模型約 " + pack.sizeText() + " 尚未下載，啟動時會先下載）")
                             + "。支援語言：" + pack.langs + "。"
                             + (langErr != null ? langErr : "")
                             + "下次啟動內部音訊辨識時生效。");
                 } else {
-                    setStatus("辨識引擎已改為 Whisper CPU（預設），下次啟動內部音訊辨識時生效。");
+                    setStatus("辨識引擎已改為【CPU】Whisper（tiny-q5_1 固定，預設），"
+                            + "下次啟動內部音訊辨識時生效。");
                 }
             }
             @Override public void onNothingSelected(AdapterView<?> p) {}
         });
         root.addView(engineSpinner);
+
+        root.addView(label("CPU 引擎模型（主線）"));
+        whisperModelInfo = new TextView(this); whisperModelInfo.setTextSize(13);
+        whisperModelInfo.setTextColor(C_MUTED); whisperModelInfo.setLineSpacing(0, 1.3f);
+        whisperModelInfo.setPadding(dp(2), dp(8), 0, dp(4));
+        root.addView(whisperModelInfo);
         for (int i = 0; i < ONNX_PACKS.length; i++) {
             final ModelPack pack = ONNX_PACKS[i];
             TextView info = new TextView(this); info.setTextSize(13);
-            info.setTextColor(C_MUTED); info.setPadding(dp(2), dp(8), 0, dp(4));
+            info.setTextColor(C_MUTED); info.setLineSpacing(0, 1.3f);
+            info.setPadding(dp(2), dp(8), 0, dp(4));
             onnxInfoViews[i] = info;
             root.addView(info);
             LinearLayout row = new LinearLayout(this);
@@ -897,46 +941,11 @@ public class MainActivity extends Activity {
             root.addView(row);
         }
 
-        root.addView(label("Whisper 辨識模型設定（Whisper 引擎用；變更後下次啟動辨識生效）"));
-        whisperModelSpinner = spinner(WHISPER_MODEL_NAMES);
-        whisperModelSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            @Override public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
-                if (!uiReady) return;
-                prefs.edit().putInt("whisperModelIdx", pos).apply();
-                updateWhisperModelInfo();
-                setStatus("辨識模型已改為 " + WHISPER_MODELS[pos]
-                        + "，下次啟動內部音訊辨識時生效"
-                        + (whisperModelReady(pos) ? "（已下載）" : "（尚未下載，啟動時會先下載）") + "。");
-            }
-            @Override public void onNothingSelected(AdapterView<?> p) {}
-        });
-        root.addView(whisperModelSpinner);
-        whisperModelInfo = new TextView(this); whisperModelInfo.setTextSize(13);
-        whisperModelInfo.setTextColor(C_MUTED); whisperModelInfo.setPadding(dp(2), dp(8), 0, dp(4));
-        root.addView(whisperModelInfo);
-        LinearLayout modelRow = new LinearLayout(this);
-        Button dlModel = btn("下載所選模型");
-        dlModel.setOnClickListener(v -> {
-            int idx = whisperModelSpinner.getSelectedItemPosition();
-            if (whisperModelReady(idx)) { toast("模型已下載"); updateWhisperModelInfo(); }
-            else downloadWhisperModel(idx, null);
-        });
-        Button delModel = btn("刪除所選模型");
-        delModel.setOnClickListener(v -> {
-            int idx = whisperModelSpinner.getSelectedItemPosition();
-            if (internalActive) { toast("辨識進行中，先停止再刪除模型"); return; }
-            File f = whisperModelFile(idx);
-            boolean ok = !f.exists() || f.delete();
-            toast(ok ? "已刪除 " + WHISPER_MODELS[idx] + " 模型，可重新下載" : "刪除失敗");
-            updateWhisperModelInfo();
-        });
-        LinearLayout.LayoutParams dlLp = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        dlLp.setMarginEnd(dp(8)); dlModel.setLayoutParams(dlLp);
-        delModel.setLayoutParams(new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        modelRow.addView(dlModel); modelRow.addView(delModel);
-        root.addView(modelRow);
+        root.addView(label("GPU 引擎（實驗）"));
+        vulkanInfo = new TextView(this); vulkanInfo.setTextSize(13);
+        vulkanInfo.setTextColor(C_MUTED); vulkanInfo.setLineSpacing(0, 1.3f);
+        vulkanInfo.setPadding(dp(2), dp(8), 0, dp(4));
+        root.addView(vulkanInfo);
 
         root.addView(label("辨識效能模式（執行緒數；變更後下次啟動辨識生效）"));
         perfSpinner = spinner(PERF_NAMES);
@@ -1100,11 +1109,12 @@ public class MainActivity extends Activity {
         for (int i = 0; i < LANG_CODES.length; i++)
             if (LANG_CODES[i].equals(lang)) langSpinner.setSelection(i);
         backendSpinner.setSelection(prefs.getInt("backend", 0));
-        engineSpinner.setSelection(engineIdx());
-        whisperModelSpinner.setSelection(whisperModelIdx());
+        for (int i = 0; i < ENGINE_DISPLAY_ORDER.length; i++)
+            if (ENGINE_DISPLAY_ORDER[i] == engineIdx()) engineSpinner.setSelection(i);
         perfSpinner.setSelection(perfIdx());
         updateWhisperModelInfo();
         updateOnnxInfo();
+        updateVulkanInfo();
         fLocalUrl.setText(prefs.getString("localUrl", ""));
         fLocalToken.setText(prefs.getString("localToken", ""));
         fSttEndpoint.setText(prefs.getString("sttEndpoint", "https://api.openai.com/v1"));
@@ -1121,8 +1131,8 @@ public class MainActivity extends Activity {
             .putInt("sourceLangIdx", sourceSpinner.getSelectedItemPosition())
             .putString("targetLang", targetLang())
             .putInt("backend", backendSpinner.getSelectedItemPosition())
-            .putInt("engineIdx", engineSpinner.getSelectedItemPosition())
-            .putInt("whisperModelIdx", whisperModelSpinner.getSelectedItemPosition())
+            .putInt("engineIdx", ENGINE_DISPLAY_ORDER[engineSpinner.getSelectedItemPosition()])
+            .putInt("whisperModelIdx", 0)
             .putInt("perfIdx", perfSpinner.getSelectedItemPosition())
             .putBoolean("bilingual", bilingualBox.isChecked())
             .putString("localUrl", fLocalUrl.getText().toString().trim())
@@ -2305,15 +2315,23 @@ public class MainActivity extends Activity {
     // ---------- 內部音訊模式：MediaProjection 擷取 + whisper.cpp 裝置辨識 ----------
     private void updateWhisperModelInfo() {
         if (whisperModelInfo == null) return;
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < WHISPER_MODELS.length; i++) {
-            if (i > 0) sb.append("\n");
-            sb.append(WHISPER_MODELS[i]).append("：")
-              .append(whisperModelReady(i) ? "已下載" : "未下載")
-              .append("（約 ").append(WHISPER_MODEL_BYTES[i] / 1024 / 1024).append("MB）");
-        }
-        sb.append("\n紅米 Note 10 5G（Dimensity 700）建議 tiny 量化；base/small 可能跟不上直播，狀態列會顯示每塊耗時與是否落後。");
-        ui.post(() -> whisperModelInfo.setText(sb.toString()));
+        String txt = "【CPU】Whisper（預設）：tiny-q5_1 固定模型，"
+                + (whisperModelReady() ? "已下載" : "未下載（首次啟動辨識時自動下載）")
+                + "（約 " + (WHISPER_MODEL_BYTES / 1024 / 1024) + "MB）"
+                + "\n支援多語言自動偵測；手機效能預設，不再提供 base/small 選項。";
+        ui.post(() -> whisperModelInfo.setText(txt));
+    }
+
+    private void updateVulkanInfo() {
+        if (vulkanInfo == null) return;
+        String probe = WhisperNative.isLoaded() ? WhisperNative.vulkanProbe()
+                : "原生庫未載入：" + WhisperNative.loadError();
+        String txt = "【GPU 實驗】Whisper Vulkan：tiny-q5_1 固定模型，需 Vulkan 1.2"
+                + " 與 16-bit storage；不支援的裝置自動退回 CPU，診斷會明示。"
+                + "\n目前裝置探測：" + probe
+                + "\nVulkan 只加速、不改善辨識品質；紅米 Note 10 5G（Mali-G57，"
+                + "Vulkan 1.1）預期退回 CPU。";
+        ui.post(() -> vulkanInfo.setText(txt));
     }
 
     private void updateOnnxInfo() {
@@ -2440,26 +2458,26 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void downloadWhisperModel(int idx, Runnable onReady) {
+    private void downloadWhisperModel(Runnable onReady) {
         if (modelDownloading) {
             setStatus("辨識模型下載進行中（" + diagWhisperState + "），尚未開始辨識，"
                     + "請等下載完成或點主按鈕取消。");
             return;
         }
         modelDownloading = true;
-        diagWhisperState = "模型下載中 0%（" + WHISPER_MODELS[idx] + "，尚未辨識）";
+        diagWhisperState = "模型下載中 0%（" + WHISPER_MODEL + "，尚未辨識）";
         updateMainButton();
-        final File target = whisperModelFile(idx);
+        final File target = whisperModelFile();
         final File tmp = new File(getFilesDir(), target.getName() + ".part");
-        setStatus("下載辨識模型 " + WHISPER_MODELS[idx] + "（約 "
-                + (WHISPER_MODEL_BYTES[idx] / 1024 / 1024) + "MB）…");
+        setStatus("下載辨識模型 " + WHISPER_MODEL + "（約 "
+                + (WHISPER_MODEL_BYTES / 1024 / 1024) + "MB）…");
         net.execute(() -> {
             try {
-                HttpURLConnection c = open(WHISPER_MODEL_BASE_URL + WHISPER_MODELS[idx] + ".bin", "GET", 120000);
+                HttpURLConnection c = open(WHISPER_MODEL_URL, "GET", 120000);
                 int code = c.getResponseCode();
                 if (code < 200 || code >= 300) throw new Exception("HTTP " + code);
                 long total = c.getContentLengthLong();
-                if (total <= 0) total = WHISPER_MODEL_BYTES[idx];
+                if (total <= 0) total = WHISPER_MODEL_BYTES;
                 long done = 0; long lastUi = 0;
                 try (InputStream in = c.getInputStream();
                      FileOutputStream out = new FileOutputStream(tmp)) {
@@ -2473,10 +2491,10 @@ public class MainActivity extends Activity {
                             int pct = (int) Math.min(100, done * 100 / total);
                             long doneMb = done / 1024 / 1024, totalMb = total / 1024 / 1024;
                             diagWhisperState = "模型下載中 " + pct + "%（"
-                                    + WHISPER_MODELS[idx] + "，尚未辨識）";
+                                    + WHISPER_MODEL + "，尚未辨識）";
                             ui.post(() -> {
                                 volumeBar.setProgress(pct);
-                                micInfo.setText("模型下載中：" + WHISPER_MODELS[idx]
+                                micInfo.setText("模型下載中：" + WHISPER_MODEL
                                         + " " + doneMb + "/" + totalMb + "MB（" + pct + "%）"
                                         + "｜下載完成前不會辨識、沒有字幕");
                                 status.setText("辨識模型下載中 " + pct + "%（"
@@ -2486,23 +2504,23 @@ public class MainActivity extends Activity {
                         }
                     }
                 }
-                if (done < WHISPER_MODEL_BYTES[idx] * 9 / 10)
+                if (done < WHISPER_MODEL_BYTES * 9 / 10)
                     throw new Exception("下載不完整（" + done + " bytes）");
                 if (target.exists()) target.delete();
                 if (!tmp.renameTo(target)) throw new Exception("模型檔案移動失敗");
                 modelDownloading = false;
-                diagWhisperState = "模型已下載（" + WHISPER_MODELS[idx] + "，待載入）";
+                diagWhisperState = "模型已下載（" + WHISPER_MODEL + "，待載入）";
                 ui.post(() -> { volumeBar.setProgress(0); updateMainButton(); updateWhisperModelInfo(); });
-                setStatus("辨識模型 " + WHISPER_MODELS[idx] + " 下載完成。");
+                setStatus("辨識模型 " + WHISPER_MODEL + " 下載完成。");
                 if (onReady != null) ui.post(onReady);
             } catch (Exception e) {
                 modelDownloading = false;
-                diagWhisperState = "模型下載失敗（" + WHISPER_MODELS[idx] + "）";
+                diagWhisperState = "模型下載失敗（" + WHISPER_MODEL + "）";
                 diagLastError = "辨識模型下載失敗：" + e.getMessage();
                 tmp.delete();
                 ui.post(() -> { volumeBar.setProgress(0); updateMainButton(); updateWhisperModelInfo(); });
                 setStatus("辨識模型下載失敗：" + e.getMessage()
-                        + "。檢查網路後按「下載所選模型」或開始翻譯重試；也可改用本地版串流模式。");
+                        + "。檢查網路後按開始翻譯重試；也可改用本地版串流模式。");
             }
         });
     }
@@ -2538,11 +2556,10 @@ public class MainActivity extends Activity {
             return;
         }
         if (!ensureMicPermission(MODE_INTERNAL)) return;
-        int idx = whisperModelIdx();
-        if (!whisperModelReady(idx)) {
-            diagWhisperState = "模型未下載（" + WHISPER_MODELS[idx] + "，尚未辨識）";
-            setStatus("首次使用需下載辨識模型 " + WHISPER_MODELS[idx] + "，下載完成後自動繼續授權擷取…");
-            downloadWhisperModel(idx, this::requestProjection);
+        if (!whisperModelReady()) {
+            diagWhisperState = "模型未下載（" + WHISPER_MODEL + "，尚未辨識）";
+            setStatus("首次使用需下載辨識模型 " + WHISPER_MODEL + "，下載完成後自動繼續授權擷取…");
+            downloadWhisperModel(this::requestProjection);
             return;
         }
         requestProjection();
@@ -2610,9 +2627,8 @@ public class MainActivity extends Activity {
         sessionEngine = engineIdx();
         sessionSourceBase = sourceBase();
         final int gen = ++sessionGeneration;
-        int idx = whisperModelIdx();
         ModelPack pack = packForEngine(sessionEngine);
-        sessionModel = pack != null ? pack.id : WHISPER_MODELS[idx];
+        sessionModel = pack != null ? pack.id : WHISPER_MODEL;
         int cores = Runtime.getRuntime().availableProcessors();
         sessionThreads = Math.max(1, Math.min(PERF_THREADS[perfIdx()], cores));
         internalActive = true;
@@ -2913,8 +2929,7 @@ public class MainActivity extends Activity {
                         + "或切回 Whisper CPU 引擎。");
             }
         } else {
-            int idx = whisperModelIdx();
-            File model = whisperModelFile(idx);
+            File model = whisperModelFile();
             boolean wantGpu = sessionEngine == ENGINE_WHISPER_VULKAN;
             int initRc = 0;
             try {
@@ -3033,9 +3048,7 @@ public class MainActivity extends Activity {
             String lagText = lagging
                     ? "｜落後直播（耗時大於音訊長度）" : "｜即時跟得上";
             if (internalLagStreak >= 3 && pack != null) {
-                lagText += "｜持續落後，可試效能模式或切回 Whisper tiny";
-            } else if (internalLagStreak >= 3 && !"tiny-q5_1".equals(sessionModel)) {
-                lagText += "｜持續落後，建議改用 tiny 量化模型（設定頁變更，下次啟動生效）";
+                lagText += "｜持續落後，可試效能模式或切回【CPU】Whisper tiny-q5_1";
             } else if (internalLagStreak >= 3) {
                 lagText += "｜持續落後，可試效能模式或本地版串流";
             }
