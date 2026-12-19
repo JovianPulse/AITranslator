@@ -34,11 +34,11 @@ jobs:
           if [ -n "$KS" ]; then
             printf '%s' "$KS" | base64 -d > "$RUNNER_TEMP/release.keystore"
             echo "HAS_KEYSTORE=1" >> "$GITHUB_ENV"
-          elif [[ "$GITHUB_REF" == refs/tags/android-v* ]]; then
-            echo "::error::Tag/Release build requires signing secrets (ANDROID_KEYSTORE_BASE64 etc., see docs/SIGNING.md). Refusing to publish a debug-signed APK as release."
-            exit 1
           else
-            echo "::warning::No ANDROID_KEYSTORE_BASE64 secret; artifact will be debug-signed (test only, cannot overwrite release installs)"
+            # 使用者選定先用測試版：缺 secrets 時 tag 也產 debug 簽章測試版，
+            # log 與 Release 明示，不是正式版；有 secrets 時走正式簽章。
+            echo "::warning::No ANDROID_KEYSTORE_BASE64 secret; APK will be DEBUG-SIGNED TEST BUILD (not a formal release, uninstall old version before installing)"
+            echo "HAS_KEYSTORE=0" >> "$GITHUB_ENV"
           fi
       - name: Build
         env:
@@ -46,7 +46,7 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-          REQUIRE_RELEASE_SIGNING: ${{ startsWith(github.ref, 'refs/tags/android-v') && '1' || '0' }}
+          REQUIRE_RELEASE_SIGNING: '0'
         run: |
           # 一律 assembleRelease：debug 建置原生庫未最佳化，辨識會慢到逾時。
           # 無 keystore secrets 時 build.gradle 退回 debug 簽章（僅供測試）。
@@ -55,6 +55,13 @@ jobs:
           VER=$(grep -o 'versionName "[^"]*"' app/build.gradle | cut -d'"' -f2)
           cp "$APK" "AITranslator-android-v${VER}.apk"
           echo "APK_NAME=AITranslator-android-v${VER}.apk" >> "$GITHUB_ENV"
+          if [ "$HAS_KEYSTORE" = "1" ]; then
+            echo "簽章：正式 release keystore，可覆蓋更新。" > release-signing-note.md
+          else
+            echo "簽章：debug 簽章測試版（非正式版），安裝前請先解除安裝舊版，設定與已下載模型會重設。" > release-signing-note.md
+            echo "::warning::DEBUG-SIGNED TEST BUILD v${VER} (not formal release)"
+          fi
+          cat release-signing-note.md >> "$GITHUB_STEP_SUMMARY"
       - name: Verify APK signature
         working-directory: apps/android
         run: |
@@ -71,3 +78,5 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: apps/android/AITranslator-android-v*.apk
+          body_path: apps/android/release-signing-note.md
+          append_body: true
