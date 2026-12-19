@@ -32,6 +32,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.speech.RecognitionListener;
+import android.speech.tts.TextToSpeech;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
 import android.text.InputType;
@@ -104,6 +105,8 @@ import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -280,6 +283,20 @@ public class MainActivity extends Activity {
     private Button recBtn;
     private LinearLayout voiceSection, textSection;
     private TextView voiceResult, textResult;
+    // v1.6.6 對話翻譯（雙語面對面）：上下兩區、各自按鈕說話
+    private LinearLayout convSection, convTopPanel, convBottomPanel;
+    private Spinner convLangA, convLangB;
+    private Button convBtnA, convBtnB, voiceSingleBtn, voiceConvBtn;
+    private TextView convTitleA, convTitleB, convResultA, convResultB, convHistory, convInfo;
+    private CheckBox convTtsBox, convRotateBox;
+    private volatile int convRecordingSide = -1; // 0=A 1=B
+    private volatile boolean convStop = false;
+    private int convPendingSide = -1;
+    private OfflineRecognizer convRecognizer;
+    private String convRecognizerLang = "";
+    private final HashMap<String, Translator> convTranslators = new HashMap<>();
+    private TextToSpeech convTts;
+    private boolean convTtsReady = false;
     private EditText textInput;
     private int featureIdx = 0;
     private LinearLayout advancedSection;
@@ -942,6 +959,355 @@ public class MainActivity extends Activity {
             textResult.setText("圖片開啟失敗：" + e.getMessage());
         }
     }
+
+    // ---------- v1.6.6 對話翻譯（雙語面對面） ----------
+    private void buildConversationUi() {
+        LinearLayout row = new LinearLayout(this);
+        voiceSingleBtn = btn("單向翻譯");
+        voiceConvBtn = btn("💬 對話翻譯（雙語）");
+        for (Button b : new Button[]{voiceSingleBtn, voiceConvBtn}) {
+            b.setMinWidth(0);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            lp.setMarginEnd(dp(8)); lp.topMargin = dp(10); b.setLayoutParams(lp);
+            row.addView(b);
+        }
+        voiceSection.addView(row);
+        convSection = new LinearLayout(this);
+        convSection.setOrientation(LinearLayout.VERTICAL);
+        voiceSection.addView(convSection);
+        TextView hint = infoText();
+        hint.setText("面對面雙語對話：上下兩區各按自己的按鈕說話，說完再按一次停止，"
+            + "原文與譯文大字顯示。對方區可旋轉 180 度方便對面的人看。"
+            + "辨識用 SenseVoice（中/英/日/韓/粵），其他語系請改用電腦本地版後端。");
+        convSection.addView(hint);
+        LinearLayout langRow = new LinearLayout(this);
+        convLangA = spinner(LANG_NAMES); convLangB = spinner(LANG_NAMES);
+        convLangA.setSelection(prefs.getInt("convLangA", 0));
+        convLangB.setSelection(prefs.getInt("convLangB", 3));
+        Button swap = btn("⇄ 交換");
+        for (View v : new View[]{convLangA, swap, convLangB}) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, v == swap ? 0.6f : 1f);
+            lp.setMarginEnd(dp(8)); lp.topMargin = dp(8); v.setLayoutParams(lp);
+            langRow.addView(v);
+        }
+        convSection.addView(langRow);
+        AdapterView.OnItemSelectedListener langL = new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
+                if (!uiReady) return;
+                prefs.edit().putInt("convLangA", convLangA.getSelectedItemPosition())
+                        .putInt("convLangB", convLangB.getSelectedItemPosition()).apply();
+                updateConvTitles();
+            }
+            @Override public void onNothingSelected(AdapterView<?> p) {}
+        };
+        convLangA.setOnItemSelectedListener(langL);
+        convLangB.setOnItemSelectedListener(langL);
+        swap.setOnClickListener(v -> {
+            int a = convLangA.getSelectedItemPosition(), b = convLangB.getSelectedItemPosition();
+            convLangA.setSelection(b); convLangB.setSelection(a);
+            prefs.edit().putInt("convLangA", b).putInt("convLangB", a).apply();
+            updateConvTitles();
+        });
+        LinearLayout optRow = new LinearLayout(this);
+        convRotateBox = new CheckBox(this);
+        convRotateBox.setText("對方區旋轉180°");
+        convRotateBox.setTextColor(C_TEXT);
+        convRotateBox.setChecked(prefs.getBoolean("convRotate", true));
+        convTtsBox = new CheckBox(this);
+        convTtsBox.setText("朗讀譯文（TTS）");
+        convTtsBox.setTextColor(C_TEXT);
+        convTtsBox.setChecked(prefs.getBoolean("convTts", false));
+        optRow.addView(convRotateBox); optRow.addView(convTtsBox);
+        convSection.addView(optRow);
+        convRotateBox.setOnCheckedChangeListener((b, c) -> {
+            prefs.edit().putBoolean("convRotate", c).apply(); applyConvRotation();
+        });
+        convTtsBox.setOnCheckedChangeListener((b, c) ->
+            prefs.edit().putBoolean("convTts", c).apply());
+        // 上區＝對方（B），下區＝自己（A）
+        convTopPanel = new LinearLayout(this); convTopPanel.setOrientation(LinearLayout.VERTICAL);
+        convTopPanel.setBackground(rounded(C_CARD, 14, C_STROKE, 1));
+        convTopPanel.setPadding(dp(14), dp(12), dp(14), dp(12));
+        convTitleB = label("對方"); convTopPanel.addView(convTitleB);
+        convResultB = infoText(); convResultB.setTextSize(20); convResultB.setTextColor(C_TEXT);
+        convResultB.setText("譯文會顯示在這裡"); convTopPanel.addView(convResultB);
+        convBtnB = btn("🎙 按一下開始說話"); stylePrimary(convBtnB);
+        convBtnB.setMinHeight(dp(64)); convBtnB.setTextSize(18);
+        convBtnB.setOnClickListener(v -> toggleConvRecording(1));
+        convTopPanel.addView(convBtnB);
+        LinearLayout.LayoutParams topLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        topLp.topMargin = dp(10); convTopPanel.setLayoutParams(topLp);
+        convSection.addView(convTopPanel);
+        convBottomPanel = new LinearLayout(this); convBottomPanel.setOrientation(LinearLayout.VERTICAL);
+        convBottomPanel.setBackground(rounded(C_CARD, 14, C_STROKE, 1));
+        convBottomPanel.setPadding(dp(14), dp(12), dp(14), dp(12));
+        convTitleA = label("我"); convBottomPanel.addView(convTitleA);
+        convResultA = infoText(); convResultA.setTextSize(20); convResultA.setTextColor(C_TEXT);
+        convResultA.setText("譯文會顯示在這裡"); convBottomPanel.addView(convResultA);
+        convBtnA = btn("🎙 按一下開始說話"); stylePrimary(convBtnA);
+        convBtnA.setMinHeight(dp(64)); convBtnA.setTextSize(18);
+        convBtnA.setOnClickListener(v -> toggleConvRecording(0));
+        convBottomPanel.addView(convBtnA);
+        LinearLayout.LayoutParams botLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        botLp.topMargin = dp(10); convBottomPanel.setLayoutParams(botLp);
+        convSection.addView(convBottomPanel);
+        convInfo = infoText(); convInfo.setTextColor(C_TEXT);
+        convSection.addView(convInfo);
+        convSection.addView(label("對話紀錄"));
+        convHistory = infoText(); convHistory.setTextSize(15); convHistory.setTextColor(C_TEXT);
+        convHistory.setText("（尚無紀錄）");
+        convSection.addView(convHistory);
+        LinearLayout histRow = new LinearLayout(this);
+        Button copyH = btn("複製紀錄"), clearH = btn("清除紀錄");
+        copyH.setOnClickListener(v -> {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("conversation", convHistory.getText()));
+            toast("已複製對話紀錄");
+        });
+        clearH.setOnClickListener(v -> convHistory.setText("（尚無紀錄）"));
+        for (Button b : new Button[]{copyH, clearH}) {
+            b.setMinWidth(0);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            lp.setMarginEnd(dp(8)); lp.topMargin = dp(8); b.setLayoutParams(lp);
+            histRow.addView(b);
+        }
+        convSection.addView(histRow);
+        voiceSingleBtn.setOnClickListener(v -> setConvMode(false));
+        voiceConvBtn.setOnClickListener(v -> setConvMode(true));
+        updateConvTitles(); applyConvRotation();
+        setConvMode(prefs.getBoolean("convMode", false));
+    }
+    private void setConvMode(boolean conv) {
+        prefs.edit().putBoolean("convMode", conv).apply();
+        if (convSection != null) convSection.setVisibility(conv ? View.VISIBLE : View.GONE);
+        if (voiceResult != null) voiceResult.setVisibility(conv ? View.GONE : View.VISIBLE);
+        if (conv) convSetInfo("選好兩種語言，任一區按按鈕開始說話，說完再按一次。");
+    }
+    private void applyConvRotation() {
+        if (convTopPanel != null)
+            convTopPanel.setRotation(convRotateBox != null && convRotateBox.isChecked() ? 180f : 0f);
+    }
+    private String convLangCode(int side) {
+        Spinner sp = side == 0 ? convLangA : convLangB;
+        return LANG_CODES[sp.getSelectedItemPosition()];
+    }
+    private String convLangName(int side) {
+        Spinner sp = side == 0 ? convLangA : convLangB;
+        return LANG_NAMES[sp.getSelectedItemPosition()];
+    }
+    private void updateConvTitles() {
+        if (convTitleA == null) return;
+        convTitleA.setText("我（" + convLangName(0) + " → " + convLangName(1) + "）");
+        convTitleB.setText("對方（" + convLangName(1) + " → " + convLangName(0) + "）");
+        String a = senseVoiceLangFor(convLangCode(0)), b = senseVoiceLangFor(convLangCode(1));
+        if (a == null || b == null)
+            convSetInfo("注意：SenseVoice 只支援中/英/日/韓/粵，目前選的語言有一邊不支援，"
+                + "請改選支援語系，或用電腦本地版後端模式翻譯其他語系。");
+    }
+    private String senseVoiceLangFor(String code) {
+        if (code.startsWith("zh")) return "zh";
+        if ("en".equals(code) || "ja".equals(code) || "ko".equals(code) || "yue".equals(code))
+            return code;
+        return null;
+    }
+    private void convSetInfo(String s) { ui.post(() -> { if (convInfo != null) convInfo.setText(s); }); }
+    private void toggleConvRecording(int side) {
+        if (convRecordingSide == side) { convStop = true; return; }
+        if (convRecordingSide >= 0) { toast("另一邊正在錄音，先按停止"); return; }
+        String src = convLangCode(side);
+        if (senseVoiceLangFor(src) == null) {
+            convSetInfo("「" + convLangName(side) + "」手機端辨識不支援（SenseVoice 僅中/英/日/韓/粵）。"
+                + "請改選支援語系，或改用電腦本地版後端。");
+            toast("此語系不支援手機端辨識");
+            return;
+        }
+        ModelPack pack = packForEngine(ENGINE_SENSEVOICE);
+        if (!modelPackReady(pack)) {
+            convSetInfo("SenseVoice 模型尚未下載（約 " + pack.sizeText()
+                + "），下載完成後再按說話按鈕。");
+            downloadOnnxModel(pack, () -> convSetInfo("模型下載完成，按說話按鈕開始對話。"));
+            return;
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+            convPendingSide = side;
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 2);
+            convSetInfo("需要麥克風權限，請允許後自動開始錄音。");
+            return;
+        }
+        startConvRecording(side);
+    }
+    private void startConvRecording(int side) {
+        convRecordingSide = side; convStop = false;
+        Button btnSide = side == 0 ? convBtnA : convBtnB;
+        ui.post(() -> btnSide.setText("⏹ 說完按此停止"));
+        convSetInfo((side == 0 ? "我" : "對方") + "錄音中（" + convLangName(side)
+            + "），說完再按一次停止，最長 15 秒自動停止。");
+        new Thread(() -> {
+            int rate = 16000;
+            int minBuf = AudioRecord.getMinBufferSize(rate,
+                    AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+            AudioRecord rec = null;
+            ArrayList<Float> samples = new ArrayList<>();
+            try {
+                rec = new AudioRecord(MediaRecorder.AudioSource.MIC, rate,
+                        AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
+                        Math.max(minBuf, rate));
+                if (rec.getState() != AudioRecord.STATE_INITIALIZED)
+                    throw new Exception("麥克風初始化失敗，可能被其他 App 占用");
+                rec.startRecording();
+                short[] buf = new short[1600];
+                long deadline = System.currentTimeMillis() + 15000;
+                while (!convStop && System.currentTimeMillis() < deadline) {
+                    int n = rec.read(buf, 0, buf.length);
+                    if (n > 0) for (int i = 0; i < n; i++) samples.add(buf[i] / 32768f);
+                }
+            } catch (Exception e) {
+                convSetInfo("錄音失敗：" + e.getMessage() + "。請確認麥克風權限與未被其他 App 占用。");
+            } finally {
+                if (rec != null) {
+                    try { rec.stop(); } catch (Exception ignored) {}
+                    rec.release();
+                }
+            }
+            convRecordingSide = -1;
+            ui.post(() -> btnSide.setText("🎙 按一下開始說話"));
+            if (samples.size() < rate / 2) {
+                convSetInfo("錄音太短或沒有聲音，請靠近麥克風再說一次。");
+                return;
+            }
+            float[] arr = new float[samples.size()];
+            for (int i = 0; i < arr.length; i++) arr[i] = samples.get(i);
+            recognizeConversation(side, arr);
+        }).start();
+    }
+    private void recognizeConversation(int side, float[] samples) {
+        String srcCode = convLangCode(side), tgtCode = convLangCode(1 - side);
+        String svLang = senseVoiceLangFor(srcCode);
+        convSetInfo("辨識中（SenseVoice，" + convLangName(side) + "）…");
+        try {
+            synchronized (this) {
+                if (convRecognizer == null || !svLang.equals(convRecognizerLang)) {
+                    if (convRecognizer != null) {
+                        try { convRecognizer.release(); } catch (Throwable ignored) {}
+                    }
+                    ModelPack pack = packForEngine(ENGINE_SENSEVOICE);
+                    OfflineSenseVoiceModelConfig sv = new OfflineSenseVoiceModelConfig();
+                    sv.setModel(onnxLocalFile(pack, "sensevoice-model.int8.onnx").getAbsolutePath());
+                    sv.setLanguage(svLang);
+                    sv.setUseInverseTextNormalization(true);
+                    OfflineModelConfig mc = new OfflineModelConfig();
+                    mc.setSenseVoice(sv);
+                    mc.setTokens(onnxLocalFile(pack, "sensevoice-tokens.txt").getAbsolutePath());
+                    mc.setNumThreads(PERF_THREADS[perfIdx()]);
+                    mc.setProvider("cpu"); mc.setDebug(false);
+                    OfflineRecognizerConfig cfg = new OfflineRecognizerConfig();
+                    cfg.setModelConfig(mc);
+                    convRecognizer = new OfflineRecognizer(null, cfg);
+                    convRecognizerLang = svLang;
+                }
+                OfflineStream stream = convRecognizer.createStream();
+                String text;
+                try {
+                    stream.acceptWaveform(samples, 16000);
+                    convRecognizer.decode(stream);
+                    OfflineRecognizerResult r = convRecognizer.getResult(stream);
+                    text = r.getText() == null ? "" : r.getText().trim();
+                } finally {
+                    try { stream.release(); } catch (Throwable ignored) {}
+                }
+                text = text.replaceAll("<\\|[^|]*\\|>", "").trim();
+                text = cleanRepetition(text);
+                if (text.isEmpty()) {
+                    convSetInfo("沒有辨識到語音，請靠近麥克風、講清楚一點再試。");
+                    return;
+                }
+                final String original = text;
+                translateConversation(side, original, srcCode, tgtCode);
+            }
+        } catch (Throwable t) {
+            convSetInfo("辨識失敗：" + t.getMessage()
+                + "。模型可能不完整，請在進階設定刪除 SenseVoice 後重新下載。");
+        }
+    }
+    private void translateConversation(int side, String original, String srcCode, String tgtCode) {
+        String srcMl = mlLang(srcCode), tgtMl = mlLang(tgtCode);
+        if (srcMl.equals(tgtMl)) {
+            String out = "zh-TW".equals(tgtCode) ? TraditionalChinese.convert(original) : original;
+            showConversation(side, original, out, tgtCode);
+            return;
+        }
+        convSetInfo("翻譯中（" + convLangName(side) + " → " + convLangName(1 - side)
+            + "，首次需下載語言模型）…");
+        String pair = srcMl + "->" + tgtMl;
+        Translator tr = convTranslators.get(pair);
+        if (tr == null) {
+            tr = Translation.getClient(new TranslatorOptions.Builder()
+                    .setSourceLanguage(srcMl).setTargetLanguage(tgtMl).build());
+            convTranslators.put(pair, tr);
+        }
+        final Translator ftr = tr;
+        ftr.downloadModelIfNeeded(new DownloadConditions.Builder().build())
+            .addOnSuccessListener(v -> ftr.translate(original)
+                .addOnSuccessListener(translated -> {
+                    String out = translated.trim();
+                    if ("zh-TW".equals(tgtCode) && "zh".equals(tgtMl))
+                        out = TraditionalChinese.convert(out);
+                    showConversation(side, original, out, tgtCode);
+                })
+                .addOnFailureListener(e -> {
+                    convSetInfo("翻譯失敗：" + e.getMessage() + "，先顯示原文。");
+                    showConversation(side, original, original, tgtCode);
+                }))
+            .addOnFailureListener(e -> {
+                convSetInfo("語言模型下載失敗：" + e.getMessage()
+                    + "。請確認網路後再試，先顯示原文。");
+                showConversation(side, original, original, tgtCode);
+            });
+    }
+    private void showConversation(int side, String original, String translated, String tgtCode) {
+        ui.post(() -> {
+            TextView rv = side == 0 ? convResultA : convResultB;
+            rv.setText(original + "\n→ " + translated);
+            String line = (side == 0 ? "我" : "對方") + "（" + convLangName(side) + "）："
+                + original + "\n　→（" + convLangName(1 - side) + "）" + translated;
+            String hist = convHistory.getText().toString();
+            convHistory.setText("（尚無紀錄）".equals(hist) ? line : hist + "\n" + line);
+            convSetInfo("完成。換另一邊按按鈕說話即可繼續對話。");
+        });
+        if (convTtsBox != null && convTtsBox.isChecked()) speakConversation(translated, tgtCode);
+    }
+    private void speakConversation(String text, String langCode) {
+        ui.post(() -> {
+            try {
+                if (convTts == null) {
+                    convTts = new TextToSpeech(this, status -> {
+                        convTtsReady = status == TextToSpeech.SUCCESS;
+                        if (convTtsReady) speakConversation(text, langCode);
+                        else convSetInfo("裝置 TTS 初始化失敗，無法朗讀；譯文仍正常顯示。");
+                    });
+                    return;
+                }
+                if (!convTtsReady) return;
+                Locale loc = "yue".equals(langCode) ? new Locale("yue", "HK")
+                        : Locale.forLanguageTag(langCode);
+                int r = convTts.setLanguage(loc);
+                if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) {
+                    convSetInfo("裝置沒有「" + langCode + "」TTS 語音包，無法朗讀；譯文仍正常顯示。");
+                    return;
+                }
+                convTts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "conv");
+            } catch (Exception e) {
+                convSetInfo("朗讀失敗：" + e.getMessage());
+            }
+        });
+    }
+
     private void buildUi() {
         getWindow().setStatusBarColor(C_BG);
         getWindow().setNavigationBarColor(C_BG);
@@ -989,6 +1355,7 @@ public class MainActivity extends Activity {
         voiceResult = infoText(); voiceResult.setTextSize(20); voiceResult.setTextColor(C_TEXT);
         voiceResult.setText("譯文會大字顯示在這裡。來源/目標語言在下方語言設定。");
         voiceSection.addView(voiceResult);
+        buildConversationUi();
         // 畫面/截圖/文字翻譯區
         textSection = section(root); textSection.setVisibility(View.GONE);
         textSection.addView(label("畫面／截圖／文字翻譯"));
@@ -1914,6 +2281,13 @@ public class MainActivity extends Activity {
 
     @Override public void onRequestPermissionsResult(int code, String[] perms, int[] res) {
         super.onRequestPermissionsResult(code, perms, res);
+        if (code == 2) {
+            int side = convPendingSide; convPendingSide = -1;
+            if (res.length > 0 && res[0] == PackageManager.PERMISSION_GRANTED && side >= 0)
+                startConvRecording(side);
+            else convSetInfo("麥克風權限被拒絕，無法對話翻譯。請到系統設定→應用程式→愛翻譯→權限開啟麥克風，再按說話按鈕。");
+            return;
+        }
         if (code == 1) {
             int forMode = pendingStartMode;
             pendingStartMode = -1;
@@ -3718,6 +4092,10 @@ public class MainActivity extends Activity {
         streamActive = false;
         streamGeneration++;
         destroyRecognizer();
+        convStop = true;
+        if (convRecognizer != null) { try { convRecognizer.release(); } catch (Throwable ignored) {} }
+        for (Translator t : convTranslators.values()) { try { t.close(); } catch (Exception ignored) {} }
+        if (convTts != null) { try { convTts.stop(); convTts.shutdown(); } catch (Exception ignored) {} }
         if (translator != null) { try { translator.close(); } catch (Exception ignored) {} }
         if (web != null) web.destroy();
         super.onDestroy();
