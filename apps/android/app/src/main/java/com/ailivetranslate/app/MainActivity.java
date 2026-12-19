@@ -592,10 +592,27 @@ public class MainActivity extends Activity {
         return new File(getFilesDir(), "zipformer8-decoder-lang" + langId + ".onnx");
     }
     // 引擎語言閘門：null = 可啟動，否則回傳誠實拒絕訊息
-    // 語系→建議引擎：-1 = 手機端無引擎（歐洲/冷門語系），引導本地後端
+    // 語系×引擎支援矩陣（單一真相來源，推薦/閘門/對話共用）：
+    // SenseVoice=中/英/日/韓/粵(+auto)；Moonshine=僅日文；
+    // Zipformer=阿/英/印尼/日/俄/泰/越/中（須明確語言）。其餘無引擎。
+    private boolean engineSupports(int engine, String base) {
+        if (engine == ENGINE_SENSEVOICE)
+            return "auto".equals(base) || base.startsWith("zh") || "en".equals(base)
+                    || "ja".equals(base) || "ko".equals(base) || "yue".equals(base);
+        if (engine == ENGINE_MOONSHINE) return "ja".equals(base);
+        if (engine == ENGINE_ZIPFORMER) return zipformerLangId(base) >= 0;
+        return false;
+    }
+    // 語系→建議引擎：必須完全適用；-1=手機端無引擎，引導本地後端。
+    // 日文：Moonshine 日文專用且較小優先；若 SenseVoice 已下載而 Moonshine
+    // 未下載，用已下載的 SenseVoice 免再下載；都不選較重的 Zipformer。
+    // 英/中：SenseVoice 優先於較重的 Zipformer。阿/俄/泰/越/印尼僅 Zipformer。
     private int recommendedEngineFor(String base) {
         switch (base) {
-            case "ja": return ENGINE_MOONSHINE;
+            case "ja":
+                if (modelPackReady(packForEngine(ENGINE_MOONSHINE))) return ENGINE_MOONSHINE;
+                if (modelPackReady(packForEngine(ENGINE_SENSEVOICE))) return ENGINE_SENSEVOICE;
+                return ENGINE_MOONSHINE;
             case "ar": case "ru": case "th": case "vi": case "id":
                 return ENGINE_ZIPFORMER;
             case "auto": case "en": case "ko": case "yue":
@@ -604,23 +621,28 @@ public class MainActivity extends Activity {
                 return base.startsWith("zh") ? ENGINE_SENSEVOICE : -1;
         }
     }
+    private String recommendationReason(String base) {
+        int rec = recommendedEngineFor(base);
+        if (rec < 0) return "手機端三引擎都不支援此語系，請改用電腦本地版後端串流或麥克風後端。";
+        String name = packForEngine(rec).shortName;
+        if ("ja".equals(base))
+            return rec == ENGINE_MOONSHINE
+                ? "日文推薦 Moonshine Base JA（日文專用、模型較小），不選較重的 Zipformer。"
+                : "日文推薦 SenseVoice（已下載免再下載；Moonshine 日文專用也可，進階設定可換）。";
+        if (rec == ENGINE_ZIPFORMER)
+            return "此語系手機端僅 Streaming Zipformer 支援（模型較大，入門裝置可能較慢）。";
+        if ("auto".equals(base))
+            return "自動偵測推薦 SenseVoice（中/英/日/韓/粵自動判斷）。";
+        return "推薦 " + name + "（完全適用此語系，較 Zipformer 輕）。";
+    }
     private String engineLanguageError(int engine) {
         String base = sourceBase();
-        if (engine == ENGINE_SENSEVOICE && senseVoiceLang() == null)
-            return "SenseVoice 僅支援中/英/日/韓/粵來源，目前來源語言不支援。"
-                    + "請改來源語言，或切換其他辨識引擎。";
-        if (engine == ENGINE_MOONSHINE && !"auto".equals(base) && !"ja".equals(base))
-            return "Moonshine Base JA 僅支援日文來源，目前來源語言不支援。"
-                    + "請把來源語言改為日本語（或自動，假設日文），或切換其他辨識引擎。";
-        if (engine == ENGINE_ZIPFORMER) {
-            if ("auto".equals(base))
-                return "Streaming Zipformer 八語不會自動切換語言，請先把來源語言"
-                        + "明確選為阿/英/印尼/日/俄/泰/越/中其中一種（同影片對照請選日本語）。";
-            if (zipformerLangId(base) < 0)
-                return "Streaming Zipformer 八語不支援目前來源語言（支援阿/英/印尼/日/俄/泰/越/中）。"
-                        + "請改來源語言，或切換其他辨識引擎。";
-        }
-        return null;
+        if (engineSupports(engine, base)) return null;
+        int rec = recommendedEngineFor(base);
+        return packForEngine(engine).shortName + " 不支援目前來源語言（支援："
+                + packForEngine(engine).langs + "）。"
+                + (rec >= 0 ? "已改用推薦引擎 " + packForEngine(rec).shortName + "。"
+                            : "手機端無適用引擎，請改用電腦本地版後端。");
     }
     private String modeName() { return MODES[mode()]; }
     private String sourceTag() { return SRC_TAGS[sourceSpinner.getSelectedItemPosition()]; }
@@ -1104,10 +1126,12 @@ public class MainActivity extends Activity {
         if (convTitleA == null) return;
         convTitleA.setText("我（" + convLangName(0) + " → " + convLangName(1) + "）");
         convTitleB.setText("對方（" + convLangName(1) + " → " + convLangName(0) + "）");
-        String a = senseVoiceLangFor(convLangCode(0)), b = senseVoiceLangFor(convLangCode(1));
-        if (a == null || b == null)
-            convSetInfo("注意：SenseVoice 只支援中/英/日/韓/粵，目前選的語言有一邊不支援，"
-                + "請改選支援語系，或用電腦本地版後端模式翻譯其他語系。");
+        int ra = recommendedEngineFor(convLangCode(0)), rb = recommendedEngineFor(convLangCode(1));
+        if (ra < 0 || rb < 0)
+            convSetInfo("注意：目前選的語言有一邊手機端無適用引擎，"
+                + "請改選支援語系（中/英/日/韓/粵/阿/印尼/俄/泰/越），或用電腦本地版後端。");
+        else convSetInfo("我：" + recommendationReason(convLangCode(0))
+                + " 對方：" + recommendationReason(convLangCode(1)));
     }
     private String senseVoiceLangFor(String code) {
         if (code.startsWith("zh")) return "zh";
@@ -1120,16 +1144,17 @@ public class MainActivity extends Activity {
         if (convRecordingSide == side) { convStop = true; return; }
         if (convRecordingSide >= 0) { toast("另一邊正在錄音，先按停止"); return; }
         String src = convLangCode(side);
-        if (senseVoiceLangFor(src) == null) {
-            convSetInfo("「" + convLangName(side) + "」手機端辨識不支援（SenseVoice 僅中/英/日/韓/粵）。"
-                + "請改選支援語系，或改用電腦本地版後端。");
+        int rec = recommendedEngineFor(src);
+        if (rec < 0) {
+            convSetInfo("「" + convLangName(side) + "」手機端三引擎都不支援。"
+                + "請改選支援語系（中/英/日/韓/粵/阿/印尼/俄/泰/越），或改用電腦本地版後端。");
             toast("此語系不支援手機端辨識");
             return;
         }
-        ModelPack pack = packForEngine(ENGINE_SENSEVOICE);
+        ModelPack pack = packForEngine(rec);
         if (!modelPackReady(pack)) {
-            convSetInfo("SenseVoice 模型尚未下載（約 " + pack.sizeText()
-                + "），下載完成後再按說話按鈕。");
+            convSetInfo(pack.shortName + " 模型尚未下載（約 " + pack.sizeText()
+                + "）。" + recommendationReason(src) + "下載完成後再按說話按鈕。");
             downloadOnnxModel(pack, () -> convSetInfo("模型下載完成，按說話按鈕開始對話。"));
             return;
         }
@@ -1188,51 +1213,100 @@ public class MainActivity extends Activity {
     }
     private void recognizeConversation(int side, float[] samples) {
         String srcCode = convLangCode(side), tgtCode = convLangCode(1 - side);
-        String svLang = senseVoiceLangFor(srcCode);
-        convSetInfo("辨識中（SenseVoice，" + convLangName(side) + "）…");
+        int engine = recommendedEngineFor(srcCode);
+        if (engine < 0) {
+            convSetInfo("此語系手機端無適用引擎，請改選語系或用電腦本地版後端。");
+            return;
+        }
+        ModelPack pack = packForEngine(engine);
+        convSetInfo("辨識中（" + pack.shortName + "，" + convLangName(side) + "）…");
         try {
-            synchronized (this) {
-                if (convRecognizer == null || !svLang.equals(convRecognizerLang)) {
-                    if (convRecognizer != null) {
-                        try { convRecognizer.release(); } catch (Throwable ignored) {}
+            String text;
+            if (engine == ENGINE_ZIPFORMER) {
+                text = recognizeConvZipformer(srcCode, samples);
+            } else {
+                synchronized (this) {
+                    String key = engine + ":" + srcCode;
+                    if (convRecognizer == null || !key.equals(convRecognizerLang)) {
+                        if (convRecognizer != null) {
+                            try { convRecognizer.release(); } catch (Throwable ignored) {}
+                        }
+                        OfflineModelConfig mc = new OfflineModelConfig();
+                        if (engine == ENGINE_SENSEVOICE) {
+                            OfflineSenseVoiceModelConfig sv = new OfflineSenseVoiceModelConfig();
+                            sv.setModel(onnxLocalFile(pack, "sensevoice-model.int8.onnx").getAbsolutePath());
+                            sv.setLanguage(senseVoiceLangFor(srcCode));
+                            sv.setUseInverseTextNormalization(true);
+                            mc.setSenseVoice(sv);
+                            mc.setTokens(onnxLocalFile(pack, "sensevoice-tokens.txt").getAbsolutePath());
+                        } else {
+                            OfflineMoonshineModelConfig ms = new OfflineMoonshineModelConfig();
+                            ms.setEncoder(onnxLocalFile(pack, "moonshine-base-ja-encoder.ort").getAbsolutePath());
+                            ms.setMergedDecoder(onnxLocalFile(pack, "moonshine-base-ja-decoder-merged.ort").getAbsolutePath());
+                            mc.setMoonshine(ms);
+                            mc.setTokens(onnxLocalFile(pack, "moonshine-base-ja-tokens.txt").getAbsolutePath());
+                        }
+                        mc.setNumThreads(PERF_THREADS[perfIdx()]);
+                        mc.setProvider("cpu"); mc.setDebug(false);
+                        OfflineRecognizerConfig cfg = new OfflineRecognizerConfig();
+                        cfg.setModelConfig(mc);
+                        convRecognizer = new OfflineRecognizer(null, cfg);
+                        convRecognizerLang = key;
                     }
-                    ModelPack pack = packForEngine(ENGINE_SENSEVOICE);
-                    OfflineSenseVoiceModelConfig sv = new OfflineSenseVoiceModelConfig();
-                    sv.setModel(onnxLocalFile(pack, "sensevoice-model.int8.onnx").getAbsolutePath());
-                    sv.setLanguage(svLang);
-                    sv.setUseInverseTextNormalization(true);
-                    OfflineModelConfig mc = new OfflineModelConfig();
-                    mc.setSenseVoice(sv);
-                    mc.setTokens(onnxLocalFile(pack, "sensevoice-tokens.txt").getAbsolutePath());
-                    mc.setNumThreads(PERF_THREADS[perfIdx()]);
-                    mc.setProvider("cpu"); mc.setDebug(false);
-                    OfflineRecognizerConfig cfg = new OfflineRecognizerConfig();
-                    cfg.setModelConfig(mc);
-                    convRecognizer = new OfflineRecognizer(null, cfg);
-                    convRecognizerLang = svLang;
+                    OfflineStream stream = convRecognizer.createStream();
+                    try {
+                        stream.acceptWaveform(samples, 16000);
+                        convRecognizer.decode(stream);
+                        OfflineRecognizerResult r = convRecognizer.getResult(stream);
+                        text = r.getText() == null ? "" : r.getText().trim();
+                    } finally {
+                        try { stream.release(); } catch (Throwable ignored) {}
+                    }
                 }
-                OfflineStream stream = convRecognizer.createStream();
-                String text;
-                try {
-                    stream.acceptWaveform(samples, 16000);
-                    convRecognizer.decode(stream);
-                    OfflineRecognizerResult r = convRecognizer.getResult(stream);
-                    text = r.getText() == null ? "" : r.getText().trim();
-                } finally {
-                    try { stream.release(); } catch (Throwable ignored) {}
-                }
-                text = text.replaceAll("<\\|[^|]*\\|>", "").trim();
-                text = cleanRepetition(text);
-                if (text.isEmpty()) {
-                    convSetInfo("沒有辨識到語音，請靠近麥克風、講清楚一點再試。");
-                    return;
-                }
-                final String original = text;
-                translateConversation(side, original, srcCode, tgtCode);
             }
+            text = text.replaceAll("<\\|[^|]*\\|>", "").trim();
+            text = cleanRepetition(text);
+            if (text.isEmpty()) {
+                convSetInfo("沒有辨識到語音，請靠近麥克風、講清楚一點再試。");
+                return;
+            }
+            translateConversation(side, text, srcCode, tgtCode);
         } catch (Throwable t) {
             convSetInfo("辨識失敗：" + t.getMessage()
-                + "。模型可能不完整，請在進階設定刪除 SenseVoice 後重新下載。");
+                + "。模型可能不完整，請在進階設定刪除 " + pack.shortName + " 後重新下載。");
+        }
+    }
+    private String recognizeConvZipformer(String srcCode, float[] samples) throws Exception {
+        ModelPack pack = packForEngine(ENGINE_ZIPFORMER);
+        int langId = zipformerLangId(srcCode);
+        File decoder = prepareZipformerDecoder(langId);
+        OnlineTransducerModelConfig transducer = new OnlineTransducerModelConfig();
+        transducer.setEncoder(onnxLocalFile(pack, "zipformer8-encoder.int8.onnx").getAbsolutePath());
+        transducer.setDecoder(decoder.getAbsolutePath());
+        transducer.setJoiner(onnxLocalFile(pack, "zipformer8-joiner.int8.onnx").getAbsolutePath());
+        OnlineModelConfig mc = new OnlineModelConfig();
+        mc.setTransducer(transducer);
+        mc.setTokens(onnxLocalFile(pack, "zipformer8-tokens.txt").getAbsolutePath());
+        mc.setNumThreads(PERF_THREADS[perfIdx()]);
+        mc.setProvider("cpu"); mc.setDebug(false);
+        FeatureConfig feat = new FeatureConfig();
+        feat.setSampleRate(16000); feat.setFeatureDim(80);
+        OnlineRecognizerConfig cfg = new OnlineRecognizerConfig();
+        cfg.setFeatConfig(feat); cfg.setModelConfig(mc);
+        cfg.setEnableEndpoint(false);
+        cfg.setDecodingMethod("greedy_search");
+        OnlineRecognizer recognizer = new OnlineRecognizer(null, cfg);
+        OnlineStream stream = recognizer.createStream("");
+        try {
+            stream.acceptWaveform(samples, 16000);
+            float[] tail = new float[16000];
+            stream.acceptWaveform(tail, 16000);
+            while (recognizer.isReady(stream)) recognizer.decode(stream);
+            OnlineRecognizerResult r = recognizer.getResult(stream);
+            return stripZipformerTags(r == null ? "" : r.getText());
+        } finally {
+            try { stream.release(); } catch (Throwable ignored) {}
+            try { recognizer.release(); } catch (Throwable ignored) {}
         }
     }
     private void translateConversation(int side, String original, String srcCode, String tgtCode) {
@@ -1633,6 +1707,18 @@ public class MainActivity extends Activity {
             @Override public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
                 if (!uiReady) return;
                 prefs.edit().putInt("sourceLangIdx", pos).apply();
+                // 語系變更時若目前引擎不適用，自動切到完全適用的推薦引擎
+                String newBase = SRC_BASE[pos];
+                int rec = recommendedEngineFor(newBase);
+                if (rec >= 0 && !engineSupports(engineIdx(), newBase)) {
+                    prefs.edit().putInt("engineIdx", rec).apply();
+                    if (engineSpinner != null) engineSpinner.setSelection(rec);
+                    setStatus("來源語言已變更，原引擎不適用，已自動改用推薦引擎 "
+                            + packForEngine(rec).shortName + "。" + recommendationReason(newBase));
+                } else if (rec < 0) {
+                    setStatus("此來源語言手機端無適用辨識引擎。"
+                            + recommendationReason(newBase));
+                }
                 updateHardwareInfo(); updateReadyInfo();
                 if (internalActive) restartInternalRecognizer("來源語言已變更");
                 if (deviceActive) {
