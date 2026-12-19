@@ -21,10 +21,83 @@ const DEFAULTS = {
   translateKey: "",
   localUrl: "http://192.168.1.10:8772",
   localToken: "",
-  fallback: "auto",        // auto | none：主後端失敗時改用另一個已設定後端
+  fallback: "auto",        // 舊欄位（相容）：auto | none
+  fallbackOrder: "primary-first", // primary-first | local-first | cloud-first | none
+  providerPreset: "openai",       // openai | openrouter | ollama | lmstudio | custom
+  visionEndpoint: "",      // 空 = 沿用翻譯端點
+  visionModel: "",         // 空 = 沿用翻譯模型（OCR 視覺）
+  visionKey: "",           // 空 = 沿用翻譯金鑰
+  translateTimeoutSec: 10,
+  sttTimeoutSec: 30,
+  retryCount: 0,           // 非逾時失敗重試次數（0–3）；逾時跳句不重試
+  temperature: 0.2,
+  streamEnabled: false,    // 串流回應（SSE）；字幕仍整句顯示，僅相容性選項
   voiceLangA: "zh-TW", voiceLangB: "ja", tts: false
 };
 
+
+// ---------- 供應商預設範本（只填位址/模型範例，不含金鑰；套用不覆寫已填金鑰） ----------
+const PROVIDER_PRESETS = {
+  openai: { label: "OpenAI 相容（官方範本）", endpoint: "https://api.openai.com/v1",
+    sttModel: "whisper-1", translateModel: "gpt-4o-mini", visionModel: "gpt-4o-mini",
+    needsKey: true, note: "雲端服務：音訊/文字/圖片會送出，可能產生費用，請確認隱私政策。" },
+  openrouter: { label: "OpenRouter", endpoint: "https://openrouter.ai/api/v1",
+    sttModel: "", translateModel: "openai/gpt-4o-mini", visionModel: "openai/gpt-4o-mini",
+    needsKey: true, note: "雲端聚合服務，會產生費用；語音辨識支援依模型而定，無 STT 時請用字幕軌或本地後端辨識。" },
+  ollama: { label: "Ollama（本機）", endpoint: "http://localhost:11434/v1",
+    sttModel: "", translateModel: "qwen2.5:7b", visionModel: "llava",
+    needsKey: false, note: "本機服務、免雲端費用；Ollama 一般不提供 Whisper 語音辨識端點，辨識請用字幕軌或 Windows 本地版。模型需先自行 pull。" },
+  lmstudio: { label: "LM Studio（本機）", endpoint: "http://localhost:1234/v1",
+    sttModel: "", translateModel: "", visionModel: "",
+    needsKey: false, note: "本機服務、免雲端費用；需先在 LM Studio 載入模型並啟動 Local Server，模型名稱用「取得模型清單」選。無語音辨識端點。" },
+  custom: { label: "自訂 OpenAI 相容端點", endpoint: "", sttModel: "", translateModel: "", visionModel: "",
+    needsKey: true, note: "自填位址/模型/金鑰；費用與隱私依該服務政策。" }
+};
+const SECRET_FIELDS = ["sttKey", "translateKey", "visionKey", "localToken"];
+function clampNum(v, lo, hi, dflt) { const n = Number(v); return isNaN(n) ? dflt : Math.min(hi, Math.max(lo, n)); }
+function normalizeSettings(s) {
+  const out = Object.assign({}, DEFAULTS, s || {});
+  if (!(s && s.fallbackOrder) || out.fallbackOrder === "auto")
+    out.fallbackOrder = out.fallback === "none" ? "none" : "primary-first";
+  out.fallback = out.fallbackOrder === "none" ? "none" : "auto";
+  out.translateTimeoutSec = clampNum(out.translateTimeoutSec, 3, 60, 10);
+  out.sttTimeoutSec = clampNum(out.sttTimeoutSec, 5, 120, 30);
+  out.retryCount = Math.round(clampNum(out.retryCount, 0, 3, 0));
+  out.temperature = clampNum(out.temperature, 0, 1, 0.2);
+  out.streamEnabled = !!out.streamEnabled;
+  return out;
+}
+function sanitizeExport(s) {
+  const out = normalizeSettings(s);
+  for (const k of SECRET_FIELDS) delete out[k];
+  return { app: "AITranslator-extension", settingsVersion: 1, exportedAt: new Date().toISOString(), settings: out };
+}
+function mergeImport(current, payload) {
+  const incoming = payload && payload.settings ? payload.settings : payload;
+  if (!incoming || typeof incoming !== "object" || Array.isArray(incoming))
+    throw new Error("匯入檔格式不符：找不到 settings 物件");
+  const merged = Object.assign({}, current || {});
+  const applied = [];
+  for (const k of Object.keys(DEFAULTS)) {
+    if (SECRET_FIELDS.includes(k)) continue; // 匯入永不覆寫金鑰/token
+    if (k in incoming) { merged[k] = incoming[k]; applied.push(k); }
+  }
+  if (!applied.length) throw new Error("匯入檔沒有可套用的設定欄位");
+  return { settings: normalizeSettings(merged), applied };
+}
+function backendStatus(s) {
+  s = normalizeSettings(s);
+  return {
+    primary: s.backend,
+    order: backendOrder(s),
+    fallbackOrder: s.fallbackOrder,
+    local: { configured: backendReadyFor(s, "local"), url: s.localUrl || "", hasToken: !!s.localToken },
+    openai: { configured: backendReadyFor(s, "openai"), endpoint: s.translateEndpoint || "",
+      translateModel: s.translateModel || "", sttModel: s.sttModel || "",
+      visionModel: s.visionModel || s.translateModel || "", hasKey: !!(s.translateKey || s.sttKey),
+      preset: s.providerPreset || "custom" }
+  };
+}
 
 // ---------- 簡→繁（與 App/本地版共用規格：目標繁體時轉換，台灣用語優先） ----------
 const S2T_PHRASES = [["软件", "軟體"], ["硬件", "硬體"], ["网络", "網路"], ["互联网", "網際網路"], ["视频", "影片"], ["信息", "資訊"], ["数据", "資料"], ["数据库", "資料庫"], ["质量", "品質"], ["项目", "專案"], ["程序", "程式"], ["默认", "預設"], ["设置", "設定"], ["打印", "列印"], ["鼠标", "滑鼠"], ["屏幕", "螢幕"], ["内存", "記憶體"], ["硬盘", "硬碟"], ["服务器", "伺服器"], ["用户", "使用者"], ["登录", "登入"], ["账号", "帳號"], ["密码", "密碼"], ["差异", "差異"], ["认为", "認為"], ["觉得", "覺得"], ["问题", "問題"], ["时间", "時間"], ["现在", "現在"], ["已经", "已經"], ["这个", "這個"], ["什么", "什麼"], ["我们", "我們"], ["他们", "他們"], ["没有", "沒有"], ["应该", "應該"], ["因为", "因為"], ["然后", "然後"], ["还有", "還有"], ["还是", "還是"], ["手机", "手機"], ["电脑", "電腦"], ["电话", "電話"], ["电视", "電視"], ["新闻", "新聞"], ["直播", "直播"], ["会议", "會議"], ["听证", "聽證"], ["总统", "總統"], ["政府", "政府"], ["国家", "國家"], ["经济", "經濟"], ["市场", "市場"], ["公司", "公司"], ["工作", "工作"], ["学习", "學習"], ["学生", "學生"], ["老师", "老師"], ["朋友", "朋友"], ["家庭", "家庭"], ["孩子", "孩子"], ["生活", "生活"], ["发展", "發展"], ["社会", "社會"], ["历史", "歷史"], ["文化", "文化"], ["教育", "教育"], ["健康", "健康"], ["医院", "醫院"], ["医生", "醫生"], ["法律", "法律"], ["政治", "政治"], ["军事", "軍事"], ["战争", "戰爭"], ["和平", "和平"], ["安全", "安全"], ["环境", "環境"], ["技术", "技術"], ["科学", "科學"], ["研究", "研究"], ["报告", "報告"], ["调查", "調查"], ["决定", "決定"], ["选择", "選擇"], ["机会", "機會"], ["开始", "開始"], ["结束", "結束"], ["继续", "繼續"], ["重要", "重要"], ["主要", "主要"], ["特别", "特別"], ["非常", "非常"], ["可能", "可能"], ["需要", "需要"], ["希望", "希望"], ["知道", "知道"], ["了解", "了解"], ["发现", "發現"], ["出现", "出現"], ["发生", "發生"], ["变化", "變化"], ["关系", "關係"], ["影响", "影響"], ["结果", "結果"], ["原因", "原因"], ["情况", "情況"], ["方式", "方式"], ["方法", "方法"], ["方面", "方面"], ["部分", "部分"], ["全部", "全部"], ["所有", "所有"], ["其他", "其他"], ["自己", "自己"], ["大家", "大家"], ["人们", "人們"], ["世界", "世界"], ["中国", "中國"], ["美国", "美國"], ["日本", "日本"], ["台湾", "台灣"], ["香港", "香港"], ["国际", "國際"], ["国内", "國內"], ["国外", "國外"], ["地区", "地區"], ["城市", "城市"], ["农村", "農村"], ["农业", "農業"], ["工业", "工業"], ["商业", "商業"], ["贸易", "貿易"], ["金融", "金融"], ["银行", "銀行"], ["价格", "價格"], ["产品", "產品"], ["生产", "生產"], ["消费", "消費"], ["投资", "投資"], ["增长", "成長"], ["减少", "減少"], ["增加", "增加"], ["提高", "提高"], ["降低", "降低"], ["支持", "支持"], ["反对", "反對"], ["同意", "同意"], ["不同", "不同"], ["相同", "相同"], ["一样", "一樣"], ["一起", "一起"], ["一直", "一直"], ["一定", "一定"], ["一般", "一般"], ["第一", "第一"], ["最后", "最後"], ["最近", "最近"], ["今天", "今天"], ["明天", "明天"], ["昨天", "昨天"], ["今年", "今年"], ["去年", "去年"], ["以后", "以後"], ["以前", "以前"], ["时候", "時候"], ["小时", "小時"], ["分钟", "分鐘"], ["个月", "個月"], ["个", "個"], ["这", "這"], ["为", "為"], ["认", "認"]];
@@ -58,7 +131,7 @@ const STT_TIMEOUT_MS = 30000;        // 雲端/本地辨識含傳輸，逾時跳
 
 async function getSettings() {
   const got = await api.storage.local.get("settings");
-  return Object.assign({}, DEFAULTS, got.settings || {});
+  return normalizeSettings(got.settings || {});
 }
 
 function backendReadyFor(s, backend) {
@@ -68,13 +141,14 @@ function backendReadyFor(s, backend) {
 }
 function backendReady(s) { return backendReadyFor(s, s.backend); }
 function backendOrder(s) {
+  s = normalizeSettings(s);
+  const ready = (b) => backendReadyFor(s, b);
+  if (s.fallbackOrder === "none") return ready(s.backend) ? [s.backend] : [];
+  if (s.fallbackOrder === "local-first") return ["local", "openai"].filter(ready);
+  if (s.fallbackOrder === "cloud-first") return ["openai", "local"].filter(ready);
   const order = [];
-  if (backendReadyFor(s, s.backend)) order.push(s.backend);
-  if (s.fallback !== "none") {
-    for (const b of ["local", "openai"]) {
-      if (b !== s.backend && backendReadyFor(s, b) && !order.includes(b)) order.push(b);
-    }
-  }
+  if (ready(s.backend)) order.push(s.backend);
+  for (const b of ["local", "openai"]) if (b !== s.backend && ready(b)) order.push(b);
   return order;
 }
 // 只推薦一條路徑：字幕軌優先（免辨識）→ 已設定本地後端（免雲端費用）→ 雲端。
@@ -110,6 +184,63 @@ async function fetchJson(url, opts, timeoutMs, label) {
   } finally { clearTimeout(t); }
 }
 
+function parseStreamText(raw) {
+  let out = "";
+  for (const line of String(raw || "").split(/\r?\n/)) {
+    const t = line.trim();
+    if (!t.startsWith("data:")) continue;
+    const data = t.slice(5).trim();
+    if (!data || data === "[DONE]") continue;
+    try {
+      const j = JSON.parse(data);
+      const c = j.choices && j.choices[0];
+      out += (c && ((c.delta && c.delta.content) || (c.message && c.message.content) || c.text)) || "";
+    } catch (e) { /* 略過非 JSON 行 */ }
+  }
+  return out;
+}
+async function fetchChat(s, endpoint, key, body, timeoutMs, label) {
+  const headers = { "Content-Type": "application/json" };
+  if (key) headers["Authorization"] = "Bearer " + key;
+  const url = endpoint.replace(/\/$/, "") + "/chat/completions";
+  if (!s.streamEnabled) {
+    const d = await fetchJson(url, { method: "POST", headers, body: JSON.stringify(body) }, timeoutMs, label);
+    const out = d && d.choices && d.choices[0] && d.choices[0].message && d.choices[0].message.content;
+    if (!out) throw new Error((label || "請求") + "端點回傳格式不符");
+    return out;
+  }
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const r = await fetch(url, { method: "POST", headers, signal: ctrl.signal,
+      body: JSON.stringify(Object.assign({}, body, { stream: true })) });
+    const text = await r.text();
+    if (!r.ok) throw new Error("HTTP " + r.status + "：" + text.slice(0, 200));
+    const streamed = parseStreamText(text);
+    if (streamed) return streamed;
+    try { const d = JSON.parse(text);
+      const out = d.choices && d.choices[0] && d.choices[0].message && d.choices[0].message.content;
+      if (out) return out;
+    } catch (e) { /* 非 JSON */ }
+    throw new Error((label || "請求") + "串流回傳格式不符");
+  } catch (e) {
+    if (e && e.name === "AbortError") {
+      const err = new Error((label || "請求") + "逾時（" + Math.round(timeoutMs / 1000) + " 秒）已跳過該句，繼續下一塊");
+      err.timeout = true; throw err;
+    }
+    throw e;
+  } finally { clearTimeout(t); }
+}
+async function listModels(endpoint, key) {
+  if (!endpoint) throw new Error("尚未填端點位址");
+  const headers = {};
+  if (key) headers["Authorization"] = "Bearer " + key;
+  const d = await fetchJson(endpoint.replace(/\/$/, "") + "/models", { headers }, 15000, "模型清單");
+  const arr = (d && (d.data || d.models)) || [];
+  const ids = arr.map((m) => (typeof m === "string" ? m : (m.id || m.name))).filter(Boolean);
+  return [...new Set(ids)].sort();
+}
+
 const LANG_NAMES = {
   "zh-TW": "繁體中文", "zh-CN": "簡體中文", "en": "English", "ja": "日本語",
   "ko": "한국어", "es": "español", "fr": "français", "de": "Deutsch",
@@ -117,21 +248,14 @@ const LANG_NAMES = {
 };
 
 async function translateOpenAI(s, text, targetLang) {
-  const headers = { "Content-Type": "application/json" };
-  if (s.translateKey) headers["Authorization"] = "Bearer " + s.translateKey;
   const target = LANG_NAMES[targetLang || s.targetLang] || targetLang || s.targetLang;
-  const d = await fetchJson(s.translateEndpoint.replace(/\/$/, "") + "/chat/completions", {
-    method: "POST", headers,
-    body: JSON.stringify({
-      model: s.translateModel, temperature: 0.2,
-      messages: [
-        { role: "system", content: "你是即時字幕翻譯。把使用者給的直播字幕翻成" + target + "，只輸出譯文，不要解釋、不要加引號。" },
-        { role: "user", content: text }
-      ]
-    })
-  }, TRANSLATE_TIMEOUT_MS, "翻譯");
-  const out = d && d.choices && d.choices[0] && d.choices[0].message && d.choices[0].message.content;
-  if (!out) throw new Error("翻譯端點回傳格式不符");
+  const out = await fetchChat(s, s.translateEndpoint, s.translateKey, {
+    model: s.translateModel, temperature: s.temperature,
+    messages: [
+      { role: "system", content: "你是即時字幕翻譯。把使用者給的直播字幕翻成" + target + "，只輸出譯文，不要解釋、不要加引號。" },
+      { role: "user", content: text }
+    ]
+  }, s.translateTimeoutSec * 1000, "翻譯");
   return maybeTraditional(out.trim(), targetLang || s.targetLang);
 }
 
@@ -143,7 +267,7 @@ async function translateLocal(s, text, targetLang, sourceLang) {
   const d = await fetchJson(s.localUrl.replace(/\/$/, "") + "/api/extension/translate", {
     method: "POST", headers,
     body: JSON.stringify({ text, target_lang: targetLang || s.targetLang, source_lang: sourceLang || s.sourceLang })
-  }, TRANSLATE_TIMEOUT_MS, "翻譯");
+  }, s.translateTimeoutSec * 1000, "翻譯");
   const out = d && (d.translated || d.translation || d.text);
   if (!out) throw new Error("本地版回傳格式不符");
   return maybeTraditional(String(out).trim(), targetLang || s.targetLang);
@@ -158,9 +282,20 @@ async function translate(s, text, opts) {
     const backend = order[i];
     DIAG.translate_status = backend + (i ? "（備援）" : "");
     try {
-      const out = backend === "local"
-        ? await translateLocal(s, text, opts.targetLang, opts.sourceLang)
-        : await translateOpenAI(s, text, opts.targetLang);
+      let out = null, attemptErr = null;
+      for (let attempt = 0; attempt <= s.retryCount; attempt++) {
+        try {
+          out = backend === "local"
+            ? await translateLocal(s, text, opts.targetLang, opts.sourceLang)
+            : await translateOpenAI(s, text, opts.targetLang);
+          attemptErr = null; break;
+        } catch (e) {
+          attemptErr = e;
+          if ((e && e.timeout) || attempt >= s.retryCount) break;
+          await new Promise((res) => setTimeout(res, 300 * (attempt + 1)));
+        }
+      }
+      if (attemptErr) throw attemptErr;
       DIAG.last_latency_ms = Date.now() - t0;
       DIAG.last_latency_s = Math.round((Date.now() - t0) / 100) / 10;
       return { text: out, backend, fallbackUsed: i > 0 };
@@ -193,7 +328,7 @@ async function transcribeOpenAI(s, b64, mime, sourceLang) {
   if (s.sttKey) headers["Authorization"] = "Bearer " + s.sttKey;
   const d = await fetchJson(s.sttEndpoint.replace(/\/$/, "") + "/audio/transcriptions", {
     method: "POST", headers, body: form
-  }, STT_TIMEOUT_MS, "辨識");
+  }, s.sttTimeoutSec * 1000, "辨識");
   return (d && d.text || "").trim();
 }
 
@@ -205,43 +340,94 @@ async function transcribeLocal(s, b64, mime, sourceLang, targetLang) {
   const d = await fetchJson(s.localUrl.replace(/\/$/, "") + "/api/extension/transcribe", {
     method: "POST", headers,
     body: JSON.stringify({ audio_base64: b64, mime, target_lang: targetLang || s.targetLang, source_lang: sourceLang || s.sourceLang })
-  }, STT_TIMEOUT_MS, "辨識");
+  }, s.sttTimeoutSec * 1000, "辨識");
   return { text: (d && d.text || "").trim(),
            translated: maybeTraditional((d && (d.translated || d.translation) || "").trim(), targetLang || s.targetLang) };
 }
 
-async function testConnection(s) {
+async function testCloudChecks(s) {
+  const checks = [];
+  const groups = [
+    { name: "翻譯", endpoint: s.translateEndpoint, key: s.translateKey, model: s.translateModel },
+    { name: "辨識", endpoint: s.sttEndpoint, key: s.sttKey, model: s.sttModel },
+    { name: "視覺OCR", endpoint: s.visionEndpoint || s.translateEndpoint,
+      key: s.visionKey || s.translateKey, model: s.visionModel || s.translateModel }
+  ];
+  const cache = {};
+  for (const g of groups) {
+    if (!g.endpoint) { checks.push({ name: g.name + "位址", ok: false, detail: "未填端點" }); continue; }
+    const ck = g.endpoint + "|" + (g.key ? "key" : "nokey");
+    if (!(ck in cache)) {
+      try { cache[ck] = { ids: await listModels(g.endpoint, g.key) }; }
+      catch (e) { cache[ck] = { error: String(e && e.message || e) }; }
+    }
+    const r = cache[ck];
+    if (r.error) {
+      const auth = /HTTP 40[13]/.test(r.error);
+      checks.push({ name: g.name + "位址", ok: auth, detail: auth ? "位址可連通" : "連不上或路徑不符：" + r.error });
+      checks.push({ name: g.name + "金鑰", ok: false, detail: auth ? "金鑰被拒（401/403），請確認金鑰與供應商" : "無法驗證（位址先失敗）" });
+      checks.push({ name: g.name + "模型", ok: false, detail: "無法驗證（清單取得失敗），可手填模型名稱" });
+    } else {
+      checks.push({ name: g.name + "位址", ok: true, detail: g.endpoint + " /models 可連通（" + r.ids.length + " 個模型）" });
+      checks.push({ name: g.name + "金鑰", ok: true, detail: g.key ? "金鑰已接受" : "未填金鑰且服務未拒絕（本機服務常見）" });
+      if (!g.model) checks.push({ name: g.name + "模型", ok: false, detail: "未填模型，可用「取得模型清單」選或手填" });
+      else if (r.ids.includes(g.model)) checks.push({ name: g.name + "模型", ok: true, detail: g.model + " 在清單中" });
+      else checks.push({ name: g.name + "模型", ok: false, detail: g.model + " 不在清單中（可能不存在或為別名），請核對或手填正確名稱" });
+    }
+  }
+  return checks;
+}
+async function testLocalChecks(s) {
+  const checks = [];
+  const headers = {};
+  if (s.localToken) headers["X-Lan-Token"] = s.localToken;
+  try {
+    const d = await fetchJson(s.localUrl.replace(/\/$/, "") + "/api/status", { headers }, 10000, "本地連線");
+    checks.push({ name: "本地位址", ok: true, detail: s.localUrl + " /api/status 回應正常" });
+    checks.push({ name: "區網token", ok: true, detail: s.localToken ? "token 已接受" : "未填 token 且服務未拒絕（本機模式常見）" });
+    checks.push({ name: "本地模型", ok: !!(d && d.config),
+      detail: d && d.config ? "STT：" + (d.config.stt_provider || "?") + "／翻譯：" + (d.config.translate_provider || "?")
+                             : "狀態回應未含模型設定，請確認本地版已啟動完成" });
+  } catch (e) {
+    const msg = String(e && e.message || e);
+    const auth = /HTTP 40[13]/.test(msg);
+    checks.push({ name: "本地位址", ok: auth, detail: auth ? "位址可連通" : "連不上：" + msg + "（確認本地版已啟動、同一區網、IP/埠正確）" });
+    checks.push({ name: "區網token", ok: false, detail: auth ? "token 被拒，請核對本地版區網 token" : "無法驗證（位址先失敗）" });
+    checks.push({ name: "本地模型", ok: false, detail: "無法驗證" });
+  }
+  return checks;
+}
+async function testConnection(s, only) {
+  s = normalizeSettings(s);
   const t0 = Date.now();
-  if (s.backend === "local") {
-    const headers = {};
-    if (s.localToken) headers["X-Lan-Token"] = s.localToken;
-    const d = await fetchJson(s.localUrl.replace(/\/$/, "") + "/api/status", { headers }, 10000);
-    return { ok: true, ms: Date.now() - t0, detail: "本地版 /api/status 回應正常" + (d && d.config ? "（STT：" + (d.config.stt_provider || "?") + "／翻譯：" + (d.config.translate_provider || "?") + "）" : "") + "。插件端點 /api/extension/* 已由本地版支援，失敗會明講原因。" };
-  }
-  if (s.backend === "openai") {
-    const out = await translateOpenAI(s, "Hello, this is a connection test.");
-    return { ok: true, ms: Date.now() - t0, detail: "翻譯端點測試譯文：" + out };
-  }
-  throw new Error("尚未選擇後端");
+  let checks = [];
+  if ((!only || only === "local") && backendReadyFor(s, "local")) checks = checks.concat(await testLocalChecks(s));
+  if ((!only || only === "openai") && backendReadyFor(s, "openai")) checks = checks.concat(await testCloudChecks(s));
+  if (!checks.length) throw new Error("尚未設定任何後端：請先填本地版位址或雲端端點/模型");
+  const addrOk = checks.filter((c) => /位址$/.test(c.name)).some((c) => c.ok);
+  const detail = checks.map((c) => (c.ok ? "✓ " : "✗ ") + c.name + "：" + c.detail).join("\n")
+    + "\n（雲端只查 /models 清單、不實際翻譯，避免測試產生費用；模型不在清單可能是別名。）";
+  return { ok: addrOk, ms: Date.now() - t0, checks, detail, status: backendStatus(s) };
+}
+async function testOllama(url) {
+  const base = (url || "http://localhost:11434").replace(/\/v1\/?$/, "").replace(/\/$/, "");
+  const d = await fetchJson(base + "/api/tags", {}, 8000, "Ollama 連線");
+  const names = ((d && d.models) || []).map((m) => m.name).filter(Boolean);
+  return { ok: true, models: names, detail: "Ollama 可連通，已安裝模型 " + names.length + " 個" + (names.length ? "：" + names.join("、") : "（請先 ollama pull 模型）") };
 }
 
 async function ocrImage(s, dataUrl) {
-  // 插件不內建 OCR 模型（Tesseract.js 需打包大型 worker/語言包，未內建不假裝）。
-  // 已設定雲端視覺模型時用 chat completions image_url 辨識；否則明示。
-  if (!backendReadyFor(s, "openai")) {
-    throw new Error("圖片 OCR 需要雲端視覺模型：請在設定填 OpenAI 相容端點、支援圖片的翻譯模型與金鑰；或改用 Android App 的 ML Kit 離線 OCR。插件本身不含 OCR 模型。");
+  // 插件不內建 OCR 模型。視覺端點/模型/金鑰可分開設定，留空沿用翻譯設定。
+  const endpoint = s.visionEndpoint || s.translateEndpoint;
+  const model = s.visionModel || s.translateModel;
+  const key = s.visionKey || s.translateKey;
+  if (!endpoint || !model) {
+    throw new Error("圖片 OCR 需要雲端視覺模型：請在設定填視覺（OCR）端點與支援圖片的模型（或翻譯端點/模型）與金鑰；或改用 Android App 的 ML Kit 離線 OCR。插件本身不含 OCR 模型。");
   }
-  const headers = { "Content-Type": "application/json" };
-  if (s.translateKey) headers["Authorization"] = "Bearer " + s.translateKey;
-  const d = await fetchJson(s.translateEndpoint.replace(/\/$/, "") + "/chat/completions", {
-    method: "POST", headers,
-    body: JSON.stringify({ model: s.translateModel, temperature: 0, messages: [
-      { role: "user", content: [
-        { type: "text", text: "辨識圖片中的所有文字，只輸出原文，不要翻譯、不要解釋。" },
-        { type: "image_url", image_url: { url: dataUrl } } ] } ] })
-  }, 60000, "圖片辨識");
-  const out = d && d.choices && d.choices[0] && d.choices[0].message && d.choices[0].message.content;
-  if (!out) throw new Error("雲端模型未回傳辨識文字（模型可能不支援圖片）");
+  const out = await fetchChat(s, endpoint, key, { model, temperature: 0, messages: [
+    { role: "user", content: [
+      { type: "text", text: "辨識圖片中的所有文字，只輸出原文，不要翻譯、不要解釋。" },
+      { type: "image_url", image_url: { url: dataUrl } } ] } ] }, 60000, "圖片辨識");
   return out.trim();
 }
 
@@ -251,7 +437,7 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const s = await getSettings();
       if (msg.type === "getSettings") {
         const pub = Object.assign({}, s);
-        delete pub.sttKey; delete pub.translateKey; delete pub.localToken;
+        for (const k of SECRET_FIELDS) delete pub[k];
         pub.backendReady = backendReady(s);
         sendResponse({ ok: true, settings: pub });
       } else if (msg.type === "translate") {
@@ -259,7 +445,19 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const r = await translate(s, msg.text, { targetLang: msg.targetLang, sourceLang: msg.sourceLang });
         sendResponse({ ok: true, translated: r.text, ms: Date.now() - t0, backend: r.backend, fallbackUsed: r.fallbackUsed, diagnostics: diagSnapshot() });
       } else if (msg.type === "recommend") {
-        sendResponse({ ok: true, recommend: recommendPath(s, !!msg.hasCaptions), order: backendOrder(s) });
+        sendResponse({ ok: true, recommend: recommendPath(s, !!msg.hasCaptions), order: backendOrder(s), status: backendStatus(s) });
+      } else if (msg.type === "providerPresets") {
+        sendResponse({ ok: true, presets: PROVIDER_PRESETS });
+      } else if (msg.type === "listModels") {
+        sendResponse({ ok: true, models: await listModels(msg.endpoint, msg.key || "") });
+      } else if (msg.type === "testOllama") {
+        sendResponse(Object.assign({ ok: true }, await testOllama(msg.url)));
+      } else if (msg.type === "exportSettings") {
+        sendResponse({ ok: true, payload: sanitizeExport(s) });
+      } else if (msg.type === "importSettings") {
+        const r = mergeImport(s, msg.payload);
+        await api.storage.local.set({ settings: r.settings });
+        sendResponse({ ok: true, applied: r.applied, status: backendStatus(r.settings) });
       } else if (msg.type === "ocr") {
         const t0 = Date.now();
         const text = await ocrImage(s, msg.dataUrl);
@@ -301,7 +499,7 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({ ok: true, text, translated, ms: Date.now() - t0, backend: usedBackend, diagnostics: diagSnapshot() });
       } else if (msg.type === "testConnection") {
         const merged = Object.assign({}, s, msg.settings || {});
-        sendResponse(Object.assign({ ok: true }, await testConnection(merged)));
+        sendResponse(Object.assign({ ok: true }, await testConnection(merged, msg.only)));
       } else {
         sendResponse({ ok: false, error: "未知訊息" });
       }
@@ -313,5 +511,5 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { toTraditional, maybeTraditional, DIAG, diagSnapshot, fetchJson, TRANSLATE_TIMEOUT_MS, STT_TIMEOUT_MS, recommendPath, backendOrder, backendReadyFor };
+  module.exports = { toTraditional, maybeTraditional, DIAG, diagSnapshot, fetchJson, TRANSLATE_TIMEOUT_MS, STT_TIMEOUT_MS, recommendPath, backendOrder, backendReadyFor, DEFAULTS, PROVIDER_PRESETS, normalizeSettings, sanitizeExport, mergeImport, backendStatus, parseStreamText, listModels, testConnection };
 }
