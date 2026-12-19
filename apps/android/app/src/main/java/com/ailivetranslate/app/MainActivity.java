@@ -2,6 +2,7 @@ package com.ailivetranslate.app;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.ActivityManager;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -280,6 +281,8 @@ public class MainActivity extends Activity {
     private Spinner micSensSpinner;
     private LinearLayout internalSection, micSection, streamSection, sharedSection;
     private TextView modeHint, micPermInfo, streamInfo, hardwareInfo, readyInfo, diagSummary, recInfo;
+    private TextView onnxSummary, stepsView;
+    private Button[] featureBtns;
     private Button recBtn;
     private LinearLayout voiceSection, textSection;
     private TextView voiceResult, textResult;
@@ -607,19 +610,25 @@ public class MainActivity extends Activity {
     // 日文：Moonshine 日文專用且較小優先；若 SenseVoice 已下載而 Moonshine
     // 未下載，用已下載的 SenseVoice 免再下載；都不選較重的 Zipformer。
     // 英/中：SenseVoice 優先於較重的 Zipformer。阿/俄/泰/越/印尼僅 Zipformer。
-    private int recommendedEngineFor(String base) {
+    private int[] engineCandidatesFor(String base) {
         switch (base) {
-            case "ja":
-                if (modelPackReady(packForEngine(ENGINE_MOONSHINE))) return ENGINE_MOONSHINE;
-                if (modelPackReady(packForEngine(ENGINE_SENSEVOICE))) return ENGINE_SENSEVOICE;
-                return ENGINE_MOONSHINE;
+            case "ja": return new int[]{ENGINE_MOONSHINE, ENGINE_SENSEVOICE};
             case "ar": case "ru": case "th": case "vi": case "id":
-                return ENGINE_ZIPFORMER;
-            case "auto": case "en": case "ko": case "yue":
-                return ENGINE_SENSEVOICE;
+                return new int[]{ENGINE_ZIPFORMER};
+            case "auto": case "ko": case "yue":
+                return new int[]{ENGINE_SENSEVOICE};
+            case "en": return new int[]{ENGINE_SENSEVOICE, ENGINE_ZIPFORMER};
             default:
-                return base.startsWith("zh") ? ENGINE_SENSEVOICE : -1;
+                return base.startsWith("zh")
+                    ? new int[]{ENGINE_SENSEVOICE, ENGINE_ZIPFORMER} : new int[0];
         }
+    }
+    private int recommendedEngineFor(String base) {
+        int[] cand = engineCandidatesFor(base);
+        if (cand.length == 0) return -1;
+        // 已下載的完全適用模型優先沿用，不讓使用者默默再下載第二個
+        for (int e : cand) if (modelPackReady(packForEngine(e))) return e;
+        return cand[0];
     }
     private String recommendationReason(String base) {
         int rec = recommendedEngineFor(base);
@@ -627,8 +636,8 @@ public class MainActivity extends Activity {
         String name = packForEngine(rec).shortName;
         if ("ja".equals(base))
             return rec == ENGINE_MOONSHINE
-                ? "日文推薦 Moonshine Base JA（日文專用、模型較小），不選較重的 Zipformer。"
-                : "日文推薦 SenseVoice（已下載免再下載；Moonshine 日文專用也可，進階設定可換）。";
+                ? "日文只推薦一個：Moonshine Base JA（日文專用、模型較小），不選較重的 Zipformer。"
+                : "日文只推薦一個：SenseVoice（已下載免再下載，不必再下 Moonshine）。";
         if (rec == ENGINE_ZIPFORMER)
             return "此語系手機端僅 Streaming Zipformer 支援（模型較大，入門裝置可能較慢）。";
         if ("auto".equals(base))
@@ -884,9 +893,10 @@ public class MainActivity extends Activity {
                     recBtn.setVisibility(View.GONE);
                 } else {
                     ModelPack rp = packForEngine(rec);
-                    recInfo.setText("推薦模型（已依語言與裝置自動選好，不用自己挑）："
+                    recInfo.setText("只推薦一個完全適用模型（不用自己挑）："
                         + rp.shortName + "，約 " + rp.sizeText()
-                        + (modelPackReady(rp) ? "，已下載 ✓" : "，尚未下載"));
+                        + (modelPackReady(rp) ? "，已下載 ✓ 沿用不重下" : "，尚未下載")
+                        + "\n" + recommendationReason(sourceBase()));
                     recBtn.setVisibility(View.VISIBLE);
                     recBtn.setText(modelPackReady(rp) ? "✓ 推薦模型已就緒" : "⬇ 下載推薦模型（" + rp.sizeText() + "）");
                 }
@@ -921,6 +931,16 @@ public class MainActivity extends Activity {
     private void selectFeature(int idx) {
         featureIdx = idx;
         prefs.edit().putInt("featureIdx", idx).apply();
+        if (featureBtns != null) for (int i = 0; i < featureBtns.length; i++)
+            if (featureBtns[i] != null) {
+                if (i == idx) stylePrimary(featureBtns[i]);
+                else { featureBtns[i].setBackground(rounded(C_CARD2, 14, C_STROKE, 1));
+                       featureBtns[i].setTextColor(C_TEXT); }
+            }
+        if (stepsView != null) stepsView.setText(idx == 0
+            ? "只要三步：① 貼連結　② 按開始翻譯　③ 看字幕"
+            : idx == 1 ? "語音：① 選單向或對話　② 按大按鈕說話　③ 看譯文"
+            : "文字/截圖：① 貼文字或選圖片　② 按翻譯　③ 複製結果");
         if (voiceSection != null) voiceSection.setVisibility(idx == 1 ? View.VISIBLE : View.GONE);
         if (textSection != null) textSection.setVisibility(idx == 2 ? View.VISIBLE : View.GONE);
         if (idx == 0) setStatus("影片即時翻譯：貼連結，按開始翻譯看字幕。");
@@ -1399,13 +1419,14 @@ public class MainActivity extends Activity {
         subtitleHint.setTextSize(13); subtitleHint.setTextColor(C_MUTED);
         subtitleHint.setPadding(dp(2), dp(2), 0, dp(14));
         root.addView(subtitleHint);
-        TextView steps = infoText();
-        steps.setText("只要三步：① 貼連結　② 按開始翻譯　③ 看字幕（進階設定在最下方，平常不用動）");
-        steps.setTextColor(C_TEXT); steps.setTextSize(14);
-        steps.setBackground(rounded(C_CARD, 14, C_STROKE, 1));
-        steps.setPadding(dp(14), dp(12), dp(14), dp(12));
-        root.addView(steps);
+        stepsView = infoText();
+        stepsView.setText("只要三步：① 貼連結　② 按開始翻譯　③ 看字幕（進階設定在最下方，平常不用動）");
+        stepsView.setTextColor(C_TEXT); stepsView.setTextSize(14);
+        stepsView.setBackground(rounded(C_CARD, 14, C_STROKE, 1));
+        stepsView.setPadding(dp(14), dp(12), dp(14), dp(12));
+        root.addView(stepsView);
         LinearLayout featRow = new LinearLayout(this);
+        featureBtns = new Button[3];
         String[] featNames = {"🎬 影片即時翻譯", "🎙 語音翻譯", "🖼 畫面/文字翻譯"};
         for (int i = 0; i < 3; i++) {
             final int idx = i;
@@ -1414,6 +1435,7 @@ public class MainActivity extends Activity {
             fb.setMinWidth(0); fb.setSingleLine(false);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
             lp.setMarginEnd(dp(8)); lp.topMargin = dp(12); fb.setLayoutParams(lp);
+            featureBtns[i] = fb;
             fb.setOnClickListener(v -> selectFeature(idx));
             featRow.addView(fb);
         }
@@ -1792,6 +1814,8 @@ public class MainActivity extends Activity {
         });
         internalSection.addView(engineSpinner);
         internalSection.addView(label("CPU 引擎模型（下載後離線辨識）"));
+        onnxSummary = infoText(); onnxSummary.setTextColor(C_TEXT);
+        internalSection.addView(onnxSummary);
         for (int i = 0; i < ONNX_PACKS.length; i++) {
             final ModelPack pack = ONNX_PACKS[i];
             TextView info = infoText();
@@ -3293,6 +3317,21 @@ public class MainActivity extends Activity {
 
     // ---------- 內部音訊模式：MediaProjection 擷取 + ONNX 裝置辨識 ----------
     private void updateOnnxInfo() {
+        if (onnxSummary != null) {
+            long total = 0; StringBuilder unused = new StringBuilder();
+            int rec = recommendedEngineFor(sourceBase());
+            for (ModelPack pk : ONNX_PACKS) if (modelPackReady(pk)) {
+                total += pk.totalBytes();
+                if (pk.engine != rec && pk.engine != engineIdx())
+                    unused.append(pk.shortName).append(" ");
+            }
+            String txt = "已下載模型總容量：約 " + String.format("%.1fMiB", total / 1048576.0)
+                + (unused.length() > 0
+                    ? "\n目前語系未使用：" + unused.toString().trim()
+                        + "（可刪除釋放空間，之後需要再下載）"
+                    : "\n沒有未使用的已下載模型。");
+            ui.post(() -> onnxSummary.setText(txt));
+        }
         for (int i = 0; i < ONNX_PACKS.length; i++) {
             ModelPack pack = ONNX_PACKS[i];
             TextView view = onnxInfoViews[i];
@@ -3321,6 +3360,22 @@ public class MainActivity extends Activity {
     // 才 rename 啟用；已完整且 hash 正確的檔跳過（斷點續下）。同時只下一個
     // 模型；下載中按開始會排隊 onReady，下載完成自動續行。
     private void downloadOnnxModel(ModelPack pack, Runnable onReady) {
+        if (!modelPackReady(pack) && !modelDownloading) {
+            // 下載前只推薦一個並明示大小與理由，避免默默下載兩個才發現選錯
+            String reason = recommendationReason(sourceBase());
+            new AlertDialog.Builder(this)
+                .setTitle("下載 " + pack.shortName + " 模型？")
+                .setMessage("大小約 " + pack.sizeText() + "（建議 Wi-Fi）。\n" + reason
+                    + "\n已下載的適用模型會優先沿用，不會重複下載。")
+                .setPositiveButton("下載", (d, w) -> downloadOnnxModelConfirmed(pack, onReady))
+                .setNegativeButton("先不要", (d, w) ->
+                    setStatus("已取消下載 " + pack.shortName + "。需要時按「下載推薦模型」即可。"))
+                .show();
+            return;
+        }
+        downloadOnnxModelConfirmed(pack, onReady);
+    }
+    private void downloadOnnxModelConfirmed(ModelPack pack, Runnable onReady) {
         if (modelDownloading) {
             if (pack.id.equals(downloadingPackId) && onReady != null) {
                 pendingDownloadReady = onReady;
