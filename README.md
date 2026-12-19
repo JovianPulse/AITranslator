@@ -7,7 +7,7 @@
 
 | 版本 | 目錄 | 狀態 |
 |---|---|---|
-| Android App | `apps/android/` | v1.6.6：三大功能入口（影片即時翻譯／語音翻譯含對話翻譯雙語模式／畫面・截圖・文字翻譯 OCR）＋直觀三步流程（貼連結→開始翻譯→看字幕）、推薦模型一鍵下載、進階設定收合；三模式（內部音訊／麥克風／本地後端串流）＋CPU ONNX 辨識（SenseVoice 預設・Moonshine Base JA・Streaming Zipformer 八語）＋ML Kit 翻譯＋硬體檢測建議 |
+| Android App | `apps/android/` | v1.6.6：四大功能入口（影片即時翻譯→對話翻譯→語音翻譯→畫面・截圖・文字翻譯 OCR）＋直觀三步流程（貼連結→開始翻譯→看字幕）、推薦模型一鍵下載、進階設定收合；三模式（內部音訊／麥克風／本地後端串流）＋CPU ONNX 辨識（SenseVoice 預設・Moonshine Base JA・Streaming Zipformer 八語）＋ML Kit 翻譯＋硬體檢測建議 |
 | Windows 本地版 | `apps/windows/` | 待上傳：yt-dlp 抓串流＋STT/翻譯供應商 |
 | 瀏覽器插件 | `apps/extension/` | 待上傳：頁面字幕/captureStream 切塊送後端 |
 | Muse 空間版 | `apps/space/` | 待上傳：規格與匯出（沙盒無法擷取嵌入播放器音訊） |
@@ -118,7 +118,7 @@ tag 以前綴分版（如 `android-v1.5.9`）。
 ## 設定架構（v1.6.6，方便維護更新）
 
 - 共用設定一份：目標語言、雙語、字體大小/背景/位置（`settings` SharedPreferences）。
-- 功能模組設定分開：影片＝模式/辨識引擎/執行緒；語音＝麥克風方式/靈敏度；對話翻譯＝雙語語言對（預設繁中↔日文）/TTS 朗讀開關/對方區旋轉（`convLangA`/`convLangB`/`convTts`/`convRotate`，辨識 SenseVoice 中/英/日/韓/粵、翻譯 ML Kit 雙向）；畫面・截圖・文字＝OCR script（依來源語言自動選）/翻譯。
+- 功能模組設定分開：影片＝模式/辨識引擎/執行緒；語音＝麥克風方式/靈敏度；對話翻譯＝雙語語言對（預設繁中↔日文）/TTS 朗讀開關/對方區旋轉（`convLangA`/`convLangB`/`convTts`/`convRotate`，辨識依語系推薦引擎、翻譯 ML Kit 雙向）；雲端模型＝共用 OpenAI 相容設定（端點/模型/金鑰遮罩只存裝置，`cloudEnabled`＋各功能 `cloud_video/conv/voice/text` 開關，預設本地、失敗退回本地，文字送雲端有費用/延遲/隱私提示）；模型推薦只選一個完全適用、已下載適用優先沿用、下載前確認大小與理由；畫面・截圖・文字＝OCR script（依來源語言自動選）/翻譯。
 - 模型目錄集中管理：ONNX 模型在 `MainActivity.ONNX_PACKS`（名稱、大小、語言、授權、下載檔與 SHA-256、適用引擎）；新增模型只加目錄項目，UI 依目錄產生下載/刪除與推薦，不改 UI 邏輯。ML Kit 翻譯/OCR 模型由 Google Play 服務下載管理。
 - 設定版本與遷移：以 `v163WhisperRemoved`、`v163ModeGroups` 等旗標做一次性遷移，舊設定保留；新增設定請加新旗標，不要改舊鍵意義。
 - 新增功能步驟：加功能入口按鈕與 section、共用 `translateDevice` 翻譯管線、模型進目錄、README 同步。
