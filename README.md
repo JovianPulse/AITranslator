@@ -7,7 +7,7 @@
 
 | 版本 | 目錄 | 狀態 |
 |---|---|---|
-| Android App | `apps/android/` | v1.6.6：四大功能入口（影片即時翻譯→對話翻譯→語音翻譯→畫面・截圖・文字翻譯 OCR）＋直觀三步流程（貼連結→開始翻譯→看字幕）、推薦模型一鍵下載、進階設定收合；三模式（內部音訊／麥克風／本地後端串流）＋CPU ONNX 辨識（SenseVoice 預設・Moonshine Base JA・Streaming Zipformer 八語）＋ML Kit 翻譯＋硬體檢測建議 |
+| Android App | `apps/android/` | v1.6.7：本地/雲端模型設定優化（供應商範本、辨識/翻譯/OCR 分開模型、GET /models 清單、逾時/重試/溫度/串流、備援順序、分項連線測試、用量估算、設定匯出入不含金鑰、恢復預設）＋四大功能入口（影片即時翻譯→對話翻譯→語音翻譯→畫面・截圖・文字翻譯 OCR）＋直觀三步流程（貼連結→開始翻譯→看字幕）、推薦模型一鍵下載、進階設定收合；三模式（內部音訊／麥克風／本地後端串流）＋CPU ONNX 辨識（SenseVoice 預設・Moonshine Base JA・Streaming Zipformer 八語）＋ML Kit 翻譯＋硬體檢測建議 |
 | Windows 本地版 | `apps/windows/` | 待上傳：yt-dlp 抓串流＋STT/翻譯供應商 |
 | 瀏覽器插件 | `apps/extension/` | v0.3.1（prerelease，XPI 未簽章）：頁面字幕/captureStream 切塊送後端；本地/雲端模型設定優化 |
 | Muse 空間版 | `apps/space/` | 待上傳：規格與匯出（沙盒無法擷取嵌入播放器音訊） |
@@ -90,7 +90,7 @@ GitHub Actions（`.github/workflows/android.yml`）：push 到
 
 ```
 AITranslator/
-  apps/android/      # Android App（v1.6.6）
+  apps/android/      # Android App（v1.6.7）
   apps/windows/      # Windows 本地版（待補上）
   apps/extension/    # 瀏覽器插件（待補上）
   apps/space/        # Muse 空間版規格/匯出（待補上）
@@ -115,10 +115,21 @@ tag 以前綴分版（如 `android-v1.5.9`）。
   日後手動上傳 PNG 可還原原圖示。
 
 
-## 設定架構（v1.6.6，方便維護更新）
+## 設定架構（v1.6.7，方便維護更新）
 
 - 共用設定一份：目標語言、雙語、字體大小/背景/位置（`settings` SharedPreferences）。
 - 功能模組設定分開：影片＝模式/辨識引擎/執行緒；語音＝麥克風方式/靈敏度；對話翻譯＝雙語語言對（預設繁中↔日文）/TTS 朗讀開關/對方區旋轉（`convLangA`/`convLangB`/`convTts`/`convRotate`，辨識依語系推薦引擎、翻譯 ML Kit 雙向）；雲端模型＝共用 OpenAI 相容設定（端點/模型/金鑰遮罩只存裝置，`cloudEnabled`＋各功能 `cloud_video/conv/voice/text` 開關，預設本地、失敗退回本地，文字送雲端有費用/延遲/隱私提示）；模型推薦只選一個完全適用、已下載適用優先沿用、下載前確認大小與理由；畫面・截圖・文字＝OCR script（依來源語言自動選）/翻譯。
 - 模型目錄集中管理：ONNX 模型在 `MainActivity.ONNX_PACKS`（名稱、大小、語言、授權、下載檔與 SHA-256、適用引擎）；新增模型只加目錄項目，UI 依目錄產生下載/刪除與推薦，不改 UI 邏輯。ML Kit 翻譯/OCR 模型由 Google Play 服務下載管理。
 - 設定版本與遷移：以 `v163WhisperRemoved`、`v163ModeGroups` 等旗標做一次性遷移，舊設定保留；新增設定請加新旗標，不要改舊鍵意義。
 - 新增功能步驟：加功能入口按鈕與 section、共用 `translateDevice` 翻譯管線、模型進目錄、README 同步。
+
+### 本地/雲端模型設定（v1.6.7）
+
+- 預設本地不變：SenseVoice＋ML Kit，雲端預設關閉。常用開關（啟用雲端、各功能開關、分項測試）在共用區，細節在進階設定收合區，變更自動套用。
+- 供應商範本只填位址：OpenAI 相容通用 `https://api.openai.com/v1`、OpenRouter `https://openrouter.ai/api/v1`、Ollama `http://192.168.1.10:11434/v1`、LM Studio `http://192.168.1.10:1234/v1`（後兩者 IP 須改成自己電腦區網 IP，手機 localhost 是手機自己；本地端點免金鑰）。
+- 辨識 STT／翻譯／OCR 視覺三組端點/模型/金鑰分開（OCR 端點/金鑰留空沿用翻譯，OCR 模型留空用本地 ML Kit OCR；填了且雲端文字開啟才送圖片到雲端）。模型可按「取得清單」以 GET `/models` 選擇，也可手填。
+- 逾時（10/30/60/120 秒）、失敗重試（0–3 次）、翻譯溫度（0/0.2/0.5/0.8）、串流開關（SSE delta，供應商需支援）、備援順序（雲端→本地／本地→雲端／只用雲端不退回，套用文字與對話翻譯、OCR）。
+- 分項連線測試（GET `/models`，不送翻譯內容）：位址可達／金鑰有效／模型存在，翻譯、辨識、OCR 分開回報；本地服務測試含 Windows 本地版 `/api/status` 與本地 Ollama/LM Studio 端點。
+- 費用/隱私提示與用量估算（呼叫次數、送出字數、失敗次數；實際費用依供應商單價，App 無法換算金額）。金鑰只存裝置、遮罩顯示。
+- 本地模型：推薦理由、已下載實際容量、未使用模型刪除建議與一鍵刪除（確認後）、執行緒/裝置分級（CPU ONNX int8 預設）。
+- 設定匯出/匯入 JSON（白名單欄位，絕不含金鑰/token，匯入忽略金鑰欄位）、恢復預設（清偏好與金鑰、保留模型檔）、實際生效設定診斷與設定一致。
