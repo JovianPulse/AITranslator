@@ -7,7 +7,7 @@
 
 | 版本 | 目錄 | 狀態 |
 |---|---|---|
-| Android App | `apps/android/` | v1.6.3：三模式（內部音訊／麥克風／本地後端串流）＋CPU ONNX 辨識（SenseVoice 預設・Moonshine Base JA・Streaming Zipformer 八語）＋ML Kit 翻譯＋硬體檢測建議 |
+| Android App | `apps/android/` | v1.6.4：直觀三步流程（貼連結→開始翻譯→看字幕）、推薦模型一鍵下載、進階設定收合；三模式（內部音訊／麥克風／本地後端串流）＋CPU ONNX 辨識（SenseVoice 預設・Moonshine Base JA・Streaming Zipformer 八語）＋ML Kit 翻譯＋硬體檢測建議 |
 | Windows 本地版 | `apps/windows/` | 待上傳：yt-dlp 抓串流＋STT/翻譯供應商 |
 | 瀏覽器插件 | `apps/extension/` | 待上傳：頁面字幕/captureStream 切塊送後端 |
 | Muse 空間版 | `apps/space/` | 待上傳：規格與匯出（沙盒無法擷取嵌入播放器音訊） |
@@ -90,7 +90,7 @@ GitHub Actions（`.github/workflows/android.yml`）：push 到
 
 ```
 AITranslator/
-  apps/android/      # Android App（v1.6.3）
+  apps/android/      # Android App（v1.6.4）
   apps/windows/      # Windows 本地版（待補上）
   apps/extension/    # 瀏覽器插件（待補上）
   apps/space/        # Muse 空間版規格/匯出（待補上）
