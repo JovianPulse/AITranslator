@@ -9,7 +9,7 @@
 |---|---|---|
 | Android App | `apps/android/` | v1.6.6：四大功能入口（影片即時翻譯→對話翻譯→語音翻譯→畫面・截圖・文字翻譯 OCR）＋直觀三步流程（貼連結→開始翻譯→看字幕）、推薦模型一鍵下載、進階設定收合；三模式（內部音訊／麥克風／本地後端串流）＋CPU ONNX 辨識（SenseVoice 預設・Moonshine Base JA・Streaming Zipformer 八語）＋ML Kit 翻譯＋硬體檢測建議 |
 | Windows 本地版 | `apps/windows/` | 待上傳：yt-dlp 抓串流＋STT/翻譯供應商 |
-| 瀏覽器插件 | `apps/extension/` | 待上傳：頁面字幕/captureStream 切塊送後端 |
+| 瀏覽器插件 | `apps/extension/` | v0.3.1（prerelease，XPI 未簽章）：頁面字幕/captureStream 切塊送後端；本地/雲端模型設定優化 |
 | Muse 空間版 | `apps/space/` | 待上傳：規格與匯出（沙盒無法擷取嵌入播放器音訊） |
 | 共用規格 | `shared/` | 待上傳：診斷欄位、字幕格式、簡繁對照 |
 
