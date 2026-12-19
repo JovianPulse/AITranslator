@@ -5,7 +5,7 @@ for(const[v,t]of LANGS){const o=document.createElement("option");o.value=v;o.tex
 let settings={};
 async function load(){const got=await api.storage.local.get("settings");settings=Object.assign({enabled:true,bilingual:true,targetLang:"zh-TW",backend:"none"},got.settings||{});render();
 const r=await new Promise((res)=>{const p=api.runtime.sendMessage({type:"recommend"},res);if(p&&p.catch)p.catch(()=>res(null));});
-const rec=r&&r.recommend;$("status").textContent=rec?"推薦路徑："+rec.label+"\n"+rec.reason+"\n下一步：開啟 YouTube／Twitch 影片，有字幕軌請開 CC。":"尚未設定後端：點下方設定，選本地版或雲端。插件不能連 Muse。";}
+const rec=r&&r.recommend;const st=r&&r.status;const confList=st?[st.local.configured?"本地版":null,st.openai.configured?"雲端/本機相容":null].filter(Boolean):[];const conf=st?("\n已設定："+(confList.length?confList.join("＋"):"無")):"";$("status").textContent=rec?"推薦路徑："+rec.label+"\n"+rec.reason+conf+"\n下一步：開啟 YouTube／Twitch 影片，有字幕軌請開 CC。":"尚未設定後端：點下方設定，選本地版或雲端。插件不能連 Muse。";}
 function render(){$("enabledBtn").textContent=settings.enabled?"字幕翻譯：開啟中（點按關閉）":"字幕翻譯：已關閉（點按開啟）";$("enabledBtn").classList.toggle("off",!settings.enabled);$("bilingual").checked=!!settings.bilingual;$("targetLang").value=settings.targetLang;}
 async function save(patch){const got=await api.storage.local.get("settings");settings=Object.assign({},got.settings||{},patch);await api.storage.local.set({settings});render();}
 document.querySelectorAll(".tabs button").forEach((b)=>b.addEventListener("click",()=>{document.querySelectorAll(".tabs button").forEach((x)=>x.classList.toggle("on",x===b));for(const t of["video","text","voice"])$("tab-"+t).classList.toggle("hidden",t!==b.dataset.tab);}));
