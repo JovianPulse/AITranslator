@@ -303,6 +303,9 @@ public class MainActivity extends Activity {
     private Button[] featureBtns;
     private Button recBtn;
     private LinearLayout voiceSection, textSection;
+    // v1.6.8：影片專屬欄位（直播連結/播放器/翻譯方式/主按鈕等）只在影片功能顯示，
+    // 對話/語音/畫面文字不需直播連結，進入時不應看到連結欄位或貼連結步驟。
+    private final ArrayList<View> videoOnlyViews = new ArrayList<>();
     private TextView voiceResult, textResult;
     // v1.6.6 對話翻譯（雙語面對面）：上下兩區、各自按鈕說話
     private LinearLayout convSection, convTopPanel, convBottomPanel;
@@ -535,6 +538,13 @@ public class MainActivity extends Activity {
         loadSettingsIntoUi();
         updateMainButton();
         ui.post(() -> uiReady = true);
+        if (featureIdx != 0) {
+            // 還原到對話/語音/畫面文字時不顯示貼連結指示（selectFeature 已設好狀態）
+            if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+                micInfo.setText("注意：此裝置沒有可用的語音辨識服務，裝置端模式無法使用，請改用本地版串流或麥克風→後端模式。");
+            }
+            return;
+        }
         int m = mode();
         if (m == MODE_INTERNAL) {
             setStatus("內部音訊模式（推薦）：貼上直播連結播放，按「內部音訊翻譯」，"
@@ -913,6 +923,10 @@ public class MainActivity extends Activity {
             String url = urlInput == null ? "" : urlInput.getText().toString().trim();
             boolean hasUrl = !url.isEmpty() || !currentUrl.isEmpty();
             StringBuilder sb = new StringBuilder();
+            if (featureIdx != 0) {
+                // 對話/語音/畫面文字不用直播連結，不顯示貼連結步驟
+                readyInfo.setText("");
+            } else {
             sb.append(hasUrl ? "✓ 連結已貼上" : "① 先貼上直播連結（或按「貼上」）");
             int m = mode();
             if (m == MODE_INTERNAL) {
@@ -928,6 +942,7 @@ public class MainActivity extends Activity {
             }
             sb.append(hasUrl ? "\n③ 按下方大按鈕開始翻譯（會自動播放）" : "");
             readyInfo.setText(sb.toString());
+            }
             if (recInfo != null && recBtn != null) {
                 int rec = recommendedEngineFor(sourceBase());
                 if (rec < 0) {
@@ -988,6 +1003,7 @@ public class MainActivity extends Activity {
         if (voiceSection != null)
             voiceSection.setVisibility(idx == 1 || idx == 2 ? View.VISIBLE : View.GONE);
         if (textSection != null) textSection.setVisibility(idx == 3 ? View.VISIBLE : View.GONE);
+        for (View v : videoOnlyViews) v.setVisibility(idx == 0 ? View.VISIBLE : View.GONE);
         if (idx == 1 || idx == 2) setConvMode(idx == 1);
         if (idx == 0) {
             // 影片功能預設內部音訊：語音功能留下的麥克風設定不帶進影片，
@@ -2115,7 +2131,8 @@ public class MainActivity extends Activity {
         textResult = infoText(); textResult.setTextSize(18); textResult.setTextColor(C_TEXT);
         textResult.setText("翻譯結果會顯示在這裡，可複製。");
         textSection.addView(textResult);
-        root.addView(label("① 直播連結（影片翻譯）"));
+        TextView urlLabel = label("① 直播連結（影片翻譯）");
+        root.addView(urlLabel); videoOnlyViews.add(urlLabel);
 
         LinearLayout urlRow = new LinearLayout(this);
         urlInput = field("貼上 YouTube / Twitch / HLS(.m3u8) 連結", false);
@@ -2126,7 +2143,7 @@ public class MainActivity extends Activity {
         Button play = btn("▶ 播放");
         play.setOnClickListener(v -> playUrl(urlInput.getText().toString().trim()));
         urlRow.addView(urlInput); urlRow.addView(play);
-        root.addView(urlRow);
+        root.addView(urlRow); videoOnlyViews.add(urlRow);
         LinearLayout urlTools = new LinearLayout(this);
         Button pasteBtn = btn("📋 貼上連結"), recentBtn = btn("最近連結"), clearBtn = btn("清除");
         pasteBtn.setOnClickListener(v -> {
@@ -2148,9 +2165,9 @@ public class MainActivity extends Activity {
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
             lp.setMarginEnd(dp(8)); lp.topMargin = dp(8); b.setLayoutParams(lp); urlTools.addView(b);
         }
-        root.addView(urlTools);
+        root.addView(urlTools); videoOnlyViews.add(urlTools);
         readyInfo = infoText(); readyInfo.setTextColor(C_TEXT); readyInfo.setTextSize(14);
-        root.addView(readyInfo);
+        root.addView(readyInfo); videoOnlyViews.add(readyInfo);
         recInfo = infoText(); recInfo.setTextColor(C_TEXT); recInfo.setTextSize(14);
         root.addView(recInfo);
         recBtn = btn("⬇ 下載推薦模型");
@@ -2239,7 +2256,7 @@ public class MainActivity extends Activity {
             if (isFullscreen) exitFullscreen(true); else enterFullscreen(null, null);
         });
         stage.addView(fullscreenBtn);
-        root.addView(stage);
+        root.addView(stage); videoOnlyViews.add(stage);
 
         status = new TextView(this); status.setTextSize(13);
         status.setTextColor(0xFFC7D2E8); status.setLineSpacing(0, 1.25f);
@@ -2251,7 +2268,8 @@ public class MainActivity extends Activity {
         status.setLayoutParams(statusLp);
         root.addView(status);
 
-        root.addView(label("② 翻譯方式（預設已選好，平常不用改）"));
+        TextView modeLabel = label("② 翻譯方式（預設已選好，平常不用改）");
+        root.addView(modeLabel); videoOnlyViews.add(modeLabel);
         modeSpinner = spinner(MODE_GROUPS);
         modeSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
@@ -2270,9 +2288,9 @@ public class MainActivity extends Activity {
             }
             @Override public void onNothingSelected(AdapterView<?> p) {}
         });
-        root.addView(modeSpinner);
+        root.addView(modeSpinner); videoOnlyViews.add(modeSpinner);
         modeHint = infoText();
-        root.addView(modeHint);
+        root.addView(modeHint); videoOnlyViews.add(modeHint);
 
         // 主按鈕獨佔整行，避免手機上被次要按鈕擠壓裁切
         micBtn = btn("▶ 開始翻譯");
@@ -2283,7 +2301,7 @@ public class MainActivity extends Activity {
         micLp.topMargin = dp(12);
         micBtn.setLayoutParams(micLp);
         micBtn.setOnClickListener(v -> toggleMain());
-        root.addView(micBtn);
+        root.addView(micBtn); videoOnlyViews.add(micBtn);
         LinearLayout row1 = new LinearLayout(this);
         row1.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams row1Lp = new LinearLayout.LayoutParams(
@@ -2321,7 +2339,7 @@ public class MainActivity extends Activity {
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         row1.addView(extBtn); row1.addView(bilingualBox);
         row1.addView(smaller); row1.addView(bigger);
-        root.addView(row1);
+        root.addView(row1); videoOnlyViews.add(row1);
         LinearLayout rowStyle = new LinearLayout(this);
         Button bgBtn = btn("字幕背景"), posBtn = btn("字幕位置 上/下");
         bgBtn.setOnClickListener(v -> { subtitleBgIdx = (subtitleBgIdx + 1) % 4; applySubtitleStyle(); });
@@ -2331,7 +2349,7 @@ public class MainActivity extends Activity {
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
             lp.setMarginEnd(dp(8)); lp.topMargin = dp(8); b.setLayoutParams(lp); rowStyle.addView(b);
         }
-        root.addView(rowStyle);
+        root.addView(rowStyle); videoOnlyViews.add(rowStyle);
 
         volumeBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         volumeBar.setMax(100); volumeBar.setProgress(0);
@@ -3191,8 +3209,10 @@ public class MainActivity extends Activity {
         saveSettings();
         String typed = urlInput.getText().toString().trim();
         boolean anyActive = internalActive || deviceActive || streamActive || recording;
-        if (!anyActive && !typed.isEmpty() && !typed.equals(currentUrl)) playUrl(typed);
-        else if (!anyActive && typed.isEmpty() && currentUrl.isEmpty() && mode() != MODE_STREAM) {
+        // v1.6.8：直播連結只屬於影片翻譯。語音翻譯共用此啟停路徑，
+        // 不得因沒貼連結被擋下，也不得自動播放殘留的影片連結。
+        if (featureIdx == 0 && !anyActive && !typed.isEmpty() && !typed.equals(currentUrl)) playUrl(typed);
+        else if (featureIdx == 0 && !anyActive && typed.isEmpty() && currentUrl.isEmpty() && mode() != MODE_STREAM) {
             toast("先貼上直播連結"); setStatus("還沒貼連結：複製 YouTube/Twitch 直播連結後按「貼上連結」，再按開始翻譯。");
             updateReadyInfo(); return;
         }
