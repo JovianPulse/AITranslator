@@ -1,0 +1,282 @@
+// 愛翻譯（AI 翻譯） — content script（YouTube / Twitch）
+// 來源優先序：1) 頁面既有字幕 DOM 文字 → 翻譯；2) 無字幕且模式 auto →
+// video.captureStream() 擷取播放音訊，MediaRecorder 每約 5 秒切塊送後端辨識+翻譯。
+// 只處理使用者正在播放的公開影片；不自動化登入、不繞 DRM/付費牆、不讀帳號資料。
+"use strict";
+(function () {
+  const api = (typeof browser !== "undefined") ? browser : chrome;
+  let settings = null;
+  let overlay, lineOrig, lineTrans, statusEl, toggleBtn;
+  let lastCaption = "", captionSeenAt = 0, startedAt = Date.now();
+  let recorder = null, recording = false, chunkTimer = null, translating = false;
+  let pendingCaption = "", inFlightChunks = 0, chunkSeq = 0, shownSeq = 0;
+  let audioCtx = null, analyser = null, rmsTimer = null, recordStartedAt = 0;
+  // 共用診斷欄位（與 App/本地版同名同文案）
+  const diag = {
+    capture_rms: 0, capture_rms_max: 0, captured_seconds: 0, speech_seconds: 0,
+    chunks_sent: 0, chunks_dropped: 0, chunks_skipped_silence: 0,
+    last_chars: 0, total_chars: 0, last_segments: 0,
+    stt_status: "未啟動", translate_status: "未啟動", model_status: "未啟動",
+    last_error: "", translate_timeouts: 0, stt_timeouts: 0,
+    last_latency_ms: 0, last_latency_s: 0
+  };
+  function diagSummary() {
+    return "診斷｜擷取音量 RMS " + diag.capture_rms + "（最高 " + diag.capture_rms_max + "）" +
+      "｜已擷取 " + Math.round(diag.captured_seconds) + " 秒（語音 " + Math.round(diag.speech_seconds) + " 秒）" +
+      "｜送辨識 " + diag.chunks_sent + " 塊（丟舊 " + diag.chunks_dropped + "、靜音略過 " + diag.chunks_skipped_silence + "）" +
+      "｜辨識回傳 " + diag.last_chars + " 字（累計 " + diag.total_chars + " 字）" +
+      "｜STT：" + diag.stt_status + "｜翻譯：" + diag.translate_status +
+      "｜延遲約 " + diag.last_latency_s + " 秒" +
+      "｜翻譯逾時跳句 " + diag.translate_timeouts + " 次｜辨識逾時 " + diag.stt_timeouts + " 次" +
+      "｜最近錯誤：" + (diag.last_error || "無");
+  }
+  function mergeDiag(d) {
+    if (!d) return;
+    for (const k of ["chunks_sent","last_chars","total_chars","last_segments",
+                     "translate_timeouts","stt_timeouts","last_latency_ms","last_latency_s",
+                     "stt_status","translate_status","model_status"]) {
+      if (d[k] != null) diag[k] = d[k];
+    }
+    if (d.last_error) diag.last_error = d.last_error;
+  }
+
+  function send(msg) {
+    return new Promise((resolve) => {
+      try {
+        const p = api.runtime.sendMessage(msg, (r) => resolve(r || { ok: false, error: "插件背景無回應" }));
+        if (p && p.catch) p.catch((e) => resolve({ ok: false, error: String(e) }));
+      } catch (e) { resolve({ ok: false, error: String(e) }); }
+    });
+  }
+
+  function buildUI() {
+    if (document.getElementById("ailt-overlay")) return;
+    overlay = document.createElement("div");
+    overlay.id = "ailt-overlay";
+    overlay.innerHTML =
+      '<div id="ailt-status">AI 翻譯字幕準備中…</div>' +
+      '<div id="ailt-trans"></div>' +
+      '<div id="ailt-orig"></div>';
+    document.documentElement.appendChild(overlay);
+    statusEl = overlay.querySelector("#ailt-status");
+    lineTrans = overlay.querySelector("#ailt-trans");
+    lineOrig = overlay.querySelector("#ailt-orig");
+
+    toggleBtn = document.createElement("button");
+    toggleBtn.id = "ailt-toggle";
+    toggleBtn.type = "button";
+    toggleBtn.textContent = "譯";
+    toggleBtn.title = "AI 翻譯字幕開關";
+    toggleBtn.addEventListener("click", () => {
+      const on = overlay.style.display !== "none";
+      overlay.style.display = on ? "none" : "";
+      if (on) stopRecording(); else maybeStartAudio();
+    });
+    document.documentElement.appendChild(toggleBtn);
+  }
+
+  function applyStyle() {
+    if (!settings || !overlay) return;
+    overlay.style.fontSize = (settings.fontSize || 20) + "px";
+    overlay.style.background = "rgba(0,0,0," + (settings.bgOpacity != null ? settings.bgOpacity : 0.65) + ")";
+    lineOrig.style.display = settings.bilingual ? "" : "none";
+    overlay.style.display = settings.enabled ? "" : "none";
+  }
+
+  function setStatus(t) { if (statusEl) statusEl.textContent = t; }
+  function showLines(orig, trans) {
+    if (lineOrig) lineOrig.textContent = orig || "";
+    if (lineTrans) lineTrans.textContent = trans || "";
+  }
+
+  async function translateCaption(text) {
+    if (!text || text === lastCaption) return;
+    lastCaption = text;
+    if (translating) { pendingCaption = text; return; }  // 只留最新一句，不排隊卡住
+    translating = true;
+    let current = text;
+    while (current) {
+      const r = await send({ type: "translate", text: current });
+      mergeDiag(r.diagnostics);
+      if (r.ok) {
+        showLines(current, r.translated);
+        diag.last_latency_ms = r.ms; diag.last_latency_s = Math.round(r.ms / 100) / 10;
+        setStatus("字幕軌翻譯・後端 " + r.backend + "・延遲約 " + diag.last_latency_s + " 秒｜" + diagSummary());
+      } else {
+        if (r.timeout) diag.translate_timeouts += 1;
+        diag.last_error = r.error;
+        showLines(current, "");
+        setStatus("無法翻譯（已跳句繼續）：" + r.error + "｜" + diagSummary());
+      }
+      current = pendingCaption; pendingCaption = "";
+      if (current) lastCaption = current;
+    }
+    translating = false;
+  }
+
+  function readCaptionDOM() {
+    // YouTube 播放器字幕；Twitch 字幕覆蓋層（class 名可能隨改版變動，抓不到就走音訊）
+    const sels = [
+      ".ytp-caption-segment",
+      ".caption-window .captions-text",
+      '[data-a-target="video-player"] [class*="caption"]',
+      '[class*="player-captions"]'
+    ];
+    for (const sel of sels) {
+      const nodes = document.querySelectorAll(sel);
+      if (nodes.length) {
+        const text = Array.from(nodes).map((n) => n.textContent.trim()).filter(Boolean).join(" ");
+        if (text) return text;
+      }
+    }
+    return "";
+  }
+
+  function blobToBase64(blob) {
+    return new Promise((resolve, reject) => {
+      const fr = new FileReader();
+      fr.onload = () => resolve(String(fr.result).split(",")[1] || "");
+      fr.onerror = reject;
+      fr.readAsDataURL(blob);
+    });
+  }
+
+  async function sendChunk(blob) {
+    if (!blob || blob.size < 2000) { diag.chunks_skipped_silence += 1; return; }
+    if (inFlightChunks >= 2) {  // 平行上限 2 塊，落後就丟塊保延遲並計次
+      diag.chunks_dropped += 1;
+      setStatus("辨識落後已丟棄音訊塊保延遲｜" + diagSummary());
+      return;
+    }
+    const seq = ++chunkSeq;
+    inFlightChunks += 1;
+    try {
+      const b64 = await blobToBase64(blob);
+      const r = await send({ type: "transcribe", audioBase64: b64, mime: blob.type || "audio/webm" });
+      mergeDiag(r.diagnostics);
+      if (r.ok) {
+        if (r.text && seq >= shownSeq) { shownSeq = seq; showLines(r.text, r.translated); }
+        diag.last_latency_ms = r.ms; diag.last_latency_s = Math.round(r.ms / 100) / 10;
+        setStatus("音訊辨識翻譯・後端 " + r.backend + "・延遲約 " + diag.last_latency_s + " 秒" +
+                  (r.text ? "" : "（本塊回傳 0 字）") + "｜" + diagSummary());
+      } else {
+        if (r.timeout) { if (/辨識/.test(r.error)) diag.stt_timeouts += 1; else diag.translate_timeouts += 1; }
+        diag.last_error = r.error;
+        setStatus("辨識失敗（已跳句繼續）：" + r.error + "｜" + diagSummary());
+      }
+    } finally { inFlightChunks -= 1; }
+  }
+  function startRmsMeter(stream) {
+    try {
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      const src = audioCtx.createMediaStreamSource(stream);
+      analyser = audioCtx.createAnalyser(); analyser.fftSize = 2048;
+      src.connect(analyser);
+      const buf = new Uint8Array(analyser.fftSize);
+      rmsTimer = setInterval(() => {
+        if (!recording || !analyser) return;
+        analyser.getByteTimeDomainData(buf);
+        let sum = 0;
+        for (let i = 0; i < buf.length; i++) { const v = (buf[i] - 128) / 128; sum += v * v; }
+        const rms = Math.round(Math.sqrt(sum / buf.length) * 32768);
+        diag.capture_rms = rms;
+        diag.capture_rms_max = Math.max(diag.capture_rms_max, rms);
+        diag.captured_seconds = (Date.now() - recordStartedAt) / 1000;
+        if (rms > 300) diag.speech_seconds += 0.5;
+      }, 500);
+    } catch (e) {
+      diag.last_error = "音量量測不可用：" + e.message;
+    }
+  }
+
+  function startRecording(video) {
+    if (recording) return;
+    let stream = null;
+    try {
+      if (video.captureStream) stream = video.captureStream();
+      else if (video.mozCaptureStream) stream = video.mozCaptureStream();
+    } catch (e) {
+      setStatus("無法擷取播放音訊：" + e.message + "。此站可能禁止擷取，請改用有字幕軌的直播或 Windows 本地版。");
+      return;
+    }
+    if (!stream || !stream.getAudioTracks().length) {
+      setStatus("擷取不到音訊軌（可能受 DRM 或瀏覽器限制），無法辨識。不會產生假字幕。");
+      return;
+    }
+    const audioOnly = new MediaStream(stream.getAudioTracks());
+    try {
+      recorder = new MediaRecorder(audioOnly);
+    } catch (e) {
+      setStatus("MediaRecorder 不支援：" + e.message);
+      return;
+    }
+    recording = true;
+    recordStartedAt = Date.now();
+    diag.stt_status = diag.model_status = "擷取音訊辨識中";
+    startRmsMeter(audioOnly);
+    setStatus("無字幕軌，改擷取播放音訊辨識中（每約 5 秒一塊，平行處理）…｜" + diagSummary());
+    recorder.ondataavailable = (ev) => { if (ev.data && ev.data.size) sendChunk(ev.data); };
+    recorder.onerror = (ev) => setStatus("錄音錯誤：" + (ev.error && ev.error.message || "未知"));
+    // 每 5 秒停一次再重啟，確保每塊是完整可解碼的檔案
+    const cycle = () => {
+      if (!recording) return;
+      try { recorder.start(); } catch (e) { setStatus("錄音啟動失敗：" + e.message); recording = false; return; }
+      chunkTimer = setTimeout(() => {
+        if (!recording) return;
+        try { recorder.stop(); } catch (e) { /* ignore */ }
+        setTimeout(cycle, 50);
+      }, 5000);
+    };
+    cycle();
+  }
+
+  function stopRecording() {
+    recording = false;
+    if (chunkTimer) clearTimeout(chunkTimer);
+    if (rmsTimer) { clearInterval(rmsTimer); rmsTimer = null; }
+    if (audioCtx) { try { audioCtx.close(); } catch (e) { /* ignore */ } audioCtx = null; analyser = null; }
+    if (recorder && recorder.state !== "inactive") { try { recorder.stop(); } catch (e) { /* ignore */ } }
+  }
+
+  function maybeStartAudio() {
+    if (!settings || !settings.enabled) return;
+    if (settings.mode === "captionsOnly") { setStatus("只翻既有字幕軌模式：等待頁面字幕出現（請先在播放器開啟 CC）。"); return; }
+    if (!settings.backendReady) { setStatus("尚未設定後端：點插件圖示→設定，填 OpenAI 相容端點金鑰或 Windows 本地版位址。未設定前不會產生字幕。"); return; }
+    const video = document.querySelector("video");
+    if (!video) { setStatus("找不到播放器，請先開始播放。"); return; }
+    // 先給字幕軌 8 秒機會；有字幕就不用擷取音訊
+    if (Date.now() - startedAt < 8000 && !captionSeenAt) {
+      setStatus("偵測字幕軌中…（請確認播放器 CC 已開啟）");
+      setTimeout(maybeStartAudio, 2000);
+      return;
+    }
+    if (!captionSeenAt) startRecording(video);
+  }
+
+  async function init() {
+    buildUI();
+    const r = await send({ type: "getSettings" });
+    settings = r.ok ? r.settings : { enabled: true, bilingual: true, fontSize: 20, bgOpacity: 0.65, mode: "auto", backendReady: false };
+    applyStyle();
+    if (!settings.enabled) return;
+    maybeStartAudio();
+
+    const observer = new MutationObserver(() => {
+      const text = readCaptionDOM();
+      if (text) {
+        captionSeenAt = Date.now();
+        if (recording) { stopRecording(); setStatus("偵測到字幕軌，改用字幕翻譯。"); }
+        translateCaption(text);
+      }
+    });
+    observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+
+    api.storage.onChanged.addListener(async () => {
+      const r2 = await send({ type: "getSettings" });
+      if (r2.ok) { settings = r2.settings; applyStyle(); }
+    });
+  }
+
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);
+  else init();
+})();
