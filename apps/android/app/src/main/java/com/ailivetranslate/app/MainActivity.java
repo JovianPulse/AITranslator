@@ -11,6 +11,8 @@ import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -60,6 +62,13 @@ import android.widget.Toast;
 import android.widget.VideoView;
 
 import com.google.mlkit.common.model.DownloadConditions;
+import com.google.mlkit.vision.common.InputImage;
+import com.google.mlkit.vision.text.TextRecognition;
+import com.google.mlkit.vision.text.TextRecognizer;
+import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions;
+import com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions;
+import com.google.mlkit.vision.text.korean.KoreanTextRecognizerOptions;
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions;
 import com.k2fsa.sherpa.onnx.EndpointConfig;
 import com.k2fsa.sherpa.onnx.EndpointRule;
 import com.k2fsa.sherpa.onnx.FeatureConfig;
@@ -128,7 +137,7 @@ import java.util.regex.Pattern;
 //   減少頻繁搶焦點。仍反覆中斷時引導改用本地版串流（不用麥克風）。
 // 誠實邊界：本 App 不能直接連 Muse（空間無公開 API）；不能擷取其他 App 的音訊。
 public class MainActivity extends Activity {
-    private static final String[] LANG_CODES = {"zh-TW","zh-CN","en","ja","ko","es","fr","de","vi","th","id"};
+    private static final String[] LANG_CODES = {"zh-TW","zh-CN","en","ja","ko","es","fr","de","vi","th","id","ar","ru","yue"};
     private static final String[] LANG_NAMES = {"繁體中文","簡體中文","English","日本語","한국어","español","français","Deutsch","tiếng Việt","ภาษาไทย","Bahasa Indonesia","العربية","Русский","粵語"};
     private static final String[] BACKENDS = {"未設定（不會產生字幕）","Windows 本地版（區網）","OpenAI 相容端點（自備金鑰）"};
     // v1.6.3 模式分三種：內部音訊／麥克風／本地後端串流。麥克風再分
@@ -269,6 +278,10 @@ public class MainActivity extends Activity {
     private LinearLayout internalSection, micSection, streamSection, sharedSection;
     private TextView modeHint, micPermInfo, streamInfo, hardwareInfo, readyInfo, diagSummary, recInfo;
     private Button recBtn;
+    private LinearLayout voiceSection, textSection;
+    private TextView voiceResult, textResult;
+    private EditText textInput;
+    private int featureIdx = 0;
     private LinearLayout advancedSection;
     private int subtitleBgIdx = 1; private boolean subtitleTop = false;
     private Spinner perfSpinner, engineSpinner;
@@ -865,6 +878,70 @@ public class MainActivity extends Activity {
         showSubtitlePreview();
         toast("字幕背景：" + names[subtitleBgIdx] + "，位置：" + (subtitleTop ? "上方" : "下方"));
     }
+    // 三大功能入口：影片即時翻譯（預設）/語音翻譯/畫面・截圖・文字翻譯
+    private void selectFeature(int idx) {
+        featureIdx = idx;
+        prefs.edit().putInt("featureIdx", idx).apply();
+        if (voiceSection != null) voiceSection.setVisibility(idx == 1 ? View.VISIBLE : View.GONE);
+        if (textSection != null) textSection.setVisibility(idx == 2 ? View.VISIBLE : View.GONE);
+        if (idx == 0) setStatus("影片即時翻譯：貼連結，按開始翻譯看字幕。");
+        else if (idx == 1) {
+            prefs.edit().putInt("modeGroup", 1).putInt("micSub", 0).apply();
+            if (modeSpinner != null) modeSpinner.setSelection(1);
+            if (micSubSpinner != null) micSubSpinner.setSelection(0);
+            updateModeSections(); updateMainButton();
+            setStatus("語音翻譯：按大按鈕開始說話，原文與譯文大字顯示。");
+        } else setStatus("畫面／截圖／文字翻譯：貼文字直接翻譯，或選圖片/截圖辨識文字後翻譯。");
+        updateReadyInfo();
+    }
+    private void translatePlainText(String text) {
+        if (text == null || text.trim().isEmpty()) { toast("先貼上或辨識出文字"); return; }
+        textResult.setText("翻譯中…（首次需下載語言模型）");
+        translateDevice(text.trim(), System.currentTimeMillis());
+    }
+    private void runOcr(Uri uri) {
+        try {
+            Bitmap bmp;
+            try (java.io.InputStream in = getContentResolver().openInputStream(uri)) {
+                bmp = BitmapFactory.decodeStream(in);
+            }
+            if (bmp == null) { textResult.setText("圖片讀取失敗，請換一張圖片或截圖。"); return; }
+            String base = sourceBase();
+            TextRecognizer recognizer;
+            String script;
+            if (base.startsWith("zh") || "yue".equals(base)) {
+                recognizer = TextRecognition.getClient(new ChineseTextRecognizerOptions.Builder().build());
+                script = "中文";
+            } else if ("ja".equals(base)) {
+                recognizer = TextRecognition.getClient(new JapaneseTextRecognizerOptions.Builder().build());
+                script = "日文";
+            } else if ("ko".equals(base)) {
+                recognizer = TextRecognition.getClient(new KoreanTextRecognizerOptions.Builder().build());
+                script = "韓文";
+            } else {
+                recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
+                script = "拉丁字母（英/西/法/德等）";
+            }
+            textResult.setText("OCR 辨識中（" + script + "，離線）…");
+            recognizer.process(InputImage.fromBitmap(bmp, 0))
+                .addOnSuccessListener(result -> {
+                    String t = result.getText().trim();
+                    recognizer.close();
+                    if (t.isEmpty()) {
+                        textResult.setText("沒有辨識到文字。請確認圖片清晰、來源語言正確（目前 " + script + "），或換截圖再試。");
+                        return;
+                    }
+                    textInput.setText(t);
+                    translatePlainText(t);
+                })
+                .addOnFailureListener(e -> {
+                    recognizer.close();
+                    textResult.setText("OCR 失敗：" + e.getMessage() + "。可改貼文字直接翻譯。");
+                });
+        } catch (Exception e) {
+            textResult.setText("圖片開啟失敗：" + e.getMessage());
+        }
+    }
     private void buildUi() {
         getWindow().setStatusBarColor(C_BG);
         getWindow().setNavigationBarColor(C_BG);
@@ -888,7 +965,64 @@ public class MainActivity extends Activity {
         steps.setBackground(rounded(C_CARD, 14, C_STROKE, 1));
         steps.setPadding(dp(14), dp(12), dp(14), dp(12));
         root.addView(steps);
-        root.addView(label("① 直播連結"));
+        LinearLayout featRow = new LinearLayout(this);
+        String[] featNames = {"🎬 影片即時翻譯", "🎙 語音翻譯", "🖼 畫面/文字翻譯"};
+        for (int i = 0; i < 3; i++) {
+            final int idx = i;
+            Button fb = btn(featNames[i]);
+            if (i == 0) stylePrimary(fb);
+            fb.setMinWidth(0); fb.setSingleLine(false);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            lp.setMarginEnd(dp(8)); lp.topMargin = dp(12); fb.setLayoutParams(lp);
+            fb.setOnClickListener(v -> selectFeature(idx));
+            featRow.addView(fb);
+        }
+        root.addView(featRow);
+        // 語音翻譯簡化區
+        voiceSection = section(root); voiceSection.setVisibility(View.GONE);
+        voiceSection.addView(label("語音翻譯（說話即翻譯）"));
+        Button voiceBtn = btn("🎙 開始說話翻譯");
+        stylePrimary(voiceBtn);
+        voiceBtn.setMinHeight(dp(64)); voiceBtn.setTextSize(18);
+        voiceBtn.setOnClickListener(v -> { selectFeature(1); toggleMain(); });
+        voiceSection.addView(voiceBtn);
+        voiceResult = infoText(); voiceResult.setTextSize(20); voiceResult.setTextColor(C_TEXT);
+        voiceResult.setText("譯文會大字顯示在這裡。來源/目標語言在下方語言設定。");
+        voiceSection.addView(voiceResult);
+        // 畫面/截圖/文字翻譯區
+        textSection = section(root); textSection.setVisibility(View.GONE);
+        textSection.addView(label("畫面／截圖／文字翻譯"));
+        TextView textHint = infoText();
+        textHint.setText("貼文字直接翻譯；或選圖片/截圖，OCR 離線辨識文字後翻譯。"
+            + "系統畫面即時擷取尚未支援，請先截圖再選圖。OCR 依來源語言選中文/日文/韓文/拉丁字母。");
+        textSection.addView(textHint);
+        textInput = field("貼上要翻譯的文字", false);
+        textInput.setSingleLine(false); textInput.setMinLines(3);
+        textSection.addView(textInput);
+        LinearLayout textRow = new LinearLayout(this);
+        Button textTr = btn("翻譯文字"), pickImg = btn("選圖片/截圖"), copyBtn = btn("複製結果");
+        stylePrimary(textTr);
+        textTr.setOnClickListener(v -> translatePlainText(textInput.getText().toString()));
+        pickImg.setOnClickListener(v -> {
+            Intent it = new Intent(Intent.ACTION_GET_CONTENT);
+            it.setType("image/*");
+            startActivityForResult(Intent.createChooser(it, "選圖片或截圖"), 77);
+        });
+        copyBtn.setOnClickListener(v -> {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("translation", textResult.getText()));
+            toast("已複製結果");
+        });
+        for (Button b : new Button[]{textTr, pickImg, copyBtn}) {
+            b.setMinWidth(0); b.setSingleLine(true);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            lp.setMarginEnd(dp(8)); lp.topMargin = dp(8); b.setLayoutParams(lp); textRow.addView(b);
+        }
+        textSection.addView(textRow);
+        textResult = infoText(); textResult.setTextSize(18); textResult.setTextColor(C_TEXT);
+        textResult.setText("翻譯結果會顯示在這裡，可複製。");
+        textSection.addView(textResult);
+        root.addView(label("① 直播連結（影片翻譯）"));
 
         LinearLayout urlRow = new LinearLayout(this);
         urlInput = field("貼上 YouTube / Twitch / HLS(.m3u8) 連結", false);
@@ -1382,9 +1516,13 @@ public class MainActivity extends Activity {
 
     private void showSubtitle(String translated, String original) {
         String tr = capSubtitle(translated), og = capSubtitle(original);
-        ui.post(() -> subtitle.setText(
-                bilingualBox.isChecked() && !og.isEmpty() && !og.equals(tr)
-                        ? tr + "\n" + og : tr));
+        ui.post(() -> {
+            String shown = bilingualBox.isChecked() && !og.isEmpty() && !og.equals(tr)
+                    ? tr + "\n" + og : tr;
+            subtitle.setText(shown);
+            if (voiceResult != null && featureIdx == 1) voiceResult.setText(shown);
+            if (textResult != null && featureIdx == 2) textResult.setText(shown);
+        });
     }
 
     // 重複幻覺後處理：辨識模型遇音樂/停頓/聽不清時會輸出
@@ -1479,6 +1617,7 @@ public class MainActivity extends Activity {
         String recent = prefs.getString("recentUrl", "");
         if (!recent.isEmpty() && urlInput.getText().toString().trim().isEmpty()) urlInput.setText(recent);
         updateModeSections();
+        selectFeature(prefs.getInt("featureIdx", 0));
         updateReadyInfo();
     }
 
@@ -2869,6 +3008,10 @@ public class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == 77) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) runOcr(data.getData());
+            return;
+        }
         if (requestCode != REQ_PROJECTION) return;
         if (resultCode != RESULT_OK || data == null) {
             stopService(new Intent(this, CaptureService.class));
