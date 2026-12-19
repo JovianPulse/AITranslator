@@ -7,8 +7,8 @@ android {
         applicationId "com.ailivetranslate.app"
         minSdk 26
         targetSdk 33
-        versionCode 26
-        versionName "1.6.6"
+        versionCode 27
+        versionName "1.6.7"
         // ML Kit translate 原生庫只打包真機 ARM ABI，控制 APK 大小（不支援 x86 模擬器）
         ndk { abiFilters "arm64-v8a" }
     }
