@@ -10,7 +10,7 @@ global.chrome = {
   } }) } },
   runtime: { onMessage: { addListener: (fn) => { listener = fn; } } }
 };
-const m = require("../AILiveTranslate-Extension/background.js");
+const m = require("../background.js");
 
 assert.strictEqual(
   m.toTraditional("我认为这是一个四个月的差异，但它是一个重要的，四个月的差异。"),
