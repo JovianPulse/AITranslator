@@ -3,6 +3,8 @@ package com.ailivetranslate.app;
 import android.Manifest;
 import android.app.Activity;
 import android.app.ActivityManager;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -238,7 +240,7 @@ public class MainActivity extends Activity {
     // 來源語言：辨識用 BCP-47 標籤（"" = 自動/裝置預設），BASE 為翻譯/後端用代碼
     private static final String[] SRC_TAGS = {"","en-US","ja-JP","ko-KR","zh-TW","zh-CN","es-ES","fr-FR","de-DE","vi-VN","th-TH","id-ID","ar-SA","ru-RU","yue-HK"};
     private static final String[] SRC_BASE = {"auto","en","ja","ko","zh-TW","zh-CN","es","fr","de","vi","th","id","ar","ru","yue"};
-    private static final String[] SRC_NAMES = {"自動（裝置預設語言）","English","日本語","한국어","中文（繁體）","中文（簡體）","español","français","Deutsch","tiếng Việt","ภาษาไทย","Bahasa Indonesia"};
+    private static final String[] SRC_NAMES = {"自動（裝置預設語言）","English","日本語","한국어","中文（繁體）","中文（簡體）","español","français","Deutsch","tiếng Việt","ภาษาไทย","Bahasa Indonesia","العربية","Русский","粵語"};
 
     private SharedPreferences prefs;
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -265,7 +267,10 @@ public class MainActivity extends Activity {
     private Spinner modeSpinner, micSubSpinner, sourceSpinner, langSpinner, backendSpinner;
     private Spinner micSensSpinner;
     private LinearLayout internalSection, micSection, streamSection, sharedSection;
-    private TextView modeHint, micPermInfo, streamInfo, hardwareInfo;
+    private TextView modeHint, micPermInfo, streamInfo, hardwareInfo, readyInfo, diagSummary, recInfo;
+    private Button recBtn;
+    private LinearLayout advancedSection;
+    private int subtitleBgIdx = 1; private boolean subtitleTop = false;
     private Spinner perfSpinner, engineSpinner;
     private final TextView[] onnxInfoViews = new TextView[ONNX_PACKS.length];
     private CheckBox bilingualBox;
@@ -799,6 +804,67 @@ public class MainActivity extends Activity {
                 + PERF_THREADS[perf] + "。模型未下載時啟動會先下載。");
     }
 
+    private void updateReadyInfo() {
+        if (readyInfo == null) return;
+        ui.post(() -> {
+            String url = urlInput == null ? "" : urlInput.getText().toString().trim();
+            boolean hasUrl = !url.isEmpty() || !currentUrl.isEmpty();
+            StringBuilder sb = new StringBuilder();
+            sb.append(hasUrl ? "✓ 連結已貼上" : "① 先貼上直播連結（或按「貼上」）");
+            int m = mode();
+            if (m == MODE_INTERNAL) {
+                ModelPack pack = packForEngine(engineIdx());
+                sb.append(modelPackReady(pack) ? "　✓ 模型已就緒" : "　② 模型未下載（約 " + pack.sizeText() + "，按開始會自動下載）");
+                String err = engineLanguageError(engineIdx());
+                if (err != null) sb.append("\n⚠ ").append(err);
+            } else if (m == MODE_STREAM) {
+                sb.append(prefs.getString("localUrl","").isEmpty() ? "　② 尚未填電腦位址（進階設定）" : "　✓ 電腦位址已填");
+            } else {
+                boolean mic = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+                sb.append(mic ? "　✓ 麥克風已允許" : "　② 按開始時會詢問麥克風權限");
+            }
+            sb.append(hasUrl ? "\n③ 按下方大按鈕開始翻譯（會自動播放）" : "");
+            readyInfo.setText(sb.toString());
+            if (recInfo != null && recBtn != null) {
+                int rec = recommendedEngineFor(sourceBase());
+                if (rec < 0) {
+                    recInfo.setText("推薦模型：目前來源語言手機端沒有模型，請改用電腦本地版串流（進階設定）。");
+                    recBtn.setVisibility(View.GONE);
+                } else {
+                    ModelPack rp = packForEngine(rec);
+                    recInfo.setText("推薦模型（已依語言與裝置自動選好，不用自己挑）："
+                        + rp.shortName + "，約 " + rp.sizeText()
+                        + (modelPackReady(rp) ? "，已下載 ✓" : "，尚未下載"));
+                    recBtn.setVisibility(View.VISIBLE);
+                    recBtn.setText(modelPackReady(rp) ? "✓ 推薦模型已就緒" : "⬇ 下載推薦模型（" + rp.sizeText() + "）");
+                }
+            }
+            if (diagSummary != null) {
+                String lat = diagLastLatencyMs < 0 ? "尚無" : String.format("%.1f 秒", diagLastLatencyMs/1000.0);
+                String health = diagLastRtf < 0 ? "未啟動" : diagLastRtf <= 1 ? "跟得上直播" : "跟不上直播，建議換較輕引擎或提高執行緒";
+                diagSummary.setText("狀態摘要：延遲 " + lat + "｜" + health
+                    + (diagDroppedChunks+diagSkippedChunks+diagDroppedFrames > 0 ? "｜有丟棄/跳過（裝置忙碌降載保播放）" : "")
+                    + ("無".equals(diagLastError) ? "" : "｜最近問題：" + diagLastError));
+            }
+        });
+    }
+    private void showSubtitlePreview() {
+        if (subtitle != null && subtitle.getText().toString().trim().isEmpty())
+            subtitle.setText(bilingualBox != null && bilingualBox.isChecked()
+                ? "字幕預覽：這是翻譯字幕\nSubtitle preview" : "字幕預覽：這是翻譯字幕");
+    }
+    private void applySubtitleStyle() {
+        int[] alphas = {0, 110, 178, 230};
+        String[] names = {"透明","淡","中","深"};
+        subtitle.setBackground(rounded(Color.argb(alphas[subtitleBgIdx], 5, 10, 24), 12, 0, 0));
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) subtitle.getLayoutParams();
+        if (lp != null) { lp.gravity = subtitleTop ? Gravity.TOP : Gravity.BOTTOM;
+            lp.setMargins(dp(10), subtitleTop ? dp(10) : 0, dp(10), subtitleTop ? 0 : dp(10));
+            subtitle.setLayoutParams(lp); }
+        prefs.edit().putInt("subtitleBgIdx", subtitleBgIdx).putBoolean("subtitleTop", subtitleTop).apply();
+        showSubtitlePreview();
+        toast("字幕背景：" + names[subtitleBgIdx] + "，位置：" + (subtitleTop ? "上方" : "下方"));
+    }
     private void buildUi() {
         getWindow().setStatusBarColor(C_BG);
         getWindow().setNavigationBarColor(C_BG);
@@ -816,6 +882,13 @@ public class MainActivity extends Activity {
         subtitleHint.setTextSize(13); subtitleHint.setTextColor(C_MUTED);
         subtitleHint.setPadding(dp(2), dp(2), 0, dp(14));
         root.addView(subtitleHint);
+        TextView steps = infoText();
+        steps.setText("只要三步：① 貼連結　② 按開始翻譯　③ 看字幕（進階設定在最下方，平常不用動）");
+        steps.setTextColor(C_TEXT); steps.setTextSize(14);
+        steps.setBackground(rounded(C_CARD, 14, C_STROKE, 1));
+        steps.setPadding(dp(14), dp(12), dp(14), dp(12));
+        root.addView(steps);
+        root.addView(label("① 直播連結"));
 
         LinearLayout urlRow = new LinearLayout(this);
         urlInput = field("貼上 YouTube / Twitch / HLS(.m3u8) 連結", false);
@@ -824,10 +897,49 @@ public class MainActivity extends Activity {
         urlLp.setMarginEnd(dp(8));
         urlInput.setLayoutParams(urlLp);
         Button play = btn("▶ 播放");
-        stylePrimary(play);
         play.setOnClickListener(v -> playUrl(urlInput.getText().toString().trim()));
         urlRow.addView(urlInput); urlRow.addView(play);
         root.addView(urlRow);
+        LinearLayout urlTools = new LinearLayout(this);
+        Button pasteBtn = btn("📋 貼上連結"), recentBtn = btn("最近連結"), clearBtn = btn("清除");
+        pasteBtn.setOnClickListener(v -> {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            ClipData cd = cm == null ? null : cm.getPrimaryClip();
+            if (cd != null && cd.getItemCount() > 0 && cd.getItemAt(0).getText() != null) {
+                urlInput.setText(cd.getItemAt(0).getText().toString().trim());
+                updateReadyInfo(); toast("已貼上，按開始翻譯即可");
+            } else toast("剪貼簿沒有文字，先到 YouTube/Twitch 複製連結");
+        });
+        recentBtn.setOnClickListener(v -> {
+            String r = prefs.getString("recentUrl", "");
+            if (r.isEmpty()) toast("還沒有最近連結，播放過一次就會記住");
+            else { urlInput.setText(r); updateReadyInfo(); }
+        });
+        clearBtn.setOnClickListener(v -> { urlInput.setText(""); currentUrl = ""; updateReadyInfo(); });
+        for (Button b : new Button[]{pasteBtn, recentBtn, clearBtn}) {
+            b.setMinWidth(0); b.setSingleLine(true);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            lp.setMarginEnd(dp(8)); lp.topMargin = dp(8); b.setLayoutParams(lp); urlTools.addView(b);
+        }
+        root.addView(urlTools);
+        readyInfo = infoText(); readyInfo.setTextColor(C_TEXT); readyInfo.setTextSize(14);
+        root.addView(readyInfo);
+        recInfo = infoText(); recInfo.setTextColor(C_TEXT); recInfo.setTextSize(14);
+        root.addView(recInfo);
+        recBtn = btn("⬇ 下載推薦模型");
+        recBtn.setOnClickListener(v -> {
+            int rec = recommendedEngineFor(sourceBase());
+            if (rec < 0) { toast("此語言請改用電腦本地版串流"); return; }
+            prefs.edit().putInt("engineIdx", rec).apply();
+            if (engineSpinner != null) engineSpinner.setSelection(rec);
+            ModelPack rp = packForEngine(rec);
+            if (modelPackReady(rp)) toast("推薦模型已就緒，按開始翻譯即可");
+            else downloadOnnxModel(rp, null);
+            updateReadyInfo();
+        });
+        LinearLayout.LayoutParams recLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        recLp.topMargin = dp(8); recBtn.setLayoutParams(recLp);
+        root.addView(recBtn);
 
         // 播放器 + 字幕疊加
         stage = new FrameLayout(this);
@@ -912,7 +1024,7 @@ public class MainActivity extends Activity {
         status.setLayoutParams(statusLp);
         root.addView(status);
 
-        root.addView(label("1. 選擇翻譯模式"));
+        root.addView(label("② 翻譯方式（預設已選好，平常不用改）"));
         modeSpinner = spinner(MODE_GROUPS);
         modeSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
@@ -920,7 +1032,7 @@ public class MainActivity extends Activity {
                 if (pos == modeGroup()) { updateModeSections(); return; }
                 stopAllModes();
                 prefs.edit().putInt("modeGroup", pos).apply();
-                updateMainButton(); updateModeSections();
+                updateMainButton(); updateModeSections(); updateReadyInfo();
                 setStatus("已切換到「" + MODE_GROUPS[pos] + "」模式。" + modeNextStep());
             }
             @Override public void onNothingSelected(AdapterView<?> p) {}
@@ -951,7 +1063,7 @@ public class MainActivity extends Activity {
         bilingualBox.setMinHeight(dp(52));
         bilingualBox.setChecked(prefs.getBoolean("bilingual", true));
         bilingualBox.setOnCheckedChangeListener((v, checked) -> {
-            if (uiReady) prefs.edit().putBoolean("bilingual", checked).apply();
+            if (uiReady) { prefs.edit().putBoolean("bilingual", checked).apply(); subtitle.setText(""); showSubtitlePreview(); }
         });
         Button smaller = btn("字-"), bigger = btn("字+");
         smaller.setOnClickListener(v -> setFont(fontSize - 2));
@@ -977,6 +1089,16 @@ public class MainActivity extends Activity {
         row1.addView(extBtn); row1.addView(bilingualBox);
         row1.addView(smaller); row1.addView(bigger);
         root.addView(row1);
+        LinearLayout rowStyle = new LinearLayout(this);
+        Button bgBtn = btn("字幕背景"), posBtn = btn("字幕位置 上/下");
+        bgBtn.setOnClickListener(v -> { subtitleBgIdx = (subtitleBgIdx + 1) % 4; applySubtitleStyle(); });
+        posBtn.setOnClickListener(v -> { subtitleTop = !subtitleTop; applySubtitleStyle(); });
+        for (Button b : new Button[]{bgBtn, posBtn}) {
+            b.setMinWidth(0); b.setSingleLine(true);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            lp.setMarginEnd(dp(8)); lp.topMargin = dp(8); b.setLayoutParams(lp); rowStyle.addView(b);
+        }
+        root.addView(rowStyle);
 
         volumeBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         volumeBar.setMax(100); volumeBar.setProgress(0);
@@ -987,20 +1109,30 @@ public class MainActivity extends Activity {
         volLp.topMargin = dp(12); volLp.bottomMargin = dp(6);
         volumeBar.setLayoutParams(volLp);
         root.addView(volumeBar);
+        diagSummary = infoText(); diagSummary.setTextColor(C_TEXT);
+        root.addView(diagSummary);
+        Button diagToggle = btn("詳細診斷（出問題時看）▾");
         micInfo = infoText();
         micInfo.setText("未啟動");
+        micInfo.setVisibility(View.GONE);
+        diagToggle.setOnClickListener(v -> {
+            boolean show = micInfo.getVisibility() != View.VISIBLE;
+            micInfo.setVisibility(show ? View.VISIBLE : View.GONE);
+            diagToggle.setText(show ? "詳細診斷（出問題時看）▴" : "詳細診斷（出問題時看）▾");
+        });
+        root.addView(diagToggle);
         root.addView(micInfo);
 
         // ---- 共用設定 ----
         sharedSection = section(root);
-        sharedSection.addView(label("2. 共用設定（所有模式）"));
+        sharedSection.addView(label("語言設定"));
         sharedSection.addView(label("來源語言（自動＝裝置預設／引擎自動偵測）"));
         sourceSpinner = spinner(SRC_NAMES);
         sourceSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
                 if (!uiReady) return;
                 prefs.edit().putInt("sourceLangIdx", pos).apply();
-                updateHardwareInfo();
+                updateHardwareInfo(); updateReadyInfo();
                 if (internalActive) restartInternalRecognizer("來源語言已變更");
                 if (deviceActive) {
                     cancelRecognizer();
@@ -1024,10 +1156,22 @@ public class MainActivity extends Activity {
             @Override public void onNothingSelected(AdapterView<?> p) {}
         });
         sharedSection.addView(langSpinner);
+        Button advToggle = btn("進階設定（引擎細節/後端，平常不用動）▾");
+        LinearLayout.LayoutParams advLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        advLp.topMargin = dp(18); advToggle.setLayoutParams(advLp);
+        root.addView(advToggle);
+        advancedSection = section(root);
+        advancedSection.setVisibility(View.GONE);
+        advToggle.setOnClickListener(v -> {
+            boolean show = advancedSection.getVisibility() != View.VISIBLE;
+            advancedSection.setVisibility(show ? View.VISIBLE : View.GONE);
+            advToggle.setText(show ? "進階設定（引擎細節/後端）▴" : "進階設定（引擎細節/後端，平常不用動）▾");
+        });
+
 
         // ---- 內部音訊區 ----
-        internalSection = section(root);
-        internalSection.addView(label("3. 內部音訊設定"));
+        internalSection = section(advancedSection);
+        internalSection.addView(label("辨識引擎與模型"));
         TextView engineGuide = infoText();
         engineGuide.setText("辨識引擎皆為 CPU（ONNX，sherpa-onnx），所有裝置可用。"
                 + "語系對照：SenseVoice＝中/英/日/韓/粵（預設）；Moonshine＝僅日文；"
@@ -1105,7 +1249,7 @@ public class MainActivity extends Activity {
         internalSection.addView(perfSpinner);
 
         // ---- 硬體檢測卡 ----
-        LinearLayout hwSection = section(root);
+        LinearLayout hwSection = section(advancedSection);
         hwSection.addView(label("裝置硬體檢測與建議"));
         hardwareInfo = infoText();
         hardwareInfo.setBackground(rounded(C_CARD, 14, C_STROKE, 1));
@@ -1121,8 +1265,8 @@ public class MainActivity extends Activity {
         hwSection.addView(applyHw);
 
         // ---- 麥克風區 ----
-        micSection = section(root);
-        micSection.addView(label("3. 麥克風設定"));
+        micSection = section(advancedSection);
+        micSection.addView(label("麥克風設定"));
         micPermInfo = infoText();
         micSection.addView(micPermInfo);
         micSection.addView(label("收音翻譯方式"));
@@ -1173,8 +1317,8 @@ public class MainActivity extends Activity {
         fTrKey = field("sk-...", true); micSection.addView(fTrKey);
 
         // ---- 本地後端串流區（與麥克風後端共用本地版位址/token）----
-        streamSection = section(root);
-        streamSection.addView(label("3. 本地後端串流設定"));
+        streamSection = section(advancedSection);
+        streamSection.addView(label("電腦本地版串流設定"));
         streamInfo = infoText();
         streamInfo.setText("電腦先開 Windows 本地版並貼上直播連結，手機填區網位址與 token，"
                 + "按測試連線確認後再開始。不用麥克風，辨識翻譯在電腦執行。");
@@ -1189,7 +1333,7 @@ public class MainActivity extends Activity {
                 + "內部音訊擷取本 App 播放聲音、裝置辨識；麥克風聽喇叭聲音（不要戴耳機）；"
                 + "本地後端串流由電腦抓串流音訊。未設定後端時後端方式不會產生字幕。");
         boundary.setPadding(dp(2), dp(14), dp(2), 0);
-        root.addView(boundary);
+        advancedSection.addView(boundary);
 
         LinearLayout row2 = new LinearLayout(this);
         Button save = btn("儲存設定");
@@ -1206,7 +1350,7 @@ public class MainActivity extends Activity {
         testLp.topMargin = dp(16);
         test.setLayoutParams(testLp);
         row2.addView(save); row2.addView(test);
-        root.addView(row2);
+        advancedSection.addView(row2);
 
         root.setLayoutParams(new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -1223,6 +1367,7 @@ public class MainActivity extends Activity {
         fontSize = Math.max(12f, Math.min(40f, f));
         subtitle.setTextSize(fontSize);
         prefs.edit().putFloat("fontSize", fontSize).apply();
+        showSubtitlePreview();
     }
     private void setStatus(String s) { ui.post(() -> status.setText(s)); }
     private void setMicInfo(String s) { ui.post(() -> micInfo.setText(s)); }
@@ -1297,10 +1442,11 @@ public class MainActivity extends Activity {
             else if (deviceActive) micBtn.setText("⏹ 停止裝置端辨識");
             else if (streamActive) micBtn.setText("⏹ 停止串流翻譯");
             else if (recording) micBtn.setText("⏹ 停止麥克風翻譯");
-            else if (mode() == MODE_INTERNAL) micBtn.setText("▶ 內部音訊翻譯（推薦）");
+            else if (mode() == MODE_INTERNAL) micBtn.setText("▶ 開始翻譯（推薦）");
             else if (mode() == MODE_DEVICE) micBtn.setText("🎙 裝置端辨識翻譯");
             else if (mode() == MODE_STREAM) micBtn.setText("▶ 本地版串流翻譯");
             else micBtn.setText("🎙 麥克風翻譯");
+            updateReadyInfo();
         });
     }
 
@@ -1327,7 +1473,13 @@ public class MainActivity extends Activity {
         fTrEndpoint.setText(prefs.getString("trEndpoint", "https://api.openai.com/v1"));
         fTrModel.setText(prefs.getString("trModel", "gpt-4o-mini"));
         fTrKey.setText(prefs.getString("trKey", ""));
+        subtitleBgIdx = prefs.getInt("subtitleBgIdx", 1);
+        subtitleTop = prefs.getBoolean("subtitleTop", false);
+        if (subtitle != null) applySubtitleStyle();
+        String recent = prefs.getString("recentUrl", "");
+        if (!recent.isEmpty() && urlInput.getText().toString().trim().isEmpty()) urlInput.setText(recent);
         updateModeSections();
+        updateReadyInfo();
     }
 
     private void saveSettings() {
@@ -1509,9 +1661,11 @@ public class MainActivity extends Activity {
 
     // ---------- 播放 ----------
     private void playUrl(String url) {
-        if (url.isEmpty()) { toast("先貼上直播連結"); return; }
+        if (url.isEmpty()) { toast("先貼上直播連結，或按「貼上連結」"); updateReadyInfo(); return; }
         saveSettings();
         currentUrl = url;
+        prefs.edit().putString("recentUrl", url).apply();
+        updateReadyInfo();
         String ytId = youtubeId(url);
         if (url.contains(".m3u8")) {
             web.setVisibility(View.GONE); video.setVisibility(View.VISIBLE);
@@ -1578,6 +1732,14 @@ public class MainActivity extends Activity {
     // ---------- 主按鈕 / 模式啟停 ----------
     private void toggleMain() {
         saveSettings();
+        String typed = urlInput.getText().toString().trim();
+        boolean anyActive = internalActive || deviceActive || streamActive || recording;
+        if (!anyActive && !typed.isEmpty() && !typed.equals(currentUrl)) playUrl(typed);
+        else if (!anyActive && typed.isEmpty() && currentUrl.isEmpty() && mode() != MODE_STREAM) {
+            toast("先貼上直播連結"); setStatus("還沒貼連結：複製 YouTube/Twitch 直播連結後按「貼上連結」，再按開始翻譯。");
+            updateReadyInfo(); return;
+        }
+        updateReadyInfo();
         int m = mode();
         if (modelDownloading) { modelDownloading = false; updateMainButton();
             setStatus("模型下載已取消，之後按開始會重新下載。"); return; }
