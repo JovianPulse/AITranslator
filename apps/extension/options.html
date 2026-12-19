@@ -1,33 +1,70 @@
 <!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>愛翻譯（AI 翻譯） — 設定</title>
-<style>body{font-family:system-ui,sans-serif;max-width:680px;margin:0 auto;padding:16px;font-size:16px}label{display:block;margin:12px 0 4px}input,select{width:100%;padding:11px;font-size:16px;box-sizing:border-box}button{padding:13px 18px;font-size:16px;margin:12px 8px 0 0;border-radius:9px;cursor:pointer}.primary{background:#1a73e8;color:#fff;border:0}fieldset{margin-top:18px;border-radius:10px}#result,#recommend{white-space:pre-wrap;background:#eef4ff;padding:13px;border-radius:10px;margin-top:14px}.note{color:#555;font-size:14px}details{margin-top:18px}summary{cursor:pointer;font-weight:700;padding:10px 0}</style></head>
+<style>body{font-family:system-ui,sans-serif;max-width:680px;margin:0 auto;padding:16px;font-size:16px}label{display:block;margin:12px 0 4px}input,select{width:100%;padding:11px;font-size:16px;box-sizing:border-box}button{padding:12px 16px;font-size:15px;margin:12px 8px 0 0;border-radius:9px;cursor:pointer}.primary{background:#1a73e8;color:#fff;border:0}fieldset{margin-top:18px;border-radius:10px}legend{font-weight:700}#result,#recommend,#statusPanel{white-space:pre-wrap;background:#eef4ff;padding:13px;border-radius:10px;margin-top:14px}.note{color:#555;font-size:14px}details{margin-top:18px;border:1px solid #ccc;border-radius:10px;padding:0 14px 14px}summary{cursor:pointer;font-weight:700;padding:12px 0}#saveState{color:#137333;font-size:14px;margin-top:10px;min-height:20px}.warn{background:#fef7e0;padding:10px;border-radius:8px;font-size:14px}</style></head>
 <body><h2>愛翻譯（AI 翻譯） — 設定</h2>
 <div id="recommend">推薦路徑讀取中…</div>
-<p class="note">插件<b>不能直接連 Muse</b>、本身不含模型。只需選一條後端路徑；主後端失敗時可自動改用另一個已設定後端。金鑰只存這台裝置、遮罩顯示。</p>
+<div id="statusPanel">已設定後端狀態讀取中…</div>
+<p class="note">插件<b>不能直接連 Muse</b>、本身不含模型。只需選一條後端路徑；金鑰只存這台裝置的插件儲存空間、遮罩顯示、不會匯出。變更會自動儲存並立即生效（影片頁下一句字幕起套用）。</p>
+<div id="saveState"></div>
 <fieldset><legend>常用設定</legend>
 <label>主要後端</label><select id="backend">
 <option value="none">尚未設定</option><option value="local">Windows 本地版（有電腦、免雲端費用，推薦）</option>
-<option value="openai">雲端 OpenAI 相容服務（自備金鑰）</option></select>
+<option value="openai">雲端／本機 OpenAI 相容服務（自備金鑰或本機模型）</option></select>
 <label>翻譯成</label><select id="targetLang"><option value="zh-TW">繁體中文</option><option value="zh-CN">簡體中文</option><option value="en">English</option><option value="ja">日本語</option><option value="ko">한국어</option><option value="es">español</option><option value="fr">français</option><option value="de">Deutsch</option><option value="vi">tiếng Việt</option><option value="th">ภาษาไทย</option><option value="id">Bahasa Indonesia</option></select>
 <label>來源語言</label><select id="sourceLang"><option value="auto">自動偵測</option><option value="zh-TW">繁體中文</option><option value="zh-CN">簡體中文</option><option value="en">English</option><option value="ja">日本語</option><option value="ko">한국어</option><option value="es">español</option><option value="fr">français</option><option value="de">Deutsch</option><option value="vi">tiếng Việt</option><option value="th">ภาษาไทย</option><option value="id">Bahasa Indonesia</option></select>
 <label>字幕模式</label><select id="mode"><option value="auto">自動（先字幕軌，無字幕擷取音訊）</option><option value="captionsOnly">只翻既有字幕軌</option></select>
 <label><input type="checkbox" id="bilingual" style="width:auto"> 雙語顯示</label>
 </fieldset>
-<fieldset><legend>Windows 本地版</legend>
+<fieldset><legend>Windows 本地版（推薦理由）</legend>
+<p class="note">為什麼推薦：音訊與文字只送到你自己的電腦、<b>無雲端費用、隱私較佳</b>，辨識與翻譯用本地版已設定的模型；缺點是電腦要開著且與手機／瀏覽器同一區網。有字幕軌時仍優先翻字幕軌。</p>
 <label>區網位址</label><input id="localUrl" placeholder="http://192.168.1.10:8772">
 <label>區網 token</label><input id="localToken" type="password" autocomplete="off">
-<p class="note">電腦以區網模式啟動本地版後，插件端點 <code>/api/extension/translate</code> 與 <code>/api/extension/transcribe</code> 已支援；位址或 token 錯誤會明講原因。</p></fieldset>
-<fieldset><legend>雲端 OpenAI 相容服務</legend>
-<p class="note">音訊、文字與圖片會送到你填的雲端服務，可能產生費用；請確認服務商隱私政策。圖片 OCR 需支援圖片的模型。</p>
-<label>辨識端點</label><input id="sttEndpoint" placeholder="https://api.openai.com/v1">
-<label>辨識模型</label><input id="sttModel" placeholder="whisper-1">
+<button id="testLocal" type="button">測試 Windows 本地版位址</button>
+<button id="testOllama" type="button">測試 Ollama 位址（localhost:11434）</button>
+<p class="note">電腦以區網模式啟動本地版後，插件端點 <code>/api/extension/translate</code> 與 <code>/api/extension/transcribe</code> 已支援；位址或 token 錯誤會明講原因。Ollama 測試只確認本機 Ollama 是否啟動與已安裝模型。</p></fieldset>
+<fieldset><legend>雲端／本機 OpenAI 相容服務</legend>
+<p class="warn">費用與隱私：選雲端供應商時，音訊、文字與圖片會送到該服務，可能依用量產生費用，請先確認供應商的隱私政策與價格；Ollama／LM Studio 為本機服務、免雲端費用。金鑰只存插件、遮罩顯示。</p>
+<label>供應商預設範本</label><select id="providerPreset">
+<option value="openai">OpenAI 相容（官方範本）</option>
+<option value="openrouter">OpenRouter</option>
+<option value="ollama">Ollama（本機 http://localhost:11434/v1）</option>
+<option value="lmstudio">LM Studio（本機 http://localhost:1234/v1）</option>
+<option value="custom">自訂端點</option></select>
+<button id="applyPreset" type="button">套用範本位址與模型（不覆寫金鑰）</button>
+<div id="presetNote" class="note"></div>
+<label>辨識（STT）端點</label><input id="sttEndpoint" placeholder="https://api.openai.com/v1">
+<label>辨識模型（可手填，或取得清單後選）</label><input id="sttModel" list="sttModels" placeholder="whisper-1"><datalist id="sttModels"></datalist>
+<button class="listModels" data-kind="stt" type="button">取得辨識模型清單</button>
 <label>辨識金鑰</label><input id="sttKey" type="password" autocomplete="off">
 <label>翻譯端點</label><input id="translateEndpoint" placeholder="https://api.openai.com/v1">
-<label>翻譯模型</label><input id="translateModel" placeholder="gpt-4o-mini">
-<label>翻譯金鑰</label><input id="translateKey" type="password" autocomplete="off"></fieldset>
-<details><summary>進階設定</summary>
-<label>主後端失敗時</label><select id="fallback"><option value="auto">自動改用另一個已設定後端</option><option value="none">不要備援，直接顯示錯誤</option></select>
+<label>翻譯模型（可手填，或取得清單後選）</label><input id="translateModel" list="translateModels" placeholder="gpt-4o-mini"><datalist id="translateModels"></datalist>
+<button class="listModels" data-kind="translate" type="button">取得翻譯模型清單</button>
+<label>翻譯金鑰</label><input id="translateKey" type="password" autocomplete="off">
+<label>視覺 OCR 端點（留空沿用翻譯端點）</label><input id="visionEndpoint" placeholder="留空沿用翻譯端點">
+<label>視覺 OCR 模型（留空沿用翻譯模型；需支援圖片）</label><input id="visionModel" list="visionModels" placeholder="留空沿用翻譯模型"><datalist id="visionModels"></datalist>
+<button class="listModels" data-kind="vision" type="button">取得視覺模型清單</button>
+<label>視覺 OCR 金鑰（留空沿用翻譯金鑰）</label><input id="visionKey" type="password" autocomplete="off">
+</fieldset>
+<details><summary>進階設定（備援、逾時、重試、溫度、串流、外觀）</summary>
+<label>備援順序（主後端失敗時）</label><select id="fallbackOrder">
+<option value="primary-first">主要後端優先，失敗改用另一個</option>
+<option value="local-first">本地優先，其次雲端</option>
+<option value="cloud-first">雲端優先，其次本地</option>
+<option value="none">不要備援，直接顯示錯誤</option></select>
+<p class="note">逾時跳句不換後端、不重試，避免字幕更落後；重試只用於非逾時失敗。</p>
+<label>翻譯逾時（秒，3–60）</label><input id="translateTimeoutSec" type="number" min="3" max="60">
+<label>辨識逾時（秒，5–120）</label><input id="sttTimeoutSec" type="number" min="5" max="120">
+<label>失敗重試次數（0–3）</label><input id="retryCount" type="number" min="0" max="3">
+<label>溫度 temperature（0–1，翻譯穩定建議 0.2）</label><input id="temperature" type="number" min="0" max="1" step="0.1">
+<label><input type="checkbox" id="streamEnabled" style="width:auto"> 串流回應（SSE；字幕仍整句顯示，僅供相容性）</label>
 <label>字體大小（px）</label><input id="fontSize" type="number" min="12" max="40">
 <label>背景不透明度（0–1）</label><input id="bgOpacity" type="number" min="0" max="1" step="0.05">
 </details>
-<button id="save" class="primary">儲存設定</button><button id="test">連線測試</button>
+<details><summary>設定匯出／匯入／恢復預設</summary>
+<p class="note">匯出不含金鑰與區網 token；匯入不會覆寫目前金鑰。恢復預設保留金鑰（要清除金鑰請手動清空欄位）。</p>
+<button id="exportBtn" type="button">匯出設定（不含金鑰）</button>
+<button id="importBtn" type="button">匯入設定</button>
+<input id="importFile" type="file" accept="application/json,.json" style="display:none">
+<button id="resetBtn" type="button">恢復預設（保留金鑰）</button>
+</details>
+<button id="save" class="primary">儲存設定</button><button id="test">連線測試（分項：位址／金鑰／模型）</button>
 <div id="result"></div><script src="options.js"></script></body></html>
