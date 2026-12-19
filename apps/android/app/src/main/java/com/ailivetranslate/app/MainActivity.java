@@ -36,7 +36,9 @@ import android.speech.RecognitionListener;
 import android.speech.tts.TextToSpeech;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
+import android.text.Editable;
 import android.text.InputType;
+import android.text.TextWatcher;
 import android.util.Base64;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -249,6 +251,22 @@ public class MainActivity extends Activity {
     };
     private static final String[] PERF_NAMES = {"省電（2 執行緒，預設，優先保播放流暢）","平衡（4 執行緒）","效能（6 執行緒）"};
     private static final int[] PERF_THREADS = {2, 4, 6};
+    // v1.6.7 雲端/本地模型設定：供應商範本只填位址，不填金鑰、不改模型名。
+    // Ollama/LM Studio 的 192.168.1.10 是範例電腦 IP，須改成自己電腦的區網 IP
+    // （手機的 localhost 是手機自己，不是電腦）。
+    private static final String[] PROVIDER_NAMES = {
+        "OpenAI 相容通用（api.openai.com）","OpenRouter（openrouter.ai）",
+        "Ollama 本地端點（電腦區網，免金鑰）","LM Studio 本地端點（電腦區網，免金鑰）"};
+    private static final String[] PROVIDER_URLS = {
+        "https://api.openai.com/v1","https://openrouter.ai/api/v1",
+        "http://192.168.1.10:11434/v1","http://192.168.1.10:1234/v1"};
+    private static final String[] FALLBACK_NAMES = {
+        "雲端優先，失敗→本地（預設）","本地優先，失敗→雲端","只用雲端，失敗顯示錯誤（不退回本地）"};
+    private static final String[] TIMEOUT_NAMES = {"逾時 10 秒","逾時 30 秒（預設）","逾時 60 秒","逾時 120 秒"};
+    private static final int[] TIMEOUT_SECS = {10,30,60,120};
+    private static final String[] RETRY_NAMES = {"不重試","失敗重試 1 次（預設）","失敗重試 2 次","失敗重試 3 次"};
+    private static final String[] TEMP_NAMES = {"溫度 0（最穩定）","溫度 0.2（預設，翻譯推薦）","溫度 0.5","溫度 0.8（較活潑）"};
+    private static final double[] TEMP_VALS = {0.0,0.2,0.5,0.8};
     private static final int REQ_PROJECTION = 2;
     // 來源語言：辨識用 BCP-47 標籤（"" = 自動/裝置預設），BASE 為翻譯/後端用代碼
     private static final String[] SRC_TAGS = {"","en-US","ja-JP","ko-KR","zh-TW","zh-CN","es-ES","fr-FR","de-DE","vi-VN","th-TH","id-ID","ar-SA","ru-RU","yue-HK"};
@@ -308,7 +326,13 @@ public class MainActivity extends Activity {
     private final TextView[] onnxInfoViews = new TextView[ONNX_PACKS.length];
     private CheckBox bilingualBox;
     private EditText fLocalUrl, fLocalToken, fSttEndpoint, fSttModel, fSttKey,
-            fTrEndpoint, fTrModel, fTrKey;
+            fTrEndpoint, fTrModel, fTrKey, fOcrEndpoint, fOcrModel, fOcrKey, fSettingsJson;
+    private Spinner providerSpinner, fallbackSpinner, timeoutSpinner, retrySpinner, tempSpinner;
+    private CheckBox cloudBox, cloudStreamBox;
+    private final CheckBox[] cloudFeatBoxes = new CheckBox[4];
+    private TextView cloudDiagInfo, localSvcInfo, settingsInfo;
+    private Button unusedDeleteBtn;
+    private boolean loadingSettings = false;
     private Button micBtn;
     private float fontSize = 20f;
 
@@ -757,11 +781,9 @@ public class MainActivity extends Activity {
         streamSection.setVisibility(g == 2 || (g == 1 && micSub() == 1
                 && prefs.getInt("backend", 0) == 1) ? View.VISIBLE : View.GONE);
         boolean micBackend = g == 1 && micSub() == 1;
-        boolean openAi = micBackend && prefs.getInt("backend", 0) == 2;
-        // micSection 子項：6 後端標題、7 後端選單、8..19 OpenAI 端點欄位
+        // micSection 子項：6 後端標題、7 後端選單（v1.6.7 起雲端欄位獨立成區）
         for (int i = 6; i < micSection.getChildCount(); i++)
-            micSection.getChildAt(i).setVisibility(
-                    (i <= 7 ? micBackend : openAi) ? View.VISIBLE : View.GONE);
+            micSection.getChildAt(i).setVisibility(micBackend ? View.VISIBLE : View.GONE);
         modeHint.setText(g == 0
                 ? "擷取本 App 播放聲音、裝置辨識，不用麥克風、不中斷播放。"
                 : g == 2
@@ -958,56 +980,497 @@ public class MainActivity extends Activity {
         } else setStatus("畫面／截圖／文字翻譯：貼文字直接翻譯，或選圖片/截圖辨識文字後翻譯。");
         updateReadyInfo();
     }
-    // ---------- 雲端模型設定（OpenAI 相容，共用＋各功能開關） ----------
+    // ---------- 雲端/本地模型設定（v1.6.7，OpenAI 相容） ----------
+    // 預設本地：雲端未開啟或未填金鑰（本地端點免金鑰）時一律本地。
+    // 金鑰只存裝置 SharedPreferences、欄位遮罩，不進匯出 JSON。
+    private int prefIdx(String key, int def, int len) {
+        int i = prefs.getInt(key, def);
+        return (i >= 0 && i < len) ? i : def;
+    }
+    private int fallbackIdx() { return prefIdx("fallbackIdx", 0, FALLBACK_NAMES.length); }
+    private int cloudTimeoutMs() { return TIMEOUT_SECS[prefIdx("cloudTimeoutIdx", 1, TIMEOUT_SECS.length)] * 1000; }
+    private int cloudRetries() { return prefIdx("cloudRetryIdx", 1, RETRY_NAMES.length); }
+    private double cloudTemp() { return TEMP_VALS[prefIdx("cloudTempIdx", 1, TEMP_VALS.length)]; }
+    private boolean isLocalEndpoint(String url) {
+        if (url == null) return false;
+        String u = url.toLowerCase(Locale.ROOT);
+        return u.contains("://localhost") || u.contains("://127.")
+                || u.contains("://192.168.") || u.contains("://10.")
+                || u.matches(".*://172\\.(1[6-9]|2[0-9]|3[01])\\..*");
+    }
+    private boolean cloudReady(String endpoint, String key) {
+        return endpoint != null && !endpoint.trim().isEmpty()
+                && (key != null && !key.trim().isEmpty() || isLocalEndpoint(endpoint));
+    }
     private boolean cloudEnabledFor(String feature) {
         return prefs.getBoolean("cloudEnabled", false)
             && prefs.getBoolean("cloud_" + feature, true)
-            && !prefs.getString("trKey", "").isEmpty();
+            && cloudReady(prefs.getString("trEndpoint", ""), prefs.getString("trKey", ""));
     }
-    private String cloudTranslate(String text, String targetName) throws Exception {
-        String base = prefs.getString("trEndpoint", "https://api.openai.com/v1")
-                .replaceAll("/+$", "");
-        JSONObject body = new JSONObject();
-        body.put("model", prefs.getString("trModel", "gpt-4o-mini"));
-        body.put("temperature", 0.2);
-        JSONArray msgs = new JSONArray();
-        msgs.put(new JSONObject().put("role", "system").put("content",
-                "你是翻譯。把文字翻成" + targetName + "，只輸出譯文，不要解釋、不要加引號。"));
-        msgs.put(new JSONObject().put("role", "user").put("content", text));
-        body.put("messages", msgs);
-        HttpURLConnection c = open(base + "/chat/completions", "POST", 30000);
-        c.setRequestProperty("Authorization", "Bearer " + prefs.getString("trKey", ""));
-        JSONObject d = sendJson(c, body);
-        JSONArray choices = d.optJSONArray("choices");
+    private void recordCloudUsage(int chars, boolean ok) {
+        prefs.edit().putInt("cloudCalls", prefs.getInt("cloudCalls", 0) + 1)
+                .putInt("cloudChars", prefs.getInt("cloudChars", 0) + Math.max(0, chars))
+                .putInt("cloudFailures", prefs.getInt("cloudFailures", 0) + (ok ? 0 : 1))
+                .apply();
+        updateSettingsDiag();
+    }
+    private interface CloudCall { String run() throws Exception; }
+    private String cloudWithRetry(CloudCall call, int chars) throws Exception {
+        Exception last = null;
+        for (int attempt = 0; attempt <= cloudRetries(); attempt++) {
+            try {
+                String out = call.run();
+                recordCloudUsage(chars, true);
+                return out;
+            } catch (Exception e) {
+                last = e;
+                recordCloudUsage(chars, false);
+                if (attempt < cloudRetries()) Thread.sleep(600L * (attempt + 1));
+            }
+        }
+        throw last != null ? last : new Exception("雲端呼叫失敗");
+    }
+    // OpenAI 相容 chat/completions；串流開啟時解析 SSE delta，否則一般 JSON。
+    // 部分供應商不支援串流/溫度，失敗訊息會明示，可關閉串流再試。
+    private String sendChat(String base, String key, JSONObject body, boolean allowStream)
+            throws Exception {
+        boolean stream = allowStream && prefs.getBoolean("cloudStream", false);
+        if (stream) body.put("stream", true);
+        HttpURLConnection c = open(base.replaceAll("/+$", "") + "/chat/completions",
+                "POST", cloudTimeoutMs());
+        if (key != null && !key.trim().isEmpty())
+            c.setRequestProperty("Authorization", "Bearer " + key.trim());
+        c.setRequestProperty("Content-Type", "application/json");
+        try (OutputStream os = c.getOutputStream()) {
+            os.write(body.toString().getBytes(StandardCharsets.UTF_8));
+        }
+        int code = c.getResponseCode();
+        InputStream in = code >= 200 && code < 300 ? c.getInputStream() : c.getErrorStream();
+        StringBuilder all = new StringBuilder();
+        if (in != null) {
+            java.io.BufferedReader br = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(in, StandardCharsets.UTF_8));
+            String line;
+            while ((line = br.readLine()) != null) all.append(line).append('\n');
+        }
+        String text = all.toString();
+        if (code < 200 || code >= 300)
+            throw new Exception("HTTP " + code + "："
+                    + text.substring(0, Math.min(200, text.length())).trim());
+        if (stream && text.contains("data:")) {
+            StringBuilder out = new StringBuilder();
+            for (String line : text.split("\n")) {
+                line = line.trim();
+                if (!line.startsWith("data:")) continue;
+                String payload = line.substring(5).trim();
+                if (payload.equals("[DONE]") || payload.isEmpty()) continue;
+                try {
+                    JSONArray ch = new JSONObject(payload).optJSONArray("choices");
+                    if (ch != null && ch.length() > 0) {
+                        JSONObject delta = ch.getJSONObject(0).optJSONObject("delta");
+                        if (delta != null) out.append(delta.optString("content", ""));
+                    }
+                } catch (Exception ignored) {}
+            }
+            if (out.length() == 0) throw new Exception("串流回傳無內容（供應商可能不支援串流，請關閉串流開關）");
+            return out.toString().trim();
+        }
+        JSONArray choices = new JSONObject(text).optJSONArray("choices");
         if (choices == null || choices.length() == 0)
-            throw new Exception("雲端翻譯回傳格式不符");
+            throw new Exception("雲端回傳格式不符");
         return choices.getJSONObject(0).getJSONObject("message")
                 .optString("content", "").trim();
     }
+    private String cloudTranslate(String text, String targetName) throws Exception {
+        return cloudWithRetry(() -> {
+            String base = prefs.getString("trEndpoint", "https://api.openai.com/v1");
+            JSONObject body = new JSONObject();
+            body.put("model", prefs.getString("trModel", "gpt-4o-mini"));
+            body.put("temperature", cloudTemp());
+            JSONArray msgs = new JSONArray();
+            msgs.put(new JSONObject().put("role", "system").put("content",
+                    "你是翻譯。把文字翻成" + targetName + "，只輸出譯文，不要解釋、不要加引號。"));
+            msgs.put(new JSONObject().put("role", "user").put("content", text));
+            body.put("messages", msgs);
+            return sendChat(base, prefs.getString("trKey", ""), body, true);
+        }, text.length());
+    }
+    // OCR 視覺模型（選用）：填了 OCR 模型且雲端文字功能開啟才用；
+    // 端點/金鑰留空沿用翻譯端點/金鑰。圖片會送到該服務，注意隱私/費用。
+    private String cloudOcrVision(Bitmap bmp) throws Exception {
+        String model = prefs.getString("ocrModel", "").trim();
+        String base = prefs.getString("ocrEndpoint", "").trim();
+        if (base.isEmpty()) base = prefs.getString("trEndpoint", "https://api.openai.com/v1");
+        String key = prefs.getString("ocrKey", "").trim();
+        if (key.isEmpty()) key = prefs.getString("trKey", "");
+        Bitmap scaled = bmp;
+        int max = Math.max(bmp.getWidth(), bmp.getHeight());
+        if (max > 1600) {
+            float r = 1600f / max;
+            scaled = Bitmap.createScaledBitmap(bmp,
+                    Math.max(1, (int) (bmp.getWidth() * r)),
+                    Math.max(1, (int) (bmp.getHeight() * r)), true);
+        }
+        ByteArrayOutputStream jpg = new ByteArrayOutputStream();
+        scaled.compress(Bitmap.CompressFormat.JPEG, 80, jpg);
+        String dataUrl = "data:image/jpeg;base64,"
+                + Base64.encodeToString(jpg.toByteArray(), Base64.NO_WRAP);
+        JSONObject body = new JSONObject();
+        body.put("model", model);
+        body.put("temperature", 0);
+        JSONArray content = new JSONArray();
+        content.put(new JSONObject().put("type", "text").put("text",
+                "辨識圖片中的全部文字，只輸出原文，不要解釋。"));
+        content.put(new JSONObject().put("type", "image_url").put("image_url",
+                new JSONObject().put("url", dataUrl)));
+        body.put("messages", new JSONArray().put(new JSONObject()
+                .put("role", "user").put("content", content)));
+        final String fBase = base, fKey = key;
+        return cloudWithRetry(() -> sendChat(fBase, fKey, body, false), 0);
+    }
+    private String[] httpGetRaw(String url, String key) throws Exception {
+        HttpURLConnection c = open(url, "GET", cloudTimeoutMs());
+        if (key != null && !key.trim().isEmpty())
+            c.setRequestProperty("Authorization", "Bearer " + key.trim());
+        int code = c.getResponseCode();
+        InputStream in = code >= 200 && code < 300 ? c.getInputStream() : c.getErrorStream();
+        String text = "";
+        if (in != null) {
+            ByteArrayOutputStream o = new ByteArrayOutputStream();
+            byte[] b = new byte[8192]; int n;
+            while ((n = in.read(b)) > 0) o.write(b, 0, n);
+            text = new String(o.toByteArray(), StandardCharsets.UTF_8);
+        }
+        return new String[]{String.valueOf(code), text};
+    }
+    private ArrayList<String> parseModelIds(String body) {
+        ArrayList<String> ids = new ArrayList<>();
+        try {
+            JSONArray data = new JSONObject(body).optJSONArray("data");
+            if (data != null) for (int i = 0; i < data.length(); i++) {
+                String id = data.getJSONObject(i).optString("id", "");
+                if (!id.isEmpty()) ids.add(id);
+            }
+        } catch (Exception ignored) {}
+        return ids;
+    }
+    // 連線測試分項：位址可達 / 金鑰有效 / 模型存在（GET /models，不送翻譯內容）
+    private String probeEndpoint(String label, String endpoint, String key, String model) {
+        if (endpoint == null || endpoint.trim().isEmpty())
+            return label + "：✗ 未填位址";
+        String base = endpoint.trim().replaceAll("/+$", "");
+        try {
+            long t0 = System.currentTimeMillis();
+            String[] r = httpGetRaw(base + "/models", key);
+            long ms = System.currentTimeMillis() - t0;
+            int code = Integer.parseInt(r[0]);
+            String reach = "✓ 位址可達（HTTP " + code + "，" + ms + "ms）";
+            String keyPart;
+            if (code == 401 || code == 403) keyPart = "✗ 金鑰無效或無權限";
+            else if (code >= 200 && code < 300)
+                keyPart = (key == null || key.trim().isEmpty())
+                        ? "✓ 免金鑰可存取（本地端點）" : "✓ 金鑰有效";
+            else keyPart = "? 金鑰無法確認（供應商回 HTTP " + code + "）";
+            String modelPart;
+            if (model == null || model.trim().isEmpty()) modelPart = "? 未填模型名";
+            else if (code >= 200 && code < 300) {
+                ArrayList<String> ids = parseModelIds(r[1]);
+                if (ids.isEmpty()) modelPart = "? 模型清單為空或格式不同，無法確認「"
+                        + model.trim() + "」（可手填）";
+                else modelPart = ids.contains(model.trim())
+                        ? "✓ 模型存在：" + model.trim()
+                        : "✗ 清單中找不到模型：" + model.trim() + "（共 " + ids.size() + " 個，可按取得清單選）";
+            } else modelPart = "? 模型無法確認";
+            return label + "：" + reach + "｜" + keyPart + "｜" + modelPart;
+        } catch (Exception e) {
+            return label + "：✗ 位址不可達（" + e.getMessage() + "）｜金鑰/模型無法確認";
+        }
+    }
+    private void testCloudDetailed() {
+        saveSettings();
+        setStatus("分項測試雲端連線中（GET /models，不送翻譯內容）…");
+        net.execute(() -> {
+            StringBuilder sb = new StringBuilder();
+            sb.append(probeEndpoint("翻譯", prefs.getString("trEndpoint", ""),
+                    prefs.getString("trKey", ""), prefs.getString("trModel", "")));
+            sb.append('\n').append(probeEndpoint("辨識STT", prefs.getString("sttEndpoint", ""),
+                    prefs.getString("sttKey", ""), prefs.getString("sttModel", "")));
+            String ocrModel = prefs.getString("ocrModel", "").trim();
+            String ocrBase = prefs.getString("ocrEndpoint", "").trim();
+            if (!ocrModel.isEmpty() || !ocrBase.isEmpty()) {
+                String ocrKey = prefs.getString("ocrKey", "").trim();
+                sb.append('\n').append(probeEndpoint("OCR視覺",
+                        ocrBase.isEmpty() ? prefs.getString("trEndpoint", "") : ocrBase,
+                        ocrKey.isEmpty() ? prefs.getString("trKey", "") : ocrKey, ocrModel));
+            } else sb.append("\nOCR視覺：未設定（用本地 ML Kit OCR）");
+            String out = sb.toString();
+            setStatus("雲端分項測試結果：\n" + out);
+            ui.post(() -> { if (cloudDiagInfo != null) cloudDiagInfo.setText(out); });
+        });
+    }
+    private void testLocalServices() {
+        saveSettings();
+        setStatus("測試本地服務中（Windows 本地版 / Ollama / LM Studio）…");
+        net.execute(() -> {
+            StringBuilder sb = new StringBuilder();
+            String local = prefs.getString("localUrl", "").trim();
+            if (!local.isEmpty()) {
+                try {
+                    long t0 = System.currentTimeMillis();
+                    HttpURLConnection c = open(localBase() + "/api/status", "GET", cloudTimeoutMs());
+                    addLocalToken(c);
+                    readJson(c);
+                    sb.append("Windows 本地版：✓ 可達（").append(System.currentTimeMillis() - t0)
+                            .append("ms）");
+                } catch (Exception e) {
+                    sb.append("Windows 本地版：✗ ").append(e.getMessage())
+                            .append("（確認電腦已開本地版、手機同 Wi-Fi、IP/token 正確）");
+                }
+            } else sb.append("Windows 本地版：未填位址");
+            String[][] eps = {{"翻譯端點", "trEndpoint", "trKey", "trModel"},
+                    {"辨識端點", "sttEndpoint", "sttKey", "sttModel"},
+                    {"OCR端點", "ocrEndpoint", "ocrKey", "ocrModel"}};
+            boolean anyLocal = false;
+            for (String[] e : eps) {
+                String ep = prefs.getString(e[1], "");
+                if (isLocalEndpoint(ep)) {
+                    anyLocal = true;
+                    sb.append('\n').append(probeEndpoint(e[0] + "（本地）", ep,
+                            prefs.getString(e[2], ""), prefs.getString(e[3], "")));
+                }
+            }
+            if (!anyLocal) sb.append("\nOllama/LM Studio：目前端點不是本地位址"
+                    + "（在供應商範本選 Ollama/LM Studio 套用後，把 IP 改成電腦區網 IP 再測）");
+            String out = sb.toString();
+            setStatus("本地服務測試結果：\n" + out);
+            ui.post(() -> { if (localSvcInfo != null) localSvcInfo.setText(out); });
+        });
+    }
+    private void fetchModelList(String label, EditText endpointF, EditText keyF, EditText modelF) {
+        saveSettings();
+        String base = endpointF.getText().toString().trim().replaceAll("/+$", "");
+        if (base.isEmpty()) { toast("先填" + label + "端點位址"); return; }
+        setStatus("取得" + label + "模型清單中（GET /models）…");
+        net.execute(() -> {
+            try {
+                String[] r = httpGetRaw(base + "/models", keyF.getText().toString());
+                int code = Integer.parseInt(r[0]);
+                if (code < 200 || code >= 300)
+                    throw new Exception("HTTP " + code + "（金鑰或位址可能不對）");
+                ArrayList<String> ids = parseModelIds(r[1]);
+                if (ids.isEmpty()) throw new Exception("清單為空或格式不同，請手填模型名");
+                String[] arr = ids.toArray(new String[0]);
+                ui.post(() -> new AlertDialog.Builder(this)
+                        .setTitle("選" + label + "模型（" + arr.length + " 個）")
+                        .setItems(arr, (d, w) -> {
+                            modelF.setText(arr[w]);
+                            saveSettings(); updateSettingsDiag();
+                            setStatus(label + "模型已設為 " + arr[w] + "（自動套用）");
+                        }).setNegativeButton("取消（手填）", null).show());
+            } catch (Exception e) {
+                setStatus("取得" + label + "模型清單失敗：" + e.getMessage()
+                        + "。仍可直接手填模型名。");
+            }
+        });
+    }
+    private String hostOf(String url) {
+        try {
+            String h = Uri.parse(url == null ? "" : url).getHost();
+            return h != null ? h : "(未填)";
+        } catch (Exception e) { return "(位址格式異常)"; }
+    }
+    private String effectiveSettingsText() {
+        boolean cloudOn = prefs.getBoolean("cloudEnabled", false);
+        return "實際生效設定（與診斷一致，變更自動套用）：\n"
+            + "辨識引擎：" + ENGINE_NAMES[engineIdx()] + "｜執行緒 "
+            + PERF_THREADS[perfIdx()] + "｜裝置分級 " + deviceTier()
+            + "（CPU ONNX int8 預設）\n"
+            + "雲端：" + (cloudOn ? "開啟" : "關閉（本地）") + "｜備援 "
+            + FALLBACK_NAMES[fallbackIdx()] + "\n"
+            + "翻譯：" + hostOf(prefs.getString("trEndpoint", "")) + "／"
+            + prefs.getString("trModel", "(未填)") + "／金鑰"
+            + (prefs.getString("trKey", "").isEmpty() ? "未填" : "已填（遮罩）") + "\n"
+            + "辨識STT：" + hostOf(prefs.getString("sttEndpoint", "")) + "／"
+            + (prefs.getString("sttModel", "").isEmpty() ? "(未填)" : prefs.getString("sttModel", ""))
+            + "／金鑰" + (prefs.getString("sttKey", "").isEmpty() ? "未填" : "已填（遮罩）") + "\n"
+            + "OCR視覺：" + (prefs.getString("ocrModel", "").trim().isEmpty()
+                    ? "未設定（本地 ML Kit）" : prefs.getString("ocrModel", ""))
+            + "\n逾時 " + TIMEOUT_SECS[prefIdx("cloudTimeoutIdx", 1, TIMEOUT_SECS.length)]
+            + " 秒｜" + RETRY_NAMES[cloudRetries()] + "｜溫度 " + cloudTemp()
+            + "｜串流 " + (prefs.getBoolean("cloudStream", false) ? "開" : "關") + "\n"
+            + "雲端用量估算：已呼叫 " + prefs.getInt("cloudCalls", 0) + " 次、送出約 "
+            + prefs.getInt("cloudChars", 0) + " 字、失敗 " + prefs.getInt("cloudFailures", 0)
+            + " 次。實際費用依供應商單價計費，App 不知道單價、無法換算金額；"
+            + "文字/圖片送雲端前請確認隱私。";
+    }
+    private void updateSettingsDiag() {
+        ui.post(() -> {
+            if (settingsInfo != null) settingsInfo.setText(effectiveSettingsText());
+            if (cloudDiagInfo != null && cloudDiagInfo.getText().toString().isEmpty())
+                cloudDiagInfo.setText(effectiveSettingsText());
+        });
+    }
+    private void refreshCloudBoxes() {
+        if (cloudBox != null) cloudBox.setChecked(prefs.getBoolean("cloudEnabled", false));
+        String[] keys = {"cloud_video", "cloud_conv", "cloud_voice", "cloud_text"};
+        for (int i = 0; i < keys.length; i++)
+            if (cloudFeatBoxes[i] != null)
+                cloudFeatBoxes[i].setChecked(prefs.getBoolean(keys[i], true));
+        if (cloudStreamBox != null)
+            cloudStreamBox.setChecked(prefs.getBoolean("cloudStream", false));
+    }
+    // 設定匯出/匯入 JSON：白名單欄位，絕不含金鑰/token
+    private static final String[] EXPORT_STR = {"targetLang", "localUrl", "sttEndpoint",
+            "sttModel", "trEndpoint", "trModel", "ocrEndpoint", "ocrModel", "recentUrl"};
+    private static final String[] EXPORT_INT = {"modeGroup", "micSub", "micSensIdx",
+            "sourceLangIdx", "backend", "engineIdx", "perfIdx", "featureIdx",
+            "subtitleBgIdx", "convLangA", "convLangB", "providerIdx", "fallbackIdx",
+            "cloudTimeoutIdx", "cloudRetryIdx", "cloudTempIdx"};
+    private static final String[] EXPORT_BOOL = {"bilingual", "subtitleTop", "convTts",
+            "convRotate", "cloudEnabled", "cloud_video", "cloud_conv", "cloud_voice",
+            "cloud_text", "cloudStream"};
+    private void exportSettings() {
+        saveSettings();
+        try {
+            JSONObject o = new JSONObject();
+            o.put("app", "AITranslator-settings");
+            o.put("version", "1.6.7");
+            o.put("note", "不含任何金鑰/token，匯入後需重新填金鑰");
+            for (String k : EXPORT_STR) o.put(k, prefs.getString(k, ""));
+            for (String k : EXPORT_INT) o.put(k, prefs.getInt(k, 0));
+            for (String k : EXPORT_BOOL) o.put(k, prefs.getBoolean(k, false));
+            o.put("fontSize", (double) prefs.getFloat("fontSize", 20f));
+            String json = o.toString(2);
+            if (fSettingsJson != null) fSettingsJson.setText(json);
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("settings", json));
+            setStatus("設定已匯出到下方欄位並複製（不含金鑰/token）。");
+        } catch (Exception e) { setStatus("匯出失敗：" + e.getMessage()); }
+    }
+    private void importSettings() {
+        if (fSettingsJson == null) return;
+        String raw = fSettingsJson.getText().toString().trim();
+        if (raw.isEmpty()) { toast("先貼上設定 JSON"); return; }
+        try {
+            JSONObject o = new JSONObject(raw);
+            boolean hadSecret = o.has("trKey") || o.has("sttKey") || o.has("ocrKey")
+                    || o.has("localToken");
+            SharedPreferences.Editor ed = prefs.edit();
+            for (String k : EXPORT_STR) if (o.has(k)) ed.putString(k, o.optString(k, ""));
+            for (String k : EXPORT_INT) if (o.has(k)) ed.putInt(k, o.optInt(k, 0));
+            for (String k : EXPORT_BOOL) if (o.has(k)) ed.putBoolean(k, o.optBoolean(k, false));
+            if (o.has("fontSize")) ed.putFloat("fontSize", (float) o.optDouble("fontSize", 20));
+            ed.apply();
+            loadSettingsIntoUi(); refreshCloudBoxes(); updateSettingsDiag(); updateOnnxInfo();
+            setStatus("設定已匯入並自動套用（金鑰/token 不匯入"
+                    + (hadSecret ? "，JSON 內的金鑰欄位已忽略" : "") + "，請重新確認金鑰）。");
+        } catch (Exception e) {
+            setStatus("匯入失敗：JSON 格式不對（" + e.getMessage() + "），設定未變更。");
+        }
+    }
+    private void resetSettings() {
+        new AlertDialog.Builder(this)
+                .setTitle("恢復預設設定？")
+                .setMessage("會清除偏好與所有金鑰/token，回到本地預設（SenseVoice、"
+                        + "省電 2 執行緒、雲端關閉）。已下載模型檔保留，不會刪除。")
+                .setPositiveButton("恢復預設", (d, w) -> {
+                    prefs.edit().clear()
+                            .putBoolean("v15ModeMigrated", true)
+                            .putBoolean("v153PerfMigrated", true)
+                            .putBoolean("v163WhisperRemoved", true)
+                            .putBoolean("v163ModeGroups", true).apply();
+                    fontSize = 20f;
+                    loadSettingsIntoUi(); refreshCloudBoxes();
+                    updateSettingsDiag(); updateOnnxInfo();
+                    setStatus("已恢復預設：本地辨識/翻譯、雲端關閉。模型檔保留。");
+                }).setNegativeButton("取消", null).show();
+    }
+    private void bindSpinner(Spinner sp, String key) {
+        sp.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
+                if (!uiReady || loadingSettings) return;
+                prefs.edit().putInt(key, pos).apply();
+                updateSettingsDiag();
+            }
+            @Override public void onNothingSelected(AdapterView<?> p) {}
+        });
+    }
+    private void autoSaveField(EditText f) {
+        f.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void afterTextChanged(Editable s) {
+                if (!uiReady || loadingSettings) return;
+                saveSettings(); updateSettingsDiag();
+            }
+        });
+    }
     private void translatePlainText(String text) {
         if (text == null || text.trim().isEmpty()) { toast("先貼上或辨識出文字"); return; }
-        if (cloudEnabledFor("text")) {
-            textResult.setText("雲端翻譯中（文字會送雲端服務）…");
-            String t = text.trim();
-            net.execute(() -> {
-                try {
-                    String out = cloudTranslate(t,
-                            LANG_NAMES[langSpinner.getSelectedItemPosition()]);
-                    if ("zh-TW".equals(targetLang())) out = TraditionalChinese.convert(out);
-                    String f = out;
-                    ui.post(() -> textResult.setText(f));
-                } catch (Exception e) {
-                    ui.post(() -> {
-                        textResult.setText("雲端翻譯失敗（" + e.getMessage()
-                                + "），自動退回本地翻譯…");
-                        translateDevice(t, System.currentTimeMillis());
-                    });
-                }
-            });
+        String t = text.trim();
+        boolean cloud = cloudEnabledFor("text");
+        if (cloud && fallbackIdx() != 1) {
+            cloudTranslatePlain(t, fallbackIdx() != 2);
             return;
         }
-        textResult.setText("翻譯中…（首次需下載語言模型）");
-        translateDevice(text.trim(), System.currentTimeMillis());
+        textResult.setText("本地翻譯中…（首次需下載語言模型）");
+        translatePlainLocal(t, () -> {
+            if (cloud && fallbackIdx() == 1) {
+                textResult.setText("本地翻譯失敗，改用雲端（文字會送雲端服務）…");
+                cloudTranslatePlain(t, false);
+            }
+        });
+    }
+    private void cloudTranslatePlain(String t, boolean fallbackLocal) {
+        textResult.setText("雲端翻譯中（文字會送雲端服務）…");
+        net.execute(() -> {
+            try {
+                String out = cloudTranslate(t,
+                        LANG_NAMES[langSpinner.getSelectedItemPosition()]);
+                if ("zh-TW".equals(targetLang())) out = TraditionalChinese.convert(out);
+                String f = out;
+                ui.post(() -> textResult.setText(f));
+            } catch (Exception e) {
+                ui.post(() -> {
+                    if (fallbackLocal) {
+                        textResult.setText("雲端翻譯失敗（" + e.getMessage()
+                                + "），自動退回本地翻譯…");
+                        translatePlainLocal(t, null);
+                    } else {
+                        textResult.setText("雲端翻譯失敗：" + e.getMessage()
+                                + "（備援設定為不退回本地，可在進階設定改備援順序）");
+                    }
+                });
+            }
+        });
+    }
+    private void translatePlainLocal(String t, Runnable onFail) {
+        String base = sourceBase();
+        if ("auto".equals(base)) base = detectSourceBase(t);
+        String srcMl = mlLang(base), tgtMl = mlLang(targetLang());
+        if (srcMl.equals(tgtMl)) {
+            textResult.setText("zh-TW".equals(targetLang())
+                    ? TraditionalChinese.convert(t) : t);
+            return;
+        }
+        Translator tr = translatorFor(srcMl, tgtMl);
+        tr.downloadModelIfNeeded(new DownloadConditions.Builder().build())
+            .addOnSuccessListener(v -> tr.translate(t)
+                .addOnSuccessListener(out -> {
+                    String o = out.trim();
+                    if ("zh-TW".equals(targetLang()) && "zh".equals(tgtMl))
+                        o = TraditionalChinese.convert(o);
+                    textResult.setText(o);
+                })
+                .addOnFailureListener(e -> {
+                    textResult.setText("本地翻譯失敗：" + e.getMessage());
+                    if (onFail != null) onFail.run();
+                }))
+            .addOnFailureListener(e -> {
+                textResult.setText("本地語言模型下載失敗：" + e.getMessage()
+                        + "（請確認網路）");
+                if (onFail != null) onFail.run();
+            });
     }
     private void runOcr(Uri uri) {
         try {
@@ -1016,41 +1479,75 @@ public class MainActivity extends Activity {
                 bmp = BitmapFactory.decodeStream(in);
             }
             if (bmp == null) { textResult.setText("圖片讀取失敗，請換一張圖片或截圖。"); return; }
-            String base = sourceBase();
-            TextRecognizer recognizer;
-            String script;
-            if (base.startsWith("zh") || "yue".equals(base)) {
-                recognizer = TextRecognition.getClient(new ChineseTextRecognizerOptions.Builder().build());
-                script = "中文";
-            } else if ("ja".equals(base)) {
-                recognizer = TextRecognition.getClient(new JapaneseTextRecognizerOptions.Builder().build());
-                script = "日文";
-            } else if ("ko".equals(base)) {
-                recognizer = TextRecognition.getClient(new KoreanTextRecognizerOptions.Builder().build());
-                script = "韓文";
-            } else {
-                recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
-                script = "拉丁字母（英/西/法/德等）";
-            }
-            textResult.setText("OCR 辨識中（" + script + "，離線）…");
-            recognizer.process(InputImage.fromBitmap(bmp, 0))
-                .addOnSuccessListener(result -> {
-                    String t = result.getText().trim();
-                    recognizer.close();
-                    if (t.isEmpty()) {
-                        textResult.setText("沒有辨識到文字。請確認圖片清晰、來源語言正確（目前 " + script + "），或換截圖再試。");
-                        return;
+            boolean useCloudOcr = cloudEnabledFor("text") && fallbackIdx() != 1
+                    && !prefs.getString("ocrModel", "").trim().isEmpty();
+            if (useCloudOcr) {
+                textResult.setText("雲端 OCR 視覺辨識中（圖片會送雲端服務）…");
+                net.execute(() -> {
+                    try {
+                        String t = cloudOcrVision(bmp).trim();
+                        ui.post(() -> {
+                            if (t.isEmpty()) {
+                                textResult.setText("雲端 OCR 沒有辨識到文字，改用本地 OCR…");
+                                startMlKitOcr(bmp);
+                                return;
+                            }
+                            textInput.setText(t);
+                            translatePlainText(t);
+                        });
+                    } catch (Exception e) {
+                        ui.post(() -> {
+                            if (fallbackIdx() == 2) {
+                                textResult.setText("雲端 OCR 失敗：" + e.getMessage()
+                                        + "（備援設定為不退回本地）");
+                            } else {
+                                textResult.setText("雲端 OCR 失敗（" + e.getMessage()
+                                        + "），自動退回本地 ML Kit OCR…");
+                                startMlKitOcr(bmp);
+                            }
+                        });
                     }
-                    textInput.setText(t);
-                    translatePlainText(t);
-                })
-                .addOnFailureListener(e -> {
-                    recognizer.close();
-                    textResult.setText("OCR 失敗：" + e.getMessage() + "。可改貼文字直接翻譯。");
                 });
+                return;
+            }
+            startMlKitOcr(bmp);
         } catch (Exception e) {
             textResult.setText("圖片開啟失敗：" + e.getMessage());
         }
+    }
+    private void startMlKitOcr(Bitmap bmp) {
+        String base = sourceBase();
+        TextRecognizer recognizer;
+        String script;
+        if (base.startsWith("zh") || "yue".equals(base)) {
+            recognizer = TextRecognition.getClient(new ChineseTextRecognizerOptions.Builder().build());
+            script = "中文";
+        } else if ("ja".equals(base)) {
+            recognizer = TextRecognition.getClient(new JapaneseTextRecognizerOptions.Builder().build());
+            script = "日文";
+        } else if ("ko".equals(base)) {
+            recognizer = TextRecognition.getClient(new KoreanTextRecognizerOptions.Builder().build());
+            script = "韓文";
+        } else {
+            recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
+            script = "拉丁字母（英/西/法/德等）";
+        }
+        textResult.setText("OCR 辨識中（" + script + "，離線）…");
+        recognizer.process(InputImage.fromBitmap(bmp, 0))
+            .addOnSuccessListener(result -> {
+                String t = result.getText().trim();
+                recognizer.close();
+                if (t.isEmpty()) {
+                    textResult.setText("沒有辨識到文字。請確認圖片清晰、來源語言正確（目前 " + script + "），或換截圖再試。");
+                    return;
+                }
+                textInput.setText(t);
+                translatePlainText(t);
+            })
+            .addOnFailureListener(e -> {
+                recognizer.close();
+                textResult.setText("OCR 失敗：" + e.getMessage() + "。可改貼文字直接翻譯。");
+            });
     }
 
     // ---------- v1.6.6 對話翻譯（雙語面對面） ----------
@@ -1381,7 +1878,7 @@ public class MainActivity extends Activity {
         }
     }
     private void translateConversation(int side, String original, String srcCode, String tgtCode) {
-        if (cloudEnabledFor("conv")) {
+        if (cloudEnabledFor("conv") && fallbackIdx() != 1) {
             convSetInfo("雲端翻譯中（文字會送雲端服務）…");
             net.execute(() -> {
                 try {
@@ -1389,15 +1886,34 @@ public class MainActivity extends Activity {
                     if ("zh-TW".equals(tgtCode)) out = TraditionalChinese.convert(out);
                     showConversation(side, original, out, tgtCode);
                 } catch (Exception e) {
-                    convSetInfo("雲端翻譯失敗（" + e.getMessage() + "），自動退回本地 ML Kit。");
-                    ui.post(() -> translateConversationLocal(side, original, srcCode, tgtCode));
+                    if (fallbackIdx() == 2) {
+                        convSetInfo("雲端翻譯失敗：" + e.getMessage() + "（備援設定為不退回本地）");
+                        showConversation(side, original, original, tgtCode);
+                    } else {
+                        convSetInfo("雲端翻譯失敗（" + e.getMessage() + "），自動退回本地 ML Kit。");
+                        ui.post(() -> translateConversationLocal(side, original, srcCode, tgtCode, false));
+                    }
                 }
             });
             return;
         }
-        translateConversationLocal(side, original, srcCode, tgtCode);
+        translateConversationLocal(side, original, srcCode, tgtCode,
+                cloudEnabledFor("conv") && fallbackIdx() == 1);
     }
-    private void translateConversationLocal(int side, String original, String srcCode, String tgtCode) {
+    private void cloudConversation(int side, String original, String tgtCode) {
+        net.execute(() -> {
+            try {
+                String out = cloudTranslate(original, convLangName(1 - side));
+                if ("zh-TW".equals(tgtCode)) out = TraditionalChinese.convert(out);
+                showConversation(side, original, out, tgtCode);
+            } catch (Exception e) {
+                convSetInfo("雲端翻譯也失敗：" + e.getMessage() + "，先顯示原文。");
+                showConversation(side, original, original, tgtCode);
+            }
+        });
+    }
+    private void translateConversationLocal(int side, String original, String srcCode, String tgtCode,
+            boolean cloudFallback) {
         String srcMl = mlLang(srcCode), tgtMl = mlLang(tgtCode);
         if (srcMl.equals(tgtMl)) {
             String out = "zh-TW".equals(tgtCode) ? TraditionalChinese.convert(original) : original;
@@ -1423,13 +1939,23 @@ public class MainActivity extends Activity {
                     showConversation(side, original, out, tgtCode);
                 })
                 .addOnFailureListener(e -> {
-                    convSetInfo("翻譯失敗：" + e.getMessage() + "，先顯示原文。");
-                    showConversation(side, original, original, tgtCode);
+                    if (cloudFallback) {
+                        convSetInfo("本地翻譯失敗，改用雲端（文字會送雲端服務）…");
+                        cloudConversation(side, original, tgtCode);
+                    } else {
+                        convSetInfo("翻譯失敗：" + e.getMessage() + "，先顯示原文。");
+                        showConversation(side, original, original, tgtCode);
+                    }
                 }))
             .addOnFailureListener(e -> {
-                convSetInfo("語言模型下載失敗：" + e.getMessage()
-                    + "。請確認網路後再試，先顯示原文。");
-                showConversation(side, original, original, tgtCode);
+                if (cloudFallback) {
+                    convSetInfo("本地語言模型下載失敗，改用雲端（文字會送雲端服務）…");
+                    cloudConversation(side, original, tgtCode);
+                } else {
+                    convSetInfo("語言模型下載失敗：" + e.getMessage()
+                        + "。請確認網路後再試，先顯示原文。");
+                    showConversation(side, original, original, tgtCode);
+                }
             });
     }
     private void showConversation(int side, String original, String translated, String tgtCode) {
@@ -1837,48 +2363,42 @@ public class MainActivity extends Activity {
         TextView cloudHint = infoText();
         cloudHint.setText("本地辨識/翻譯預設免金鑰。開啟雲端後，文字會送到你填的 "
             + "OpenAI 相容服務（可能收費、有延遲、注意隱私）；失敗自動退回本地並明示。"
-            + "金鑰只存手機本機、遮罩顯示。位址/模型/金鑰在進階設定後端欄位填寫。");
+            + "金鑰只存手機本機、遮罩顯示。位址/模型/金鑰在進階設定「雲端/本地模型」填寫，"
+            + "變更自動套用；Ollama/LM Studio 本地端點免金鑰。");
         sharedSection.addView(cloudHint);
-        CheckBox cloudBox = new CheckBox(this);
-        cloudBox.setText("啟用雲端翻譯（需填金鑰）");
+        cloudBox = new CheckBox(this);
+        cloudBox.setText("啟用雲端翻譯（雲端需金鑰，本地端點免金鑰）");
         cloudBox.setTextColor(C_TEXT);
         cloudBox.setChecked(prefs.getBoolean("cloudEnabled", false));
         cloudBox.setOnCheckedChangeListener((b, c) -> {
             prefs.edit().putBoolean("cloudEnabled", c).apply();
-            setStatus(c ? (prefs.getString("trKey", "").isEmpty()
-                ? "雲端已開啟但尚未填金鑰：請到進階設定填翻譯端點/模型/金鑰，未填前仍用本地。"
-                : "雲端翻譯已啟用，失敗會自動退回本地。")
+            updateSettingsDiag();
+            if (!uiReady || loadingSettings) return;
+            setStatus(c ? (cloudReady(prefs.getString("trEndpoint", ""),
+                    prefs.getString("trKey", ""))
+                ? "雲端翻譯已啟用，備援順序：" + FALLBACK_NAMES[fallbackIdx()] + "。"
+                : "雲端已開啟但尚未填金鑰：請到進階設定填翻譯端點/模型/金鑰，未填前仍用本地。")
                 : "雲端已關閉，使用本地模型。");
         });
         sharedSection.addView(cloudBox);
         LinearLayout cloudFeatRow = new LinearLayout(this);
         String[][] cloudFeats = {{"cloud_video","影片"},{"cloud_conv","對話"},
                 {"cloud_voice","語音"},{"cloud_text","文字"}};
-        for (String[] cf : cloudFeats) {
+        for (int i = 0; i < cloudFeats.length; i++) {
+            String[] cf = cloudFeats[i];
             CheckBox cb = new CheckBox(this);
+            cloudFeatBoxes[i] = cb;
             cb.setText(cf[1]); cb.setTextColor(C_TEXT);
             cb.setChecked(prefs.getBoolean(cf[0], true));
             final String key = cf[0];
-            cb.setOnCheckedChangeListener((b, c) -> prefs.edit().putBoolean(key, c).apply());
+            cb.setOnCheckedChangeListener((b, c) -> {
+                prefs.edit().putBoolean(key, c).apply(); updateSettingsDiag();
+            });
             cloudFeatRow.addView(cb);
         }
         sharedSection.addView(cloudFeatRow);
-        Button cloudTest = btn("測試雲端連線");
-        cloudTest.setOnClickListener(v -> {
-            if (prefs.getString("trKey", "").isEmpty()) {
-                setStatus("尚未填雲端金鑰（進階設定→翻譯金鑰），本地照常可用。");
-                return;
-            }
-            setStatus("測試雲端連線中…");
-            net.execute(() -> {
-                try {
-                    String out = cloudTranslate("Hello", "繁體中文");
-                    setStatus("雲端連線成功，測試譯文：「" + out + "」");
-                } catch (Exception e) {
-                    setStatus("雲端連線失敗：" + e.getMessage() + "。將自動退回本地模型。");
-                }
-            });
-        });
+        Button cloudTest = btn("分項測試雲端連線（位址/金鑰/模型）");
+        cloudTest.setOnClickListener(v -> testCloudDetailed());
         sharedSection.addView(cloudTest);
         Button advToggle = btn("進階設定（引擎細節/後端，平常不用動）▾");
         LinearLayout.LayoutParams advLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1931,6 +2451,28 @@ public class MainActivity extends Activity {
         internalSection.addView(label("CPU 引擎模型（下載後離線辨識）"));
         onnxSummary = infoText(); onnxSummary.setTextColor(C_TEXT);
         internalSection.addView(onnxSummary);
+        unusedDeleteBtn = btn("刪除未使用模型（釋放空間）");
+        unusedDeleteBtn.setOnClickListener(v -> {
+            if (internalActive) { toast("辨識進行中，先停止再刪除模型"); return; }
+            int rec = recommendedEngineFor(sourceBase());
+            StringBuilder names = new StringBuilder(); long bytes = 0;
+            for (ModelPack pk : ONNX_PACKS)
+                if (modelPackReady(pk) && pk.engine != rec && pk.engine != engineIdx()) {
+                    names.append(pk.shortName).append(" "); bytes += pk.totalBytes();
+                }
+            if (bytes == 0) { toast("沒有未使用的已下載模型"); return; }
+            String msg = "刪除 " + names.toString().trim() + "，釋放約 "
+                    + String.format("%.1fMiB", bytes / 1048576.0)
+                    + "？之後需要可重新下載。";
+            new AlertDialog.Builder(this).setTitle("刪除未使用模型？").setMessage(msg)
+                    .setPositiveButton("刪除", (d, w) -> {
+                        for (ModelPack pk : ONNX_PACKS)
+                            if (modelPackReady(pk) && pk.engine != rec
+                                    && pk.engine != engineIdx()) deleteModelPack(pk);
+                        updateOnnxInfo(); toast("已刪除未使用模型");
+                    }).setNegativeButton("取消", null).show();
+        });
+        internalSection.addView(unusedDeleteBtn);
         for (int i = 0; i < ONNX_PACKS.length; i++) {
             final ModelPack pack = ONNX_PACKS[i];
             TextView info = infoText();
@@ -1990,6 +2532,95 @@ public class MainActivity extends Activity {
         applyHw.setOnClickListener(v -> applyHardwareSuggestion());
         hwSection.addView(applyHw);
 
+        // ---- 雲端/本地模型設定區（v1.6.7，進階收合內，常用開關在上方）----
+        LinearLayout cloudSection = section(advancedSection);
+        cloudSection.addView(label("雲端/本地模型（OpenAI 相容，預設本地）"));
+        TextView cloudGuide = infoText();
+        cloudGuide.setText("三種模型分開填：辨識 STT／翻譯／OCR 視覺。模型名可按「取得清單」"
+                + "從供應商 GET /models 選，也可手填。金鑰只存手機本機、遮罩顯示、"
+                + "不進匯出檔。雲端可能收費（依供應商單價，App 無法換算金額）、有延遲，"
+                + "文字/圖片會送到該服務，注意隱私；本地端點（Ollama/LM Studio）免金鑰、"
+                + "資料不出區網。所有變更自動套用，不用按儲存。");
+        cloudSection.addView(cloudGuide);
+        cloudSection.addView(label("供應商範本（只填位址，不改模型/金鑰）"));
+        providerSpinner = spinner(PROVIDER_NAMES);
+        bindSpinner(providerSpinner, "providerIdx");
+        cloudSection.addView(providerSpinner);
+        Button applyProvider = btn("套用範本位址到三個端點");
+        applyProvider.setOnClickListener(v -> {
+            int idx = providerSpinner.getSelectedItemPosition();
+            String url = PROVIDER_URLS[idx];
+            fSttEndpoint.setText(url); fTrEndpoint.setText(url); fOcrEndpoint.setText(url);
+            prefs.edit().putInt("providerIdx", idx).apply();
+            saveSettings(); updateSettingsDiag();
+            setStatus("已套用範本：" + PROVIDER_NAMES[idx] + "（" + url + "）。"
+                    + (idx >= 2 ? "請把 192.168.1.10 改成你電腦的區網 IP（手機 localhost 是手機自己），"
+                            + "並確認電腦已開啟該服務且允許區網連入。" : "請填金鑰與模型名。"));
+        });
+        cloudSection.addView(applyProvider);
+        cloudSection.addView(label("辨識 STT 端點"));
+        fSttEndpoint = field("https://api.openai.com/v1", false); cloudSection.addView(fSttEndpoint);
+        cloudSection.addView(label("辨識 STT 模型（例 whisper-1，依供應商）"));
+        fSttModel = field("例如 whisper-1", false); cloudSection.addView(fSttModel);
+        Button sttList = btn("取得辨識模型清單（GET /models）");
+        sttList.setOnClickListener(v -> fetchModelList("辨識", fSttEndpoint, fSttKey, fSttModel));
+        cloudSection.addView(sttList);
+        cloudSection.addView(label("辨識 STT 金鑰（只存手機本機，遮罩）"));
+        fSttKey = field("sk-...", true); cloudSection.addView(fSttKey);
+        cloudSection.addView(label("翻譯端點"));
+        fTrEndpoint = field("https://api.openai.com/v1", false); cloudSection.addView(fTrEndpoint);
+        cloudSection.addView(label("翻譯模型"));
+        fTrModel = field("gpt-4o-mini", false); cloudSection.addView(fTrModel);
+        Button trList = btn("取得翻譯模型清單（GET /models）");
+        trList.setOnClickListener(v -> fetchModelList("翻譯", fTrEndpoint, fTrKey, fTrModel));
+        cloudSection.addView(trList);
+        cloudSection.addView(label("翻譯金鑰（只存手機本機，遮罩）"));
+        fTrKey = field("sk-...", true); cloudSection.addView(fTrKey);
+        cloudSection.addView(label("OCR 視覺端點（留空沿用翻譯端點）"));
+        fOcrEndpoint = field("留空沿用翻譯端點", false); cloudSection.addView(fOcrEndpoint);
+        cloudSection.addView(label("OCR 視覺模型（留空用本地 ML Kit OCR）"));
+        fOcrModel = field("例如支援圖片的視覺模型名", false); cloudSection.addView(fOcrModel);
+        Button ocrList = btn("取得 OCR 模型清單（GET /models）");
+        ocrList.setOnClickListener(v -> fetchModelList("OCR",
+                fOcrEndpoint.getText().toString().trim().isEmpty() ? fTrEndpoint : fOcrEndpoint,
+                fOcrKey.getText().toString().trim().isEmpty() ? fTrKey : fOcrKey, fOcrModel));
+        cloudSection.addView(ocrList);
+        cloudSection.addView(label("OCR 金鑰（留空沿用翻譯金鑰，遮罩）"));
+        fOcrKey = field("留空沿用翻譯金鑰", true); cloudSection.addView(fOcrKey);
+        cloudSection.addView(label("備援順序"));
+        fallbackSpinner = spinner(FALLBACK_NAMES);
+        bindSpinner(fallbackSpinner, "fallbackIdx");
+        cloudSection.addView(fallbackSpinner);
+        cloudSection.addView(label("逾時 / 重試 / 翻譯溫度"));
+        timeoutSpinner = spinner(TIMEOUT_NAMES); bindSpinner(timeoutSpinner, "cloudTimeoutIdx");
+        cloudSection.addView(timeoutSpinner);
+        retrySpinner = spinner(RETRY_NAMES); bindSpinner(retrySpinner, "cloudRetryIdx");
+        cloudSection.addView(retrySpinner);
+        tempSpinner = spinner(TEMP_NAMES); bindSpinner(tempSpinner, "cloudTempIdx");
+        cloudSection.addView(tempSpinner);
+        cloudStreamBox = new CheckBox(this);
+        cloudStreamBox.setText("串流回應（供應商需支援 stream，預設關）");
+        cloudStreamBox.setTextColor(C_TEXT);
+        cloudStreamBox.setChecked(prefs.getBoolean("cloudStream", false));
+        cloudStreamBox.setOnCheckedChangeListener((b, c) -> {
+            prefs.edit().putBoolean("cloudStream", c).apply(); updateSettingsDiag();
+        });
+        cloudSection.addView(cloudStreamBox);
+        Button cloudTest2 = btn("分項測試（位址可達/金鑰有效/模型存在）");
+        cloudTest2.setOnClickListener(v -> testCloudDetailed());
+        cloudSection.addView(cloudTest2);
+        Button usageReset = btn("清除雲端用量估算");
+        usageReset.setOnClickListener(v -> {
+            prefs.edit().putInt("cloudCalls", 0).putInt("cloudChars", 0)
+                    .putInt("cloudFailures", 0).apply();
+            updateSettingsDiag(); toast("用量估算已清除");
+        });
+        cloudSection.addView(usageReset);
+        cloudDiagInfo = infoText(); cloudDiagInfo.setTextColor(C_TEXT);
+        cloudSection.addView(cloudDiagInfo);
+        for (EditText f : new EditText[]{fSttEndpoint, fSttModel, fSttKey, fTrEndpoint,
+                fTrModel, fTrKey, fOcrEndpoint, fOcrModel, fOcrKey}) autoSaveField(f);
+
         // ---- 麥克風區 ----
         micSection = section(advancedSection);
         micSection.addView(label("麥克風設定"));
@@ -2029,19 +2660,6 @@ public class MainActivity extends Activity {
             @Override public void onNothingSelected(AdapterView<?> p) {}
         });
         micSection.addView(backendSpinner);
-        micSection.addView(label("STT 端點（OpenAI 相容，例 https://api.openai.com/v1）"));
-        fSttEndpoint = field("https://api.openai.com/v1", false); micSection.addView(fSttEndpoint);
-        micSection.addView(label("STT 模型（依你的端點填寫）"));
-        fSttModel = field("例如 whisper-1", false); micSection.addView(fSttModel);
-        micSection.addView(label("STT 金鑰（只存手機本機，遮罩顯示）"));
-        fSttKey = field("sk-...", true); micSection.addView(fSttKey);
-        micSection.addView(label("翻譯端點（OpenAI 相容）"));
-        fTrEndpoint = field("https://api.openai.com/v1", false); micSection.addView(fTrEndpoint);
-        micSection.addView(label("翻譯模型"));
-        fTrModel = field("gpt-4o-mini", false); micSection.addView(fTrModel);
-        micSection.addView(label("翻譯金鑰（只存手機本機，遮罩顯示）"));
-        fTrKey = field("sk-...", true); micSection.addView(fTrKey);
-
         // ---- 本地後端串流區（與麥克風後端共用本地版位址/token）----
         streamSection = section(advancedSection);
         streamSection.addView(label("電腦本地版串流設定"));
@@ -2053,6 +2671,37 @@ public class MainActivity extends Activity {
         fLocalUrl = field("http://192.168.1.10:8772", false); streamSection.addView(fLocalUrl);
         streamSection.addView(label("本地版 token（區網模式主控台印出的那組，遮罩顯示）"));
         fLocalToken = field("token", true); streamSection.addView(fLocalToken);
+        autoSaveField(fLocalUrl); autoSaveField(fLocalToken);
+        Button localTest = btn("測試本地服務（Windows/Ollama/LM Studio）");
+        localTest.setOnClickListener(v -> testLocalServices());
+        streamSection.addView(localTest);
+        localSvcInfo = infoText(); localSvcInfo.setTextColor(C_TEXT);
+        streamSection.addView(localSvcInfo);
+
+        // ---- 設定匯出/匯入/恢復預設/實際生效診斷（v1.6.7）----
+        LinearLayout settingsSection = section(advancedSection);
+        settingsSection.addView(label("設定管理（匯出不含金鑰）"));
+        settingsInfo = infoText(); settingsInfo.setTextColor(C_TEXT);
+        settingsSection.addView(settingsInfo);
+        fSettingsJson = field("設定 JSON（匯出會填入這裡，也可貼上後匯入）", false);
+        fSettingsJson.setSingleLine(false);
+        fSettingsJson.setMinLines(4);
+        settingsSection.addView(fSettingsJson);
+        LinearLayout setRow = new LinearLayout(this);
+        Button exportBtn = btn("匯出設定 JSON");
+        exportBtn.setOnClickListener(v -> exportSettings());
+        Button importBtn = btn("匯入設定 JSON");
+        importBtn.setOnClickListener(v -> importSettings());
+        Button resetBtn = btn("恢復預設");
+        resetBtn.setOnClickListener(v -> resetSettings());
+        for (Button b : new Button[]{exportBtn, importBtn, resetBtn}) {
+            b.setMinWidth(0); b.setSingleLine(true);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            lp.setMarginEnd(dp(8)); lp.topMargin = dp(8); b.setLayoutParams(lp);
+            setRow.addView(b);
+        }
+        settingsSection.addView(setRow);
 
         TextView boundary = infoText();
         boundary.setText("邊界說明：本 App 不能直接連 Muse，也不能擷取 YouTube App 等其他 App 的音訊。"
@@ -2113,7 +2762,7 @@ public class MainActivity extends Activity {
                     ? tr + "\n" + og : tr;
             subtitle.setText(shown);
             if (voiceResult != null && featureIdx == 1) voiceResult.setText(shown);
-            if (textResult != null && featureIdx == 2) textResult.setText(shown);
+            if (textResult != null && (featureIdx == 2 || featureIdx == 3)) textResult.setText(shown);
         });
     }
 
@@ -2181,6 +2830,7 @@ public class MainActivity extends Activity {
     }
 
     private void loadSettingsIntoUi() {
+        loadingSettings = true;
         modeSpinner.setSelection(modeGroup());
         micSubSpinner.setSelection(micSub());
         int sens = prefs.getInt("micSensIdx", 1);
@@ -2203,14 +2853,31 @@ public class MainActivity extends Activity {
         fTrEndpoint.setText(prefs.getString("trEndpoint", "https://api.openai.com/v1"));
         fTrModel.setText(prefs.getString("trModel", "gpt-4o-mini"));
         fTrKey.setText(prefs.getString("trKey", ""));
+        if (fOcrEndpoint != null) fOcrEndpoint.setText(prefs.getString("ocrEndpoint", ""));
+        if (fOcrModel != null) fOcrModel.setText(prefs.getString("ocrModel", ""));
+        if (fOcrKey != null) fOcrKey.setText(prefs.getString("ocrKey", ""));
+        if (providerSpinner != null)
+            providerSpinner.setSelection(prefIdx("providerIdx", 0, PROVIDER_NAMES.length));
+        if (fallbackSpinner != null) fallbackSpinner.setSelection(fallbackIdx());
+        if (timeoutSpinner != null)
+            timeoutSpinner.setSelection(prefIdx("cloudTimeoutIdx", 1, TIMEOUT_NAMES.length));
+        if (retrySpinner != null)
+            retrySpinner.setSelection(prefIdx("cloudRetryIdx", 1, RETRY_NAMES.length));
+        if (tempSpinner != null)
+            tempSpinner.setSelection(prefIdx("cloudTempIdx", 1, TEMP_NAMES.length));
+        refreshCloudBoxes();
+        if (convLangA != null) convLangA.setSelection(prefs.getInt("convLangA", 0));
+        if (convLangB != null) convLangB.setSelection(prefs.getInt("convLangB", 3));
         subtitleBgIdx = prefs.getInt("subtitleBgIdx", 1);
         subtitleTop = prefs.getBoolean("subtitleTop", false);
         if (subtitle != null) applySubtitleStyle();
         String recent = prefs.getString("recentUrl", "");
         if (!recent.isEmpty() && urlInput.getText().toString().trim().isEmpty()) urlInput.setText(recent);
         updateModeSections();
+        loadingSettings = false;
         selectFeature(prefs.getInt("featureIdx", 0));
         updateReadyInfo();
+        updateSettingsDiag();
     }
 
     private void saveSettings() {
@@ -2232,7 +2899,24 @@ public class MainActivity extends Activity {
             .putString("trEndpoint", fTrEndpoint.getText().toString().trim())
             .putString("trModel", fTrModel.getText().toString().trim())
             .putString("trKey", fTrKey.getText().toString().trim())
+            .putString("ocrEndpoint", fOcrEndpoint == null ? ""
+                    : fOcrEndpoint.getText().toString().trim())
+            .putString("ocrModel", fOcrModel == null ? ""
+                    : fOcrModel.getText().toString().trim())
+            .putString("ocrKey", fOcrKey == null ? ""
+                    : fOcrKey.getText().toString().trim())
+            .putInt("providerIdx", providerSpinner == null ? 0
+                    : providerSpinner.getSelectedItemPosition())
+            .putInt("fallbackIdx", fallbackSpinner == null ? 0
+                    : fallbackSpinner.getSelectedItemPosition())
+            .putInt("cloudTimeoutIdx", timeoutSpinner == null ? 1
+                    : timeoutSpinner.getSelectedItemPosition())
+            .putInt("cloudRetryIdx", retrySpinner == null ? 1
+                    : retrySpinner.getSelectedItemPosition())
+            .putInt("cloudTempIdx", tempSpinner == null ? 1
+                    : tempSpinner.getSelectedItemPosition())
             .apply();
+        updateSettingsDiag();
     }
 
     private boolean backendReady() {
@@ -3324,7 +4008,8 @@ public class MainActivity extends Activity {
     private String[] transcribeOpenAI(byte[] wav) throws Exception {
         String sttBase = prefs.getString("sttEndpoint", "").replaceAll("/+$", "");
         String boundary = "----ailt" + System.currentTimeMillis();
-        HttpURLConnection c = open(sttBase + "/audio/transcriptions", "POST", 60000);
+        HttpURLConnection c = open(sttBase + "/audio/transcriptions", "POST",
+                Math.max(60000, cloudTimeoutMs()));
         c.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
         String key = prefs.getString("sttKey", "");
         if (!key.isEmpty()) c.setRequestProperty("Authorization", "Bearer " + key);
@@ -3347,23 +4032,20 @@ public class MainActivity extends Activity {
     }
 
     private String translateOpenAI(String text) throws Exception {
-        String base = prefs.getString("trEndpoint", "").replaceAll("/+$", "");
-        String langName = LANG_NAMES[langSpinner.getSelectedItemPosition()];
-        JSONObject body = new JSONObject();
-        body.put("model", prefs.getString("trModel", "gpt-4o-mini"));
-        body.put("temperature", 0.2);
-        JSONArray msgs = new JSONArray();
-        msgs.put(new JSONObject().put("role", "system").put("content",
-                "你是即時字幕翻譯。把使用者給的直播字幕翻成" + langName + "，只輸出譯文，不要解釋、不要加引號。"));
-        msgs.put(new JSONObject().put("role", "user").put("content", text));
-        body.put("messages", msgs);
-        HttpURLConnection c = open(base + "/chat/completions", "POST", 30000);
-        String key = prefs.getString("trKey", "");
-        if (!key.isEmpty()) c.setRequestProperty("Authorization", "Bearer " + key);
-        JSONObject d = sendJson(c, body);
-        JSONArray choices = d.optJSONArray("choices");
-        if (choices == null || choices.length() == 0) throw new Exception("翻譯端點回傳格式不符");
-        return choices.getJSONObject(0).getJSONObject("message").optString("content", "").trim();
+        return cloudWithRetry(() -> {
+            String base = prefs.getString("trEndpoint", "");
+            String langName = LANG_NAMES[langSpinner.getSelectedItemPosition()];
+            JSONObject body = new JSONObject();
+            body.put("model", prefs.getString("trModel", "gpt-4o-mini"));
+            body.put("temperature", cloudTemp());
+            JSONArray msgs = new JSONArray();
+            msgs.put(new JSONObject().put("role", "system").put("content",
+                    "你是即時字幕翻譯。把使用者給的直播字幕翻成" + langName
+                            + "，只輸出譯文，不要解釋、不要加引號。"));
+            msgs.put(new JSONObject().put("role", "user").put("content", text));
+            body.put("messages", msgs);
+            return sendChat(base, prefs.getString("trKey", ""), body, true);
+        }, text.length());
     }
 
     private void testConnection() {
@@ -3433,19 +4115,36 @@ public class MainActivity extends Activity {
     // ---------- 內部音訊模式：MediaProjection 擷取 + ONNX 裝置辨識 ----------
     private void updateOnnxInfo() {
         if (onnxSummary != null) {
-            long total = 0; StringBuilder unused = new StringBuilder();
+            long total = 0, unusedBytes = 0; StringBuilder unused = new StringBuilder();
             int rec = recommendedEngineFor(sourceBase());
             for (ModelPack pk : ONNX_PACKS) if (modelPackReady(pk)) {
-                total += pk.totalBytes();
-                if (pk.engine != rec && pk.engine != engineIdx())
+                long actual = 0;
+                for (ModelFile mf : pk.files) actual += onnxLocalFile(mf).length();
+                total += actual;
+                if (pk.engine != rec && pk.engine != engineIdx()) {
                     unused.append(pk.shortName).append(" ");
+                    unusedBytes += actual;
+                }
             }
+            final long fUnused = unusedBytes;
             String txt = "已下載模型總容量：約 " + String.format("%.1fMiB", total / 1048576.0)
+                + "\n推薦理由：" + recommendationReason(sourceBase())
+                + "（執行緒 " + PERF_THREADS[perfIdx()] + "、裝置分級 " + deviceTier() + "）"
                 + (unused.length() > 0
-                    ? "\n目前語系未使用：" + unused.toString().trim()
-                        + "（可刪除釋放空間，之後需要再下載）"
+                    ? "\n目前語系未使用：" + unused.toString().trim() + "（約 "
+                        + String.format("%.1fMiB", unusedBytes / 1048576.0)
+                        + "，建議刪除釋放空間，之後需要再下載）"
                     : "\n沒有未使用的已下載模型。");
-            ui.post(() -> onnxSummary.setText(txt));
+            ui.post(() -> {
+                onnxSummary.setText(txt);
+                if (unusedDeleteBtn != null) {
+                    unusedDeleteBtn.setEnabled(fUnused > 0);
+                    unusedDeleteBtn.setText(fUnused > 0
+                            ? "刪除未使用模型（釋放約 "
+                                + String.format("%.1fMiB", fUnused / 1048576.0) + "）"
+                            : "沒有未使用模型可刪除");
+                }
+            });
         }
         for (int i = 0; i < ONNX_PACKS.length; i++) {
             ModelPack pack = ONNX_PACKS[i];
