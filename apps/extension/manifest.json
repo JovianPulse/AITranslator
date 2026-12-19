@@ -1,0 +1,51 @@
+{
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "愛翻譯（AI 翻譯）"
+  },
+  "background": {
+    "scripts": [
+      "background.js"
+    ],
+    "service_worker": "background.js"
+  },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "ai-live-translate@example.local",
+      "strict_min_version": "128.0"
+    }
+  },
+  "content_scripts": [
+    {
+      "css": [
+        "content.css"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "matches": [
+        "*://www.youtube.com/*",
+        "*://m.youtube.com/*",
+        "*://www.twitch.tv/*",
+        "*://m.twitch.tv/*"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "description": "愛翻譯（AI 翻譯）：YouTube／Twitch 即時翻譯字幕、文字與圖片翻譯、語音／對話翻譯。需自備雲端或 Windows 本地後端，插件本身不含模型、不能連 Muse。",
+  "host_permissions": [
+    "*://*.youtube.com/*",
+    "*://*.twitch.tv/*"
+  ],
+  "manifest_version": 3,
+  "name": "愛翻譯（AI 翻譯）",
+  "optional_host_permissions": [
+    "https://*/*",
+    "http://*/*"
+  ],
+  "options_page": "options.html",
+  "permissions": [
+    "storage"
+  ],
+  "version": "0.3.0"
+}
