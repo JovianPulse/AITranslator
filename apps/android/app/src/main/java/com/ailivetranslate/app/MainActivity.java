@@ -515,7 +515,21 @@ public class MainActivity extends Activity {
             int group = oldMode == MODE_STREAM ? 2 : (oldMode == MODE_INTERNAL ? 0 : 1);
             int sub = oldMode == MODE_BACKEND ? 1 : 0;
             prefs.edit().putInt("modeGroup", group).putInt("micSub", sub)
-                    .putBoolean("v163ModeGroups", true).apply();
+                    .putBoolean("v163ModeGroups", true)
+                            .putBoolean("v167VideoInternal", true).apply();
+        }
+        // v1.6.7：影片翻譯預設內部音訊。麥克風會搶音訊焦點干擾影片播放，
+        // 只用於語音/對話翻譯；舊設定若停在麥克風，遷移回內部音訊並明示。
+        // 之後使用者在影片功能手動選麥克風會記錄意圖（videoMicIntentional）
+        // 並警告，不再被自動改掉。
+        if (!prefs.getBoolean("v167VideoInternal", false)) {
+            boolean wasMic = prefs.getInt("modeGroup", 0) == 1;
+            prefs.edit().putBoolean("v167VideoInternal", true)
+                    .putBoolean("videoMicIntentional", false)
+                    .putInt("modeGroup", wasMic ? 0 : prefs.getInt("modeGroup", 0))
+                    .apply();
+            if (wasMic) migrationNotice += "影片翻譯已由麥克風改回內部音訊"
+                    + "（麥克風會干擾影片播放，只用於語音/對話翻譯）。";
         }
         buildUi();
         loadSettingsIntoUi();
@@ -532,7 +546,7 @@ public class MainActivity extends Activity {
                     + "按「裝置端辨識翻譯」。辨識用裝置辨識服務（可能走網路），"
                     + "翻譯用 ML Kit 裝置端模型（首次需下載語言模型）。");
         } else if (m == MODE_STREAM) {
-            setStatus("本地版串流模式：貼上直播連結，確認下方本地版位址/token 後按「本地版串流翻譯」，不用麥克風。");
+            setStatus("本地版串流模式：貼上直播連結，確認下方本地版位址/token 後按「本地版串流翻譯」，不用麥克風。" + migrationNotice);
         } else {
             setStatus("麥克風→後端模式：貼上直播連結播放；麥克風翻譯需先在下方設定後端。");
         }
@@ -790,7 +804,13 @@ public class MainActivity extends Activity {
                 ? "電腦本地版抓串流音訊辨識翻譯，手機輪詢字幕，不用麥克風。"
                 : micSub() == 1
                 ? "麥克風聽喇叭聲音，切塊送後端辨識翻譯（需先設定後端）。"
-                : "麥克風聽喇叭聲音，裝置辨識服務＋ML Kit 翻譯，免設定。");
+                : "麥克風聽喇叭聲音，裝置辨識服務＋ML Kit 翻譯，免設定。"
+                + (g == 1 && featureIdx == 0
+                    ? "\n⚠ 影片翻譯用麥克風會搶音訊焦點、干擾影片播放，"
+                        + "建議改「內部音訊（推薦）」；麥克風只建議用於語音/對話翻譯。"
+                    : g == 0
+                    ? "\n影片預設內部音訊：不用麥克風、不搶音訊焦點、不中斷播放。"
+                    : ""));
         boolean micGranted = checkSelfPermission(Manifest.permission.RECORD_AUDIO)
                 == PackageManager.PERMISSION_GRANTED;
         micPermInfo.setText("麥克風權限：" + (micGranted ? "已允許" : "未允許（按開始時會跳出詢問）")
@@ -969,7 +989,23 @@ public class MainActivity extends Activity {
             voiceSection.setVisibility(idx == 1 || idx == 2 ? View.VISIBLE : View.GONE);
         if (textSection != null) textSection.setVisibility(idx == 3 ? View.VISIBLE : View.GONE);
         if (idx == 1 || idx == 2) setConvMode(idx == 1);
-        if (idx == 0) setStatus("影片即時翻譯：貼連結，按開始翻譯看字幕。");
+        if (idx == 0) {
+            // 影片功能預設內部音訊：語音功能留下的麥克風設定不帶進影片，
+            // 除非使用者曾在影片功能手動選麥克風（此時警告但尊重選擇）
+            if (modeGroup() == 1 && !prefs.getBoolean("videoMicIntentional", false)) {
+                prefs.edit().putInt("modeGroup", 0).apply();
+                if (modeSpinner != null) modeSpinner.setSelection(0);
+                updateModeSections(); updateMainButton();
+                setStatus("影片即時翻譯已改回內部音訊（麥克風會干擾播放，"
+                        + "只用於語音/對話）。貼連結，按開始翻譯看字幕。");
+            } else if (modeGroup() == 1) {
+                setStatus("⚠ 影片翻譯目前用麥克風，會搶音訊焦點干擾播放，"
+                        + "建議改「內部音訊（推薦）」。貼連結，按開始翻譯看字幕。");
+            } else {
+                setStatus("影片即時翻譯（內部音訊，不用麥克風、不中斷播放）："
+                        + "貼連結，按開始翻譯看字幕。");
+            }
+        }
         else if (idx == 1) setStatus("對話翻譯：選兩種語言，上下兩區各按按鈕說話。");
         else if (idx == 2) {
             prefs.edit().putInt("modeGroup", 1).putInt("micSub", 0).apply();
@@ -2222,9 +2258,15 @@ public class MainActivity extends Activity {
                 if (!uiReady) return;
                 if (pos == modeGroup()) { updateModeSections(); return; }
                 stopAllModes();
-                prefs.edit().putInt("modeGroup", pos).apply();
+                prefs.edit().putInt("modeGroup", pos)
+                        .putBoolean("videoMicIntentional", pos == 1 && featureIdx == 0)
+                        .apply();
                 updateMainButton(); updateModeSections(); updateReadyInfo();
-                setStatus("已切換到「" + MODE_GROUPS[pos] + "」模式。" + modeNextStep());
+                setStatus("已切換到「" + MODE_GROUPS[pos] + "」模式。" + modeNextStep()
+                        + (pos == 1 && featureIdx == 0
+                            ? "\n⚠ 影片翻譯用麥克風會搶音訊焦點、干擾影片播放，"
+                                + "建議改「內部音訊（推薦）」；麥克風只建議用於語音/對話翻譯。"
+                            : ""));
             }
             @Override public void onNothingSelected(AdapterView<?> p) {}
         });
