@@ -927,8 +927,9 @@ public class MainActivity extends Activity {
         showSubtitlePreview();
         toast("字幕背景：" + names[subtitleBgIdx] + "，位置：" + (subtitleTop ? "上方" : "下方"));
     }
-    // 三大功能入口：影片即時翻譯（預設）/語音翻譯/畫面・截圖・文字翻譯
+    // 四大功能入口（定案順序）：影片即時翻譯→對話翻譯→語音翻譯→畫面/截圖/文字
     private void selectFeature(int idx) {
+        if (idx < 0 || idx > 3) idx = 0;
         featureIdx = idx;
         prefs.edit().putInt("featureIdx", idx).apply();
         if (featureBtns != null) for (int i = 0; i < featureBtns.length; i++)
@@ -939,12 +940,16 @@ public class MainActivity extends Activity {
             }
         if (stepsView != null) stepsView.setText(idx == 0
             ? "只要三步：① 貼連結　② 按開始翻譯　③ 看字幕"
-            : idx == 1 ? "語音：① 選單向或對話　② 按大按鈕說話　③ 看譯文"
+            : idx == 1 ? "對話：① 選兩種語言　② 各按自己按鈕說話　③ 看譯文"
+            : idx == 2 ? "語音：① 按大按鈕說話　② 看原文與譯文"
             : "文字/截圖：① 貼文字或選圖片　② 按翻譯　③ 複製結果");
-        if (voiceSection != null) voiceSection.setVisibility(idx == 1 ? View.VISIBLE : View.GONE);
-        if (textSection != null) textSection.setVisibility(idx == 2 ? View.VISIBLE : View.GONE);
+        if (voiceSection != null)
+            voiceSection.setVisibility(idx == 1 || idx == 2 ? View.VISIBLE : View.GONE);
+        if (textSection != null) textSection.setVisibility(idx == 3 ? View.VISIBLE : View.GONE);
+        if (idx == 1 || idx == 2) setConvMode(idx == 1);
         if (idx == 0) setStatus("影片即時翻譯：貼連結，按開始翻譯看字幕。");
-        else if (idx == 1) {
+        else if (idx == 1) setStatus("對話翻譯：選兩種語言，上下兩區各按按鈕說話。");
+        else if (idx == 2) {
             prefs.edit().putInt("modeGroup", 1).putInt("micSub", 0).apply();
             if (modeSpinner != null) modeSpinner.setSelection(1);
             if (micSubSpinner != null) micSubSpinner.setSelection(0);
@@ -953,8 +958,54 @@ public class MainActivity extends Activity {
         } else setStatus("畫面／截圖／文字翻譯：貼文字直接翻譯，或選圖片/截圖辨識文字後翻譯。");
         updateReadyInfo();
     }
+    // ---------- 雲端模型設定（OpenAI 相容，共用＋各功能開關） ----------
+    private boolean cloudEnabledFor(String feature) {
+        return prefs.getBoolean("cloudEnabled", false)
+            && prefs.getBoolean("cloud_" + feature, true)
+            && !prefs.getString("trKey", "").isEmpty();
+    }
+    private String cloudTranslate(String text, String targetName) throws Exception {
+        String base = prefs.getString("trEndpoint", "https://api.openai.com/v1")
+                .replaceAll("/+$", "");
+        JSONObject body = new JSONObject();
+        body.put("model", prefs.getString("trModel", "gpt-4o-mini"));
+        body.put("temperature", 0.2);
+        JSONArray msgs = new JSONArray();
+        msgs.put(new JSONObject().put("role", "system").put("content",
+                "你是翻譯。把文字翻成" + targetName + "，只輸出譯文，不要解釋、不要加引號。"));
+        msgs.put(new JSONObject().put("role", "user").put("content", text));
+        body.put("messages", msgs);
+        HttpURLConnection c = open(base + "/chat/completions", "POST", 30000);
+        c.setRequestProperty("Authorization", "Bearer " + prefs.getString("trKey", ""));
+        JSONObject d = sendJson(c, body);
+        JSONArray choices = d.optJSONArray("choices");
+        if (choices == null || choices.length() == 0)
+            throw new Exception("雲端翻譯回傳格式不符");
+        return choices.getJSONObject(0).getJSONObject("message")
+                .optString("content", "").trim();
+    }
     private void translatePlainText(String text) {
         if (text == null || text.trim().isEmpty()) { toast("先貼上或辨識出文字"); return; }
+        if (cloudEnabledFor("text")) {
+            textResult.setText("雲端翻譯中（文字會送雲端服務）…");
+            String t = text.trim();
+            net.execute(() -> {
+                try {
+                    String out = cloudTranslate(t,
+                            LANG_NAMES[langSpinner.getSelectedItemPosition()]);
+                    if ("zh-TW".equals(targetLang())) out = TraditionalChinese.convert(out);
+                    String f = out;
+                    ui.post(() -> textResult.setText(f));
+                } catch (Exception e) {
+                    ui.post(() -> {
+                        textResult.setText("雲端翻譯失敗（" + e.getMessage()
+                                + "），自動退回本地翻譯…");
+                        translateDevice(t, System.currentTimeMillis());
+                    });
+                }
+            });
+            return;
+        }
         textResult.setText("翻譯中…（首次需下載語言模型）");
         translateDevice(text.trim(), System.currentTimeMillis());
     }
@@ -1330,6 +1381,23 @@ public class MainActivity extends Activity {
         }
     }
     private void translateConversation(int side, String original, String srcCode, String tgtCode) {
+        if (cloudEnabledFor("conv")) {
+            convSetInfo("雲端翻譯中（文字會送雲端服務）…");
+            net.execute(() -> {
+                try {
+                    String out = cloudTranslate(original, convLangName(1 - side));
+                    if ("zh-TW".equals(tgtCode)) out = TraditionalChinese.convert(out);
+                    showConversation(side, original, out, tgtCode);
+                } catch (Exception e) {
+                    convSetInfo("雲端翻譯失敗（" + e.getMessage() + "），自動退回本地 ML Kit。");
+                    ui.post(() -> translateConversationLocal(side, original, srcCode, tgtCode));
+                }
+            });
+            return;
+        }
+        translateConversationLocal(side, original, srcCode, tgtCode);
+    }
+    private void translateConversationLocal(int side, String original, String srcCode, String tgtCode) {
         String srcMl = mlLang(srcCode), tgtMl = mlLang(tgtCode);
         if (srcMl.equals(tgtMl)) {
             String out = "zh-TW".equals(tgtCode) ? TraditionalChinese.convert(original) : original;
@@ -1426,9 +1494,9 @@ public class MainActivity extends Activity {
         stepsView.setPadding(dp(14), dp(12), dp(14), dp(12));
         root.addView(stepsView);
         LinearLayout featRow = new LinearLayout(this);
-        featureBtns = new Button[3];
-        String[] featNames = {"🎬 影片即時翻譯", "🎙 語音翻譯", "🖼 畫面/文字翻譯"};
-        for (int i = 0; i < 3; i++) {
+        featureBtns = new Button[4];
+        String[] featNames = {"🎬 影片翻譯", "💬 對話翻譯", "🎙 語音翻譯", "🖼 畫面/文字"};
+        for (int i = 0; i < 4; i++) {
             final int idx = i;
             Button fb = btn(featNames[i]);
             if (i == 0) stylePrimary(fb);
@@ -1446,7 +1514,7 @@ public class MainActivity extends Activity {
         Button voiceBtn = btn("🎙 開始說話翻譯");
         stylePrimary(voiceBtn);
         voiceBtn.setMinHeight(dp(64)); voiceBtn.setTextSize(18);
-        voiceBtn.setOnClickListener(v -> { selectFeature(1); toggleMain(); });
+        voiceBtn.setOnClickListener(v -> { selectFeature(2); toggleMain(); });
         voiceSection.addView(voiceBtn);
         voiceResult = infoText(); voiceResult.setTextSize(20); voiceResult.setTextColor(C_TEXT);
         voiceResult.setText("譯文會大字顯示在這裡。來源/目標語言在下方語言設定。");
@@ -1765,6 +1833,53 @@ public class MainActivity extends Activity {
             @Override public void onNothingSelected(AdapterView<?> p) {}
         });
         sharedSection.addView(langSpinner);
+        sharedSection.addView(label("雲端模型（選用，預設本地）"));
+        TextView cloudHint = infoText();
+        cloudHint.setText("本地辨識/翻譯預設免金鑰。開啟雲端後，文字會送到你填的 "
+            + "OpenAI 相容服務（可能收費、有延遲、注意隱私）；失敗自動退回本地並明示。"
+            + "金鑰只存手機本機、遮罩顯示。位址/模型/金鑰在進階設定後端欄位填寫。");
+        sharedSection.addView(cloudHint);
+        CheckBox cloudBox = new CheckBox(this);
+        cloudBox.setText("啟用雲端翻譯（需填金鑰）");
+        cloudBox.setTextColor(C_TEXT);
+        cloudBox.setChecked(prefs.getBoolean("cloudEnabled", false));
+        cloudBox.setOnCheckedChangeListener((b, c) -> {
+            prefs.edit().putBoolean("cloudEnabled", c).apply();
+            setStatus(c ? (prefs.getString("trKey", "").isEmpty()
+                ? "雲端已開啟但尚未填金鑰：請到進階設定填翻譯端點/模型/金鑰，未填前仍用本地。"
+                : "雲端翻譯已啟用，失敗會自動退回本地。")
+                : "雲端已關閉，使用本地模型。");
+        });
+        sharedSection.addView(cloudBox);
+        LinearLayout cloudFeatRow = new LinearLayout(this);
+        String[][] cloudFeats = {{"cloud_video","影片"},{"cloud_conv","對話"},
+                {"cloud_voice","語音"},{"cloud_text","文字"}};
+        for (String[] cf : cloudFeats) {
+            CheckBox cb = new CheckBox(this);
+            cb.setText(cf[1]); cb.setTextColor(C_TEXT);
+            cb.setChecked(prefs.getBoolean(cf[0], true));
+            final String key = cf[0];
+            cb.setOnCheckedChangeListener((b, c) -> prefs.edit().putBoolean(key, c).apply());
+            cloudFeatRow.addView(cb);
+        }
+        sharedSection.addView(cloudFeatRow);
+        Button cloudTest = btn("測試雲端連線");
+        cloudTest.setOnClickListener(v -> {
+            if (prefs.getString("trKey", "").isEmpty()) {
+                setStatus("尚未填雲端金鑰（進階設定→翻譯金鑰），本地照常可用。");
+                return;
+            }
+            setStatus("測試雲端連線中…");
+            net.execute(() -> {
+                try {
+                    String out = cloudTranslate("Hello", "繁體中文");
+                    setStatus("雲端連線成功，測試譯文：「" + out + "」");
+                } catch (Exception e) {
+                    setStatus("雲端連線失敗：" + e.getMessage() + "。將自動退回本地模型。");
+                }
+            });
+        });
+        sharedSection.addView(cloudTest);
         Button advToggle = btn("進階設定（引擎細節/後端，平常不用動）▾");
         LinearLayout.LayoutParams advLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         advLp.topMargin = dp(18); advToggle.setLayoutParams(advLp);
