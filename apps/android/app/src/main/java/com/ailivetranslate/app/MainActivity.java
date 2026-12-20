@@ -321,6 +321,18 @@ public class MainActivity extends Activity {
     // 畫面/截圖/文字走 OCR＋翻譯，不顯示，避免誤以為圖文用語音模型。
     private final ArrayList<View> speechModelViews = new ArrayList<>();
     private TextView voiceResult, textResult;
+    // v1.6.18：圖文 OCR 引擎選擇（ML Kit 預設／PP-OCRv6 small 進階／雲端視覺）
+    private Spinner ocrEngineSpinner;
+    private TextView ocrEngineInfo, ocrDiagInfo;
+    private Button ocrDownloadBtn, ocrDeleteBtn;
+    private ProgressBar ocrProgressBar;
+    private volatile boolean ocrDownloading = false;
+    private volatile boolean ocrDownloadCancel = false;
+    private Uri pendingOcrUri = null;
+    private static final String[] OCR_ENGINE_NAMES = {
+            "ML Kit OCR（預設，離線，免下載）",
+            "PP-OCRv6 small（進階離線，約 30MB）",
+            "雲端視覺模型（需設定，圖片送雲端）"};
     // v1.6.6 對話翻譯（雙語面對面）：上下兩區、各自按鈕說話
     private LinearLayout convSection, convTopPanel, convBottomPanel;
     private Spinner convLangA, convLangB;
@@ -1395,8 +1407,10 @@ public class MainActivity extends Activity {
             + "辨識STT：" + hostOf(prefs.getString("sttEndpoint", "")) + "／"
             + (prefs.getString("sttModel", "").isEmpty() ? "(未填)" : prefs.getString("sttModel", ""))
             + "／金鑰" + (prefs.getString("sttKey", "").isEmpty() ? "未填" : "已填（遮罩）") + "\n"
-            + "OCR視覺：" + (prefs.getString("ocrModel", "").trim().isEmpty()
-                    ? "未設定（本地 ML Kit）" : prefs.getString("ocrModel", ""))
+            + "圖文OCR引擎：" + OCR_ENGINE_NAMES[ocrEngineIdx()]
+            + "（PP-OCRv6 模型" + (PpOcrEngine.isReady(getFilesDir()) ? "已下載" : "未下載") + "）"
+            + "／OCR視覺模型：" + (prefs.getString("ocrModel", "").trim().isEmpty()
+                    ? "未設定" : prefs.getString("ocrModel", ""))
             + "\n逾時 " + TIMEOUT_SECS[prefIdx("cloudTimeoutIdx", 1, TIMEOUT_SECS.length)]
             + " 秒｜" + RETRY_NAMES[cloudRetries()] + "｜溫度 " + cloudTemp()
             + "｜串流 " + (prefs.getBoolean("cloudStream", false) ? "開" : "關") + "\n"
@@ -1427,7 +1441,8 @@ public class MainActivity extends Activity {
     private static final String[] EXPORT_INT = {"modeGroup", "micSub", "micSensIdx",
             "sourceLangIdx", "backend", "engineIdx", "perfIdx", "featureIdx",
             "subtitleBgIdx", "convLangA", "convLangB", "providerIdx", "fallbackIdx",
-            "cloudTimeoutIdx", "cloudRetryIdx", "cloudTempIdx", "chatMode", "chatLangIdx"};
+            "cloudTimeoutIdx", "cloudRetryIdx", "cloudTempIdx", "chatMode", "chatLangIdx",
+            "ocrEngineIdx"};
     private static final String[] EXPORT_BOOL = {"bilingual", "subtitleTop", "subtitleVisible", "convTts",
             "convRotate", "cloudEnabled", "cloud_video", "cloud_conv", "cloud_voice",
             "cloud_text", "cloudStream", "chatEnabled", "chatOnlyTranslated"};
@@ -1574,50 +1589,242 @@ public class MainActivity extends Activity {
                 if (onFail != null) onFail.run();
             });
     }
-    private void runOcr(Uri uri) {
+    // ---------- v1.6.18 圖文 OCR 引擎（ML Kit 預設／PP-OCRv6 small／雲端視覺） ----------
+    private boolean cloudOcrConfigured() {
+        return cloudEnabledFor("text")
+                && !prefs.getString("ocrModel", "").trim().isEmpty();
+    }
+    /** 目前生效的 OCR 引擎：0 ML Kit、1 PP-OCRv6、2 雲端視覺。
+     *  舊設定無 ocrEngineIdx 時保留舊行為（已設定雲端視覺就用雲端，否則 ML Kit）。 */
+    private int ocrEngineIdx() {
+        if (prefs.contains("ocrEngineIdx")) {
+            int i = prefs.getInt("ocrEngineIdx", 0);
+            return (i >= 0 && i < OCR_ENGINE_NAMES.length) ? i : 0;
+        }
+        return cloudOcrConfigured() && fallbackIdx() != 1 ? 2 : 0;
+    }
+    private void updateOcrEngineUi() {
+        if (ocrEngineInfo == null) return;
+        int idx = ocrEngineIdx();
+        boolean ppReady = PpOcrEngine.isReady(getFilesDir());
+        StringBuilder sb = new StringBuilder();
+        sb.append("目前引擎：").append(OCR_ENGINE_NAMES[idx]).append("。");
+        if (idx == 0) sb.append("依來源語言自動選中文/日文/韓文/拉丁字母，離線免下載。");
+        else if (idx == 1) {
+            sb.append(ppReady ? "模型已下載，離線 CPU 辨識。"
+                    : "模型尚未下載（約 " + PpOcrEngine.sizeText() + "），下載前會先確認。");
+            sb.append("支援繁簡中文/英文/日文/拉丁字母；韓文等不支援語系會自動退回 ML Kit 並明示。");
+        } else {
+            sb.append(cloudOcrConfigured()
+                    ? "圖片會送到你設定的雲端視覺服務（注意隱私/費用）；失敗依備援設定退回本地並明示。"
+                    : "尚未設定雲端視覺模型（進階設定填 OCR 視覺模型）；未設定前選圖改用 ML Kit 並明示。");
+        }
+        sb.append("\nPP-OCRv6 模型：").append(ppReady
+                ? "已下載（" + PpOcrEngine.sizeText() + "，官方 PaddlePaddle，Apache-2.0）"
+                : "未下載（約 " + PpOcrEngine.sizeText() + "，不佔 APK，確認後才下載）");
+        ocrEngineInfo.setText(sb.toString());
+        if (ocrDownloadBtn != null) {
+            ocrDownloadBtn.setText(ocrDownloading ? "取消下載" : "下載 PP-OCRv6 模型");
+            ocrDownloadBtn.setVisibility(ppReady && !ocrDownloading ? View.GONE : View.VISIBLE);
+        }
+        if (ocrDeleteBtn != null)
+            ocrDeleteBtn.setVisibility(ppReady ? View.VISIBLE : View.GONE);
+    }
+    private void confirmPpOcrDownload(Uri afterReady) {
+        if (ocrDownloading) { ocrDownloadCancel = true; return; }
+        if (PpOcrEngine.isReady(getFilesDir())) {
+            if (afterReady != null) runOcr(afterReady);
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("下載 PP-OCRv6 small 模型？")
+                .setMessage("大小約 " + PpOcrEngine.sizeText()
+                        + "（偵測＋辨識 ONNX＋字典），下載後離線 CPU 辨識，不需網路。"
+                        + "\n來源：官方 PaddlePaddle（Hugging Face）與 PaddleOCR 字典，"
+                        + "授權 Apache-2.0；逐檔 SHA-256 驗證，失敗不啟用並退回 ML Kit。"
+                        + "\n支援繁簡中文/英文/日文/拉丁字母；韓文等不支援語系自動退回 ML Kit。"
+                        + "\n建議用 Wi-Fi 下載。")
+                .setPositiveButton("下載", (d, w) -> startPpOcrDownload(afterReady))
+                .setNegativeButton("先用 ML Kit", (d, w) -> {
+                    if (afterReady != null) {
+                        setOcrDiag("PP-OCRv6 尚未下載，你選擇先用 ML Kit 辨識這張圖。");
+                        runOcrWithEngine(afterReady, 0);
+                    }
+                }).show();
+    }
+    private void startPpOcrDownload(Uri afterReady) {
+        ocrDownloading = true;
+        ocrDownloadCancel = false;
+        pendingOcrUri = afterReady;
+        ui.post(() -> {
+            if (ocrProgressBar != null) {
+                ocrProgressBar.setVisibility(View.VISIBLE);
+                ocrProgressBar.setProgress(0);
+            }
+            updateOcrEngineUi();
+            setOcrDiag("PP-OCRv6 模型下載中（約 " + PpOcrEngine.sizeText() + "）…");
+        });
+        net.execute(() -> {
+            try {
+                PpOcrEngine.download(getFilesDir(), (done, total, name) -> ui.post(() -> {
+                    int pct = total > 0 ? (int) (done * 100 / total) : 0;
+                    if (ocrProgressBar != null) ocrProgressBar.setProgress(pct);
+                    setOcrDiag("PP-OCRv6 模型下載中 " + pct + "%（"
+                            + (done / 1048576) + "/" + (total / 1048576)
+                            + "MiB，" + name + "），可按「取消下載」停止。");
+                }), () -> ocrDownloadCancel);
+                ui.post(() -> {
+                    ocrDownloading = false;
+                    if (ocrProgressBar != null) ocrProgressBar.setVisibility(View.GONE);
+                    updateOcrEngineUi();
+                    setOcrDiag("PP-OCRv6 模型下載完成並通過 SHA-256 驗證，可離線辨識。");
+                    Uri pending = pendingOcrUri;
+                    pendingOcrUri = null;
+                    if (pending != null) runOcr(pending);
+                });
+            } catch (Exception e) {
+                ui.post(() -> {
+                    ocrDownloading = false;
+                    if (ocrProgressBar != null) ocrProgressBar.setVisibility(View.GONE);
+                    updateOcrEngineUi();
+                    setOcrDiag("PP-OCRv6 模型下載未完成：" + e.getMessage()
+                            + "。未啟用半套模型，OCR 退回 ML Kit。");
+                    Uri pending = pendingOcrUri;
+                    pendingOcrUri = null;
+                    if (pending != null) runOcrWithEngine(pending, 0);
+                });
+            }
+        });
+    }
+    private void confirmDeletePpOcr() {
+        new AlertDialog.Builder(this)
+                .setTitle("刪除 PP-OCRv6 模型？")
+                .setMessage("會刪掉已下載的 PP-OCRv6 small 模型（約 "
+                        + PpOcrEngine.sizeText() + "），釋放空間；之後要用需重新下載。"
+                        + "ML Kit 預設 OCR 不受影響。")
+                .setPositiveButton("刪除", (d, w) -> {
+                    boolean ok = PpOcrEngine.deleteAll(getFilesDir());
+                    updateOcrEngineUi();
+                    setOcrDiag(ok ? "PP-OCRv6 模型已刪除，OCR 退回 ML Kit（預設）。"
+                            : "PP-OCRv6 模型刪除未完全成功，請稍後再試。");
+                }).setNegativeButton("取消", null).show();
+    }
+    private void setOcrDiag(String msg) {
+        if (ocrDiagInfo != null) ocrDiagInfo.setText("OCR 診斷：" + msg);
+    }
+    private void runOcr(Uri uri) { runOcrWithEngine(uri, ocrEngineIdx()); }
+    private void runOcrWithEngine(Uri uri, int engine) {
         try {
             Bitmap bmp;
             try (java.io.InputStream in = getContentResolver().openInputStream(uri)) {
                 bmp = BitmapFactory.decodeStream(in);
             }
             if (bmp == null) { textResult.setText("圖片讀取失敗，請換一張圖片或截圖。"); return; }
-            boolean useCloudOcr = cloudEnabledFor("text") && fallbackIdx() != 1
-                    && !prefs.getString("ocrModel", "").trim().isEmpty();
-            if (useCloudOcr) {
+            if (engine == 2) {
+                if (!cloudOcrConfigured()) {
+                    setOcrDiag("選了雲端視覺但尚未設定 OCR 視覺模型，這張圖改用 ML Kit（預設）。"
+                            + "到進階設定填 OCR 視覺模型後再選雲端。");
+                    startMlKitOcr(bmp, "");
+                    return;
+                }
+                long t0 = System.currentTimeMillis();
                 textResult.setText("雲端 OCR 視覺辨識中（圖片會送雲端服務）…");
                 net.execute(() -> {
                     try {
                         String t = cloudOcrVision(bmp).trim();
+                        long ms = System.currentTimeMillis() - t0;
                         ui.post(() -> {
                             if (t.isEmpty()) {
-                                textResult.setText("雲端 OCR 沒有辨識到文字，改用本地 OCR…");
-                                startMlKitOcr(bmp);
+                                if (fallbackIdx() == 2) {
+                                    setOcrDiag("雲端視覺沒有辨識到文字（耗時 " + ms
+                                            + "ms），備援設定為不退回本地。請換更清晰截圖。");
+                                    textResult.setText("雲端 OCR 沒有辨識到文字。請換更清晰截圖再試。");
+                                    return;
+                                }
+                                setOcrDiag("雲端視覺沒有辨識到文字（耗時 " + ms
+                                        + "ms），改用本地 OCR…");
+                                startLocalOcr(bmp, "雲端無文字退回：");
                                 return;
                             }
+                            setOcrDiag("實際引擎：雲端視覺模型，耗時 " + ms + "ms，"
+                                    + t.split("\\n").length + " 行。");
                             textInput.setText(t);
                             translatePlainText(t);
                         });
                     } catch (Exception e) {
                         ui.post(() -> {
                             if (fallbackIdx() == 2) {
+                                setOcrDiag("雲端視覺失敗：" + e.getMessage()
+                                        + "（備援設定為不退回本地）");
                                 textResult.setText("雲端 OCR 失敗：" + e.getMessage()
                                         + "（備援設定為不退回本地）");
                             } else {
-                                textResult.setText("雲端 OCR 失敗（" + e.getMessage()
-                                        + "），自動退回本地 ML Kit OCR…");
-                                startMlKitOcr(bmp);
+                                setOcrDiag("雲端視覺失敗（" + e.getMessage()
+                                        + "），自動退回本地 OCR…");
+                                startLocalOcr(bmp, "雲端失敗退回：");
                             }
                         });
                     }
                 });
                 return;
             }
-            startMlKitOcr(bmp);
+            if (engine == 1) {
+                if (!PpOcrEngine.isReady(getFilesDir())) {
+                    confirmPpOcrDownload(uri);
+                    return;
+                }
+                if (!PpOcrCore.supportsSource(sourceBase())) {
+                    setOcrDiag("PP-OCRv6 small 不支援目前來源語系（" + sourceBase()
+                            + "，如韓文），這張圖退回 ML Kit 對應語系模型。");
+                    startMlKitOcr(bmp, "PP-OCRv6 不支援此語系退回：");
+                    return;
+                }
+                startPpOcr(bmp, "");
+                return;
+            }
+            startMlKitOcr(bmp, "");
         } catch (Exception e) {
             textResult.setText("圖片開啟失敗：" + e.getMessage());
         }
     }
-    private void startMlKitOcr(Bitmap bmp) {
+    /** 本地退回鏈：PP-OCRv6 已下載且語系支援就用它，否則 ML Kit。 */
+    private void startLocalOcr(Bitmap bmp, String note) {
+        if (PpOcrEngine.isReady(getFilesDir())
+                && PpOcrCore.supportsSource(sourceBase())) startPpOcr(bmp, note);
+        else startMlKitOcr(bmp, note);
+    }
+    private void startPpOcr(Bitmap bmp, String note) {
+        textResult.setText("PP-OCRv6 small 離線辨識中（CPU）…");
+        int threads = perfIdx() == 0 ? 2 : 4;
+        net.execute(() -> {
+            try {
+                PpOcrEngine.Result r = PpOcrEngine.recognize(getFilesDir(), bmp, threads);
+                ui.post(() -> {
+                    if (r.text.trim().isEmpty()) {
+                        setOcrDiag(note + "PP-OCRv6 沒有辨識到文字（耗時 " + r.elapsedMs
+                                + "ms），自動改用 ML Kit 再試…");
+                        startMlKitOcr(bmp, "PP-OCRv6 無文字退回：");
+                        return;
+                    }
+                    String conf = String.format(java.util.Locale.US, "%.0f%%", r.confidence * 100);
+                    setOcrDiag(note + "實際引擎：PP-OCRv6 small（離線 CPU），耗時 "
+                            + r.elapsedMs + "ms，" + r.lines + " 行，平均信心 " + conf + "。"
+                            + (r.confidence < 0.60f
+                                ? "信心偏低，結果可能有誤；可改選 ML Kit/雲端視覺或換更清晰截圖。"
+                                : ""));
+                    textInput.setText(r.text);
+                    translatePlainText(r.text);
+                });
+            } catch (Exception e) {
+                ui.post(() -> {
+                    setOcrDiag(note + "PP-OCRv6 辨識失敗（" + e.getMessage()
+                            + "），自動退回 ML Kit…");
+                    startMlKitOcr(bmp, "PP-OCRv6 失敗退回：");
+                });
+            }
+        });
+    }
+    private void startMlKitOcr(Bitmap bmp, String note) {
         String base = sourceBase();
         TextRecognizer recognizer;
         String script;
@@ -1634,20 +1841,29 @@ public class MainActivity extends Activity {
             recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
             script = "拉丁字母（英/西/法/德等）";
         }
-        textResult.setText("OCR 辨識中（" + script + "，離線）…");
+        long t0 = System.currentTimeMillis();
+        textResult.setText("ML Kit OCR 辨識中（" + script + "，離線）…");
         recognizer.process(InputImage.fromBitmap(bmp, 0))
             .addOnSuccessListener(result -> {
                 String t = result.getText().trim();
                 recognizer.close();
+                long ms = System.currentTimeMillis() - t0;
                 if (t.isEmpty()) {
+                    setOcrDiag(note + "ML Kit（" + script + "）沒有辨識到文字（耗時 "
+                            + ms + "ms）。請確認圖片清晰、來源語言正確，"
+                            + "或改選 PP-OCRv6/雲端視覺、換截圖再試。");
                     textResult.setText("沒有辨識到文字。請確認圖片清晰、來源語言正確（目前 " + script + "），或換截圖再試。");
                     return;
                 }
+                setOcrDiag(note + "實際引擎：ML Kit OCR（" + script + "，離線），耗時 "
+                        + ms + "ms，" + t.split("\\n").length + " 行。");
                 textInput.setText(t);
                 translatePlainText(t);
             })
             .addOnFailureListener(e -> {
                 recognizer.close();
+                setOcrDiag(note + "ML Kit OCR 失敗：" + e.getMessage()
+                        + "。可改選其他 OCR 引擎或貼文字直接翻譯。");
                 textResult.setText("OCR 失敗：" + e.getMessage() + "。可改貼文字直接翻譯。");
             });
     }
@@ -2157,9 +2373,47 @@ public class MainActivity extends Activity {
         textSection = section(root); textSection.setVisibility(View.GONE);
         textSection.addView(label("畫面／截圖／文字翻譯"));
         TextView textHint = infoText();
-        textHint.setText("圖片先用 ML Kit OCR 辨識文字（或你啟用的雲端視覺），再翻譯；不使用語音模型。純文字不需 OCR，貼上直接翻譯。"
-            + "系統畫面即時擷取尚未支援，請先截圖再選圖。OCR 依來源語言選中文/日文/韓文/拉丁字母。");
+        textHint.setText("圖片先用下方選的 OCR 引擎辨識文字，再翻譯；不使用語音模型。純文字不需 OCR，貼上直接翻譯。"
+            + "系統畫面即時擷取尚未支援，請先截圖再選圖。");
         textSection.addView(textHint);
+        textSection.addView(label("圖片 OCR 引擎（只影響選圖片，純文字不用）"));
+        ocrEngineSpinner = spinner(OCR_ENGINE_NAMES);
+        ocrEngineSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
+                if (!uiReady || loadingSettings) return;
+                prefs.edit().putInt("ocrEngineIdx", pos).apply();
+                updateOcrEngineUi();
+                if (pos == 1 && !PpOcrEngine.isReady(getFilesDir()))
+                    confirmPpOcrDownload(null);
+                else if (pos == 2 && !cloudOcrConfigured())
+                    toast("雲端視覺尚未設定：到進階設定填 OCR 視覺模型，未設定前選圖會改用 ML Kit 並明示");
+            }
+            @Override public void onNothingSelected(AdapterView<?> parent) {}
+        });
+        textSection.addView(ocrEngineSpinner);
+        ocrEngineInfo = infoText();
+        textSection.addView(ocrEngineInfo);
+        LinearLayout ocrBtnRow = new LinearLayout(this);
+        ocrDownloadBtn = btn("下載 PP-OCRv6 模型");
+        ocrDownloadBtn.setOnClickListener(v -> confirmPpOcrDownload(null));
+        ocrDeleteBtn = btn("刪除 PP-OCRv6 模型");
+        ocrDeleteBtn.setOnClickListener(v -> confirmDeletePpOcr());
+        for (Button b : new Button[]{ocrDownloadBtn, ocrDeleteBtn}) {
+            b.setMinWidth(0); b.setSingleLine(true);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            lp.setMarginEnd(dp(8)); lp.topMargin = dp(8); b.setLayoutParams(lp);
+            ocrBtnRow.addView(b);
+        }
+        textSection.addView(ocrBtnRow);
+        ocrProgressBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        ocrProgressBar.setMax(100);
+        ocrProgressBar.setVisibility(View.GONE);
+        textSection.addView(ocrProgressBar);
+        ocrDiagInfo = infoText();
+        ocrDiagInfo.setText("OCR 診斷：尚未選圖。選圖後這裡顯示實際使用的引擎、耗時與行數。");
+        textSection.addView(ocrDiagInfo);
+        updateOcrEngineUi();
         textInput = field("貼上要翻譯的文字", false);
         textInput.setSingleLine(false); textInput.setMinLines(3);
         textSection.addView(textInput);
@@ -2504,7 +2758,7 @@ public class MainActivity extends Activity {
                     if (featureIdx != 3) setStatus("此來源語言手機端無適用語音辨識引擎。"
                             + recommendationReason(newBase));
                 }
-                updateHardwareInfo(); updateReadyInfo();
+                updateHardwareInfo(); updateReadyInfo(); updateOcrEngineUi();
                 if (internalActive) restartInternalRecognizer("來源語言已變更");
                 if (deviceActive) {
                     cancelRecognizer();
@@ -2587,7 +2841,7 @@ public class MainActivity extends Activity {
         internalSection = section(advancedSection);
         internalSection.addView(label("語音辨識引擎與模型（影片／對話／語音用，圖文翻譯不用）"));
         TextView engineGuide = infoText();
-        engineGuide.setText("這區是語音辨識（SenseVoice／Moonshine／Zipformer），只供影片／對話／語音；畫面／截圖／文字走 ML Kit OCR＋翻譯，不用這裡的模型。辨識引擎皆為 CPU（ONNX，sherpa-onnx），所有裝置可用。"
+        engineGuide.setText("這區是語音辨識（SenseVoice／Moonshine／Zipformer），只供影片／對話／語音；畫面／截圖／文字走圖文頁選的 OCR 引擎（ML Kit 預設／PP-OCRv6 small 進階／雲端視覺）＋翻譯，不用這裡的模型。辨識引擎皆為 CPU（ONNX，sherpa-onnx），所有裝置可用。"
                 + "語系對照：SenseVoice＝中/英/日/韓/粵（預設）；Moonshine＝僅日文；"
                 + "Zipformer＝阿/英/印尼/日/俄/泰/越/中，合計約 10 種。"
                 + "法/德/西/義/葡等歐洲與冷門語系手機端無引擎，請改本地後端串流或麥克風後端。"
@@ -2748,7 +3002,7 @@ public class MainActivity extends Activity {
         fTrKey = field("sk-...", true); cloudSection.addView(fTrKey);
         cloudSection.addView(label("OCR 視覺端點（留空沿用翻譯端點）"));
         fOcrEndpoint = field("留空沿用翻譯端點", false); cloudSection.addView(fOcrEndpoint);
-        cloudSection.addView(label("OCR 視覺模型（留空用本地 ML Kit OCR）"));
+        cloudSection.addView(label("OCR 視覺模型（圖文頁選「雲端視覺」時用；留空則雲端未設定，改用 ML Kit）"));
         fOcrModel = field("例如支援圖片的視覺模型名", false); cloudSection.addView(fOcrModel);
         Button ocrList = btn("取得 OCR 模型清單（GET /models）");
         ocrList.setOnClickListener(v -> fetchModelList("OCR",
@@ -3116,6 +3370,8 @@ public class MainActivity extends Activity {
         if (fOcrEndpoint != null) fOcrEndpoint.setText(prefs.getString("ocrEndpoint", ""));
         if (fOcrModel != null) fOcrModel.setText(prefs.getString("ocrModel", ""));
         if (fOcrKey != null) fOcrKey.setText(prefs.getString("ocrKey", ""));
+        if (ocrEngineSpinner != null) ocrEngineSpinner.setSelection(ocrEngineIdx());
+        updateOcrEngineUi();
         if (providerSpinner != null)
             providerSpinner.setSelection(prefIdx("providerIdx", 0, PROVIDER_NAMES.length));
         if (fallbackSpinner != null) fallbackSpinner.setSelection(fallbackIdx());
@@ -3184,6 +3440,8 @@ public class MainActivity extends Activity {
                     : retrySpinner.getSelectedItemPosition())
             .putInt("cloudTempIdx", tempSpinner == null ? 1
                     : tempSpinner.getSelectedItemPosition())
+            .putInt("ocrEngineIdx", ocrEngineSpinner == null ? ocrEngineIdx()
+                    : ocrEngineSpinner.getSelectedItemPosition())
             .apply();
         updateSettingsDiag();
     }

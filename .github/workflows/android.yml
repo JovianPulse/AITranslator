@@ -67,12 +67,14 @@ jobs:
             echo "- 舊 32 位元手機：**armeabi-v7a**"
             echo "- 電腦模擬器：**x86_64**（舊模擬器 x86）"
             echo ""
-            echo "各包 versionCode：arm64-v8a 371、armeabi-v7a 372、x86_64 373、x86 374。"
+            echo "各包 versionCode：arm64-v8a 381、armeabi-v7a 382、x86_64 383、x86 384。"
             echo ""
-            echo "## v1.6.17 更新"
+            echo "## v1.6.18 更新"
             echo ""
-            echo "- 修圖文翻譯誤導：畫面／截圖／文字頁不再顯示語音模型推薦卡、下載按鈕與音量診斷。圖文實際流程是圖片先用 ML Kit OCR（或啟用的雲端視覺）辨識文字再翻譯，不使用 SenseVoice 等語音模型；純文字不需 OCR。頁面已明寫流程，進階設定語音引擎與 STT 區標示只供影片／對話／語音。"
-            echo "- 分 ABI 四包（見上），不再發通用單包。"
+            echo "- 圖文 OCR 新增 PP-OCRv6 small 進階離線選項：畫面／截圖／文字頁可選 ML Kit（預設，離線免下載）／PP-OCRv6 small（進階）／雲端視覺（需設定）。PP-OCRv6 模型約 30MB 不進 APK，選用時先顯示大小、來源（官方 PaddlePaddle，Apache-2.0）與授權，確認後才下載；有進度、可取消、可刪除、儲存空間檢查與逐檔 SHA-256 驗證，失敗不啟用並退回 ML Kit。"
+            echo "- PP-OCRv6 small 支援繁簡中文／英文／日文／拉丁字母，CPU 離線辨識；韓文等不支援語系自動退回 ML Kit 對應模型並在診斷明示。結果診斷顯示實際引擎、耗時、行數與信心；信心偏低或無文字時給下一步，不產生假文字。純文字翻譯不跑 OCR；v1.6.17 圖文頁隱藏語音模型卡修正保留。"
+            echo "- ONNX Runtime 原生庫與 sherpa-onnx 共用同一份 libonnxruntime.so（CI 解包列出各包大小驗證），不重複打包第二份 runtime。"
+            echo "- 分 ABI 四包（見上），不再發通用單包。安裝前請先解除安裝舊版，設定與已下載模型會重設；PP-OCRv6 模型需在 App 內確認下載。"
             echo ""
             echo "## 資產大小與 ABI 驗證（CI 解包檢查：每包只含對應 ABI .so）"
             echo ""
@@ -90,7 +92,8 @@ jobs:
               fi
             done
             SIZE=$(stat -c%s "$OUT")
-            echo "- \`$OUT\`：${SIZE} bytes（只含 lib/${abi}/）" >> release-signing-note.md
+            ORT=$(unzip -l "$OUT" "lib/${abi}/libonnxruntime.so" | awk '/libonnxruntime.so/{print $1}')
+            echo "- \`$OUT\`：${SIZE} bytes（只含 lib/${abi}/；libonnxruntime.so ${ORT} bytes）" >> release-signing-note.md
             echo "$OUT $SIZE bytes"
           done
           cat release-signing-note.md >> "$GITHUB_STEP_SUMMARY"

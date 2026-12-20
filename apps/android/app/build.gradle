@@ -7,12 +7,12 @@ android {
         applicationId "com.ailivetranslate.app"
         minSdk 26
         targetSdk 33
-        versionCode 37
-        versionName "1.6.17"
+        versionCode 38
+        versionName "1.6.18"
         // v1.6.11 起分 ABI 打包：四個 APK 各只含對應 ABI .so。三組原生依賴
         // （ML Kit translate/OCR、sherpa-onnx）皆提供四種 ABI（v1.6.10 已解包驗證）。
-        // v1.6.17 versionCode：arm64-v8a 371、armeabi-v7a 372、
-        // x86_64 373、x86 374（皆 > v1.6.16 的 361-364）。
+        // v1.6.18 versionCode：arm64-v8a 381、armeabi-v7a 382、
+        // x86_64 383、x86 384（皆 > v1.6.17 的 371-374）。
     }
     splits {
         abi {
@@ -23,8 +23,8 @@ android {
         }
     }
     // 各 ABI versionCode（可辨識且大於上一版）
-    def abiVersionCodes = ["arm64-v8a": 371, "armeabi-v7a": 372,
-                           "x86_64": 373, "x86": 374]
+    def abiVersionCodes = ["arm64-v8a": 381, "armeabi-v7a": 382,
+                           "x86_64": 383, "x86": 384]
     applicationVariants.all { variant ->
         variant.outputs.each { output ->
             def abi = output.getFilter(com.android.build.OutputFile.ABI)
@@ -78,7 +78,15 @@ android {
     }
     packaging {
         // 原生庫壓縮打包、安裝時解壓，控制 APK 大小
-        jniLibs { useLegacyPackaging true }
+        jniLibs {
+            useLegacyPackaging true
+            // v1.6.18 PP-OCRv6：sherpa-onnx 與 onnxruntime-android 都帶
+            // libonnxruntime.so，只保留一份（sherpa 在 dependencies 排前面，
+            // pickFirsts 取先出現者），ORT 只新增 Java/JNI 層，避免重複
+            // 打包第二份 runtime 讓 APK 膨脹約 20MB+。CI 解包驗證每包
+            // libonnxruntime.so 大小，確認共用的是哪一份。
+            pickFirsts += ["**/libonnxruntime.so"]
+        }
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
@@ -99,6 +107,11 @@ dependencies {
     // （官方文件釘 v1.13.5）；AAR 為 Kotlin API，需 kotlin-stdlib。
     // 模型由 App 內逐檔下載並驗 SHA-256，不進 APK/repo。
     implementation "com.github.k2-fsa.sherpa-onnx:sherpa-onnx:v1.13.5"
+    // v1.6.18 PP-OCRv6 small 進階 OCR：ORT Java API。原生
+    // libonnxruntime.so 與 sherpa-onnx 共用（上方 pickFirsts），
+    // 本依賴只新增 classes.jar＋libonnxruntime4j_jni.so（每 ABI 約 0.1MB）。
+    // 模型（約 30MB）App 內確認下載、逐檔驗 SHA-256，不進 APK。
+    implementation "com.microsoft.onnxruntime:onnxruntime-android:1.27.0"
     implementation "org.jetbrains.kotlin:kotlin-stdlib:1.9.24"
     // v1.6.9 聊天解析 JVM 單元測試（fixture，不進 APK）
     testImplementation "junit:junit:4.13.2"
