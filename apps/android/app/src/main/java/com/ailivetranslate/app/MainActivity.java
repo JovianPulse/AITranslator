@@ -445,6 +445,7 @@ public class MainActivity extends Activity {
     private String sessionModel = "";
     private String migrationNotice = "";
     private int sessionEngine = ENGINE_SENSEVOICE;
+    private volatile boolean sessionCloudStt = false; // 雲端辨識（免下載本地模型）
     private volatile long diagLastChunkMs = -1; // 最近一塊/批辨識耗時（A/B 對照）
     private volatile double diagLastRtf = -1; // 辨識耗時/音訊長度，>1 跟不上直播
     private volatile int diagPartialCount = 0, diagFinalCount = 0, diagDroppedFrames = 0;
@@ -464,6 +465,14 @@ public class MainActivity extends Activity {
     private volatile double chunkAudioSec = 0;
     private volatile boolean chunkTimedOut = false;
     private volatile long diagLastLatencyMs = -1; // 語音開始擷取→譯文字幕顯示
+    // v1.6.20 斷句管線：停頓 0.8 秒/最大 7 秒定稿、碎片合併、partial 先顯示
+    private final SubtitlePipeline.Segmenter segmenter =
+            new SubtitlePipeline.Segmenter();
+    private volatile String diagSegmentInfo = "斷句：等待語音";
+    private volatile boolean segmentTickScheduled = false;
+    private long lastSubtitleShownAt = 0;
+    private int subtitleShowSeq = 0;
+    private String pendingSubtitleText = null;
     private int hlsLastPos = -1, hlsStallChecks = 0;
 
     private String diagLine() {
@@ -492,6 +501,7 @@ public class MainActivity extends Activity {
                 + "｜翻譯逾時跳句 " + diagTranslateTimeouts + " 次"
                 + "｜辨識逾時 " + diagRecognizeTimeouts + " 次"
                 + "｜過濾重複/幻覺 " + diagFilteredChunks + " 塊"
+                + "｜" + diagSegmentInfo
                 + "｜總延遲估計 " + (diagLastLatencyMs < 0 ? "尚無" : String.format("%.1f", diagLastLatencyMs / 1000.0) + " 秒")
                 + "｜播放恢復 " + playbackResumeCount + " 次"
                 + (diagDegraded ? "｜已降載保播放" : "")
@@ -598,6 +608,20 @@ public class MainActivity extends Activity {
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
             micInfo.setText("注意：此裝置沒有可用的語音辨識服務，裝置端模式無法使用，請改用本地版串流或麥克風→後端模式。");
         }
+    }
+
+    private static final String MOBILE_UA =
+            "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 "
+            + "(KHTML, like Gecko) Chrome/120.0.6099.43 Mobile Safari/537.36";
+    // 桌面 UA 相容模式（使用者 2026-12-21 同意）：僅用於 Bilibili 官方
+    // 嵌入播放器/官方影片頁載入（Mobile UA 載桌面 player.html 會回錯誤
+    // 片、官方頁會被導向行動版/App 牆）。YouTube/Twitch/HLS 一律行動 UA。
+    private static final String DESKTOP_UA =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+            + "(KHTML, like Gecko) Chrome/120.0.6099.43 Safari/537.36";
+    private void setWebDesktopUa(boolean desktop) {
+        if (web != null)
+            web.getSettings().setUserAgentString(desktop ? DESKTOP_UA : MOBILE_UA);
     }
 
     private int modeGroup() {
@@ -962,35 +986,67 @@ public class MainActivity extends Activity {
                 // 對話/語音/畫面文字不用直播連結，不顯示貼連結步驟
                 readyInfo.setText("");
             } else {
-            sb.append(hasUrl ? "✓ 連結已貼上" : "① 先貼上直播連結（或按「貼上」）");
+            sb.append(hasUrl ? "✓ 連結已貼上" : "先貼上直播連結（或按「貼上」）");
             int m = mode();
             if (m == MODE_INTERNAL) {
                 ModelPack pack = packForEngine(engineIdx());
-                sb.append(modelPackReady(pack) ? "　✓ 模型已就緒" : "　② 模型未下載（約 " + pack.sizeText() + "，按開始會自動下載）");
+                // v1.6.20 分清兩步：①語音轉文字 ②文字翻譯
+                sb.append("\n① 語音轉文字（辨識）：");
+                if (modelPackReady(pack))
+                    sb.append(pack.shortName).append(" 本地模型已就緒");
+                else if (cloudSttReady())
+                    sb.append("雲端辨識 STT（")
+                            .append(hostOf(prefs.getString("sttEndpoint", "")))
+                            .append("），不需下載本地模型");
+                else
+                    sb.append(pack.shortName).append(" 本地辨識模型未下載（約 ")
+                            .append(pack.sizeText())
+                            .append("，這是語音辨識模型、不是翻譯模型）");
+                sb.append("\n② 文字翻譯：");
+                if (cloudEnabledFor("video"))
+                    sb.append(indexTemplateEnabled()
+                            ? "Index-Translate 雲端翻譯，不需下載模型"
+                            : "雲端翻譯，不需下載模型");
+                else
+                    sb.append("ML Kit 裝置端翻譯（語言包首次使用自動下載，"
+                            + "與語音辨識模型分開）");
                 String err = engineLanguageError(engineIdx());
-                if (err != null) sb.append("\n⚠ ").append(err);
+                if (err != null && !cloudSttReady())
+                    sb.append("\n⚠ ").append(err);
             } else if (m == MODE_STREAM) {
                 sb.append(prefs.getString("localUrl","").isEmpty() ? "　② 尚未填電腦位址（進階設定）" : "　✓ 電腦位址已填");
             } else {
                 boolean mic = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
                 sb.append(mic ? "　✓ 麥克風已允許" : "　② 按開始時會詢問麥克風權限");
             }
-            sb.append(hasUrl ? "\n③ 按下方大按鈕開始翻譯（會自動播放）" : "");
+            sb.append(hasUrl ? "\n按下方大按鈕開始翻譯（會自動播放）" : "");
             readyInfo.setText(sb.toString());
             }
             if (recInfo != null && recBtn != null) {
                 int rec = recommendedEngineFor(sourceBase());
                 if (rec < 0) {
-                    recInfo.setText("推薦模型：目前來源語言手機端沒有模型，請改用電腦本地版串流（進階設定）。");
+                    recInfo.setText("① 語音轉文字：目前來源語言手機端沒有辨識"
+                            + "模型，請改用雲端辨識 STT 或電腦本地版串流"
+                            + "（進階設定）。② 文字翻譯不需下載辨識模型。");
                     recBtn.setVisibility(View.GONE);
                 } else {
                     ModelPack rp = packForEngine(rec);
-                    recInfo.setText("只推薦一個完全適用模型（不用自己挑）："
+                    recInfo.setText("① 語音轉文字（辨識）只推薦一個完全適用"
+                        + "模型（不用自己挑）："
                         + rp.shortName + "，約 " + rp.sizeText()
-                        + (modelPackReady(rp) ? "，已下載 ✓ 沿用不重下" : "，尚未下載")
-                        + "\n" + recommendationReason(sourceBase()));
+                        + (modelPackReady(rp) ? "，已下載 ✓ 沿用不重下"
+                                : cloudSttReady()
+                                        ? "，尚未下載（已設定雲端辨識，可不下載）"
+                                        : "，尚未下載")
+                        + "\n" + recommendationReason(sourceBase())
+                        + "\n② 文字翻譯："
+                        + (cloudEnabledFor("video")
+                                ? "雲端翻譯，不需下載模型"
+                                : "ML Kit 裝置端（語言包與辨識模型分開）"));
                     recBtn.setVisibility(featureIdx != 3 ? View.VISIBLE : View.GONE);
-                    recBtn.setText(modelPackReady(rp) ? "✓ 推薦模型已就緒" : "⬇ 下載推薦模型（" + rp.sizeText() + "）");
+                    recBtn.setText(modelPackReady(rp)
+                            ? "✓ 語音辨識模型已就緒"
+                            : "⬇ 下載語音辨識模型（" + rp.sizeText() + "）");
                 }
             }
             if (diagSummary != null) {
@@ -1143,6 +1199,16 @@ public class MainActivity extends Activity {
             && prefs.getBoolean("cloud_" + feature, true)
             && cloudReady(prefs.getString("trEndpoint", ""), prefs.getString("trKey", ""));
     }
+    /** 雲端辨識 STT 是否已設定（端點＋模型＋金鑰，本地端點免金鑰）。
+     *  v1.6.20：已設定時影片內部音訊直接送雲端辨識，不要求下載本地
+     *  語音辨識模型；雲端翻譯本身更不需下載任何模型。 */
+    private boolean cloudSttReady() {
+        String ep = prefs.getString("sttEndpoint", "");
+        return prefs.getBoolean("cloudEnabled", false)
+                && !ep.trim().isEmpty()
+                && !prefs.getString("sttModel", "").trim().isEmpty()
+                && cloudReady(ep, prefs.getString("sttKey", ""));
+    }
     private void recordCloudUsage(int chars, boolean ok) {
         prefs.edit().putInt("cloudCalls", prefs.getInt("cloudCalls", 0) + 1)
                 .putInt("cloudChars", prefs.getInt("cloudChars", 0) + Math.max(0, chars))
@@ -1239,10 +1305,42 @@ public class MainActivity extends Activity {
     private String cloudTranslate(String text, String targetName) throws Exception {
         return cloudTranslateKind(text, targetLang(), targetName, "plain", null);
     }
-    /** kind 分開 prompt（字幕/聊天彈幕/搜尋/發言草稿）；Index 時繁中用
-     *  台灣用語 prompt（只寫中文會出簡體）。 */
+    /** kind 分開 prompt（字幕/聊天彈幕/搜尋/發言草稿）；繁中一律台灣
+     *  用語 prompt（只寫中文會出簡體）。v1.6.20：所有雲端譯文集中後
+     *  處理——目標 zh-TW 必經簡→繁（台灣詞彙）轉換，轉換後仍殘留
+     *  明顯簡體字時以強 prompt 重試一次再轉換，不直接顯示簡體；
+     *  zh-CN 不誤轉、原文不轉。context 為前文（只供理解不重翻）。 */
     private String cloudTranslateKind(String text, String targetCode,
             String targetName, String kind, String tone) throws Exception {
+        return cloudTranslateKind(text, targetCode, targetName, kind, tone,
+                null);
+    }
+    private String cloudTranslateKind(String text, String targetCode,
+            String targetName, String kind, String tone,
+            java.util.List<String> context) throws Exception {
+        String out = cloudTranslateOnce(text, targetCode, targetName, kind,
+                tone, context, false);
+        out = TraditionalChinese.normalize(out == null ? "" : out.trim(),
+                targetCode);
+        if ("zh-TW".equals(targetCode)
+                && TraditionalChinese.containsSimplifiedOnly(out)) {
+            diagLastError = "雲端譯文殘留簡體字，已以繁體台灣強 prompt 重試";
+            try {
+                String retry = cloudTranslateOnce(text, targetCode,
+                        targetName, kind, tone, context, true);
+                retry = TraditionalChinese.normalize(
+                        retry == null ? "" : retry.trim(), targetCode);
+                if (!retry.isEmpty()) out = retry;
+            } catch (Exception ignored) {
+                // 重試失敗保留已轉換譯文，不讓字幕中斷
+            }
+        }
+        return out;
+    }
+    private String cloudTranslateOnce(String text, String targetCode,
+            String targetName, String kind, String tone,
+            java.util.List<String> context, boolean strongTraditional)
+            throws Exception {
         return cloudWithRetry(() -> {
             String base = prefs.getString("trEndpoint", "https://api.openai.com/v1");
             JSONObject body = new JSONObject();
@@ -1251,8 +1349,21 @@ public class MainActivity extends Activity {
             String prompt = BilibiliCore.isIndexEndpoint(base)
                     ? BilibiliCore.indexPrompt(kind, targetCode, targetName,
                             prefs.getString("glossary", ""), tone)
-                    : "你是翻譯。把文字翻成" + targetName
-                            + "，只輸出譯文，不要解釋、不要加引號。";
+                    : "你是翻譯。把文字翻成"
+                            + BilibiliCore.targetInstruction(targetCode,
+                                    targetName)
+                            + "，只輸出譯文，不要解釋、不要加引號。"
+                            + ("subtitle".equals(kind)
+                                    ? "未完句不要補成完整句、不要加句尾句點"
+                                            + "（。或 .），保留問號／驚嘆。"
+                                    : "");
+            if (context != null && !context.isEmpty())
+                prompt += SubtitlePipeline.Segmenter
+                        .contextInstruction(context);
+            if (strongTraditional)
+                prompt += "重要：必須使用繁體中文（台灣）輸出，嚴禁任何"
+                        + "簡體字與中國大陸用語（软件→軟體、视频→影片、"
+                        + "网络→網路）。";
             JSONArray msgs = new JSONArray();
             msgs.put(new JSONObject().put("role", "system").put("content", prompt));
             msgs.put(new JSONObject().put("role", "user").put("content", text));
@@ -1286,7 +1397,26 @@ public class MainActivity extends Activity {
         recordCloudUsage(BilibiliCore.numberedInput(lines).length(), true);
         java.util.List<String> parsed =
                 BilibiliCore.parseNumbered(out, lines.size());
-        if (parsed != null) return parsed;
+        if (parsed != null) {
+            // v1.6.20 批次譯文逐行簡→繁後處理；殘留簡體該行強重試一次
+            java.util.List<String> normalized = new ArrayList<>();
+            for (int i = 0; i < parsed.size(); i++) {
+                String line = TraditionalChinese.normalize(
+                        parsed.get(i) == null ? "" : parsed.get(i).trim(),
+                        targetLang());
+                if ("zh-TW".equals(targetLang())
+                        && TraditionalChinese.containsSimplifiedOnly(line)) {
+                    try {
+                        line = cloudTranslateKind(lines.get(i), targetLang(),
+                                LANG_NAMES[langSpinner
+                                        .getSelectedItemPosition()],
+                                kind, null);
+                    } catch (Exception ignored) {}
+                }
+                normalized.add(line);
+            }
+            return normalized;
+        }
         // 行數/編號不一致：逐句重試（併發仍 1），任一句失敗整批退回
         java.util.List<String> retry = new ArrayList<>();
         for (String line : lines) {
@@ -1333,7 +1463,13 @@ public class MainActivity extends Activity {
         body.put("messages", new JSONArray().put(new JSONObject()
                 .put("role", "user").put("content", content)));
         final String fBase = base, fKey = key;
-        return cloudWithRetry(() -> sendChat(fBase, fKey, body, false), 0);
+        String out = cloudWithRetry(
+                () -> sendChat(fBase, fKey, body, false), 0);
+        // Index 圖文視覺輸出已是譯文：目標繁體必經簡→繁後處理；
+        // 非 Index 只辨識原文，之後翻譯路徑再處理，不轉原文。
+        if (BilibiliCore.isIndexEndpoint(base))
+            out = TraditionalChinese.normalize(out, targetLang());
+        return out;
     }
     private String[] httpGetRaw(String url, String key) throws Exception {
         HttpURLConnection c = open(url, "GET", cloudTimeoutMs());
@@ -1563,12 +1699,18 @@ public class MainActivity extends Activity {
     private String effectiveSettingsText() {
         boolean cloudOn = prefs.getBoolean("cloudEnabled", false);
         return "實際生效設定（與診斷一致，變更自動套用）：\n"
-            + "辨識引擎：" + ENGINE_NAMES[engineIdx()] + "｜執行緒 "
+            + "① 語音轉文字（辨識）：" + (cloudSttReady()
+                    && !modelPackReady(packForEngine(engineIdx()))
+                    ? "雲端辨識 STT，不需下載本地模型｜"
+                    : "本地模型｜")
+            + ENGINE_NAMES[engineIdx()] + "｜執行緒 "
             + PERF_THREADS[perfIdx()] + "｜裝置分級 " + deviceTier()
             + "（CPU ONNX int8 預設）\n"
             + "雲端：" + (cloudOn ? "開啟" : "關閉（本地）") + "｜備援 "
             + FALLBACK_NAMES[fallbackIdx()] + "\n"
-            + "翻譯：" + hostOf(prefs.getString("trEndpoint", "")) + "／"
+            + "② 文字翻譯：" + (cloudEnabledFor("video")
+                    ? "雲端翻譯，不需下載模型｜" : "ML Kit 裝置端｜")
+            + hostOf(prefs.getString("trEndpoint", "")) + "／"
             + prefs.getString("trModel", "(未填)") + "／金鑰"
             + (BilibiliCore.isIndexEndpoint(prefs.getString("trEndpoint", ""))
                     ? "免金鑰公開端點（Index-Translate，額度/限流無保證，"
@@ -2672,7 +2814,7 @@ public class MainActivity extends Activity {
             if (r.isEmpty()) toast("還沒有最近連結，播放過一次就會記住");
             else { urlInput.setText(r); updateReadyInfo(); chatOnUrl(r); }
         });
-        clearBtn.setOnClickListener(v -> { urlInput.setText(""); currentUrl = ""; playingYtId = null; biliRef = null; if (biliBar != null) biliBar.setVisibility(View.GONE); chatStop("已清除連結，聊天翻譯停止"); chatSourceLabel = "尚未連線"; clearChatDisplay(); chatRefreshStatus(); updateReadyInfo(); });
+        clearBtn.setOnClickListener(v -> { urlInput.setText(""); currentUrl = ""; playingYtId = null; biliRef = null; if (biliBar != null) biliBar.setVisibility(View.GONE); chatStop("已清除連結，聊天翻譯停止"); chatSourceLabel = "尚未連線"; setWebDesktopUa(false); clearChatDisplay(); chatRefreshStatus(); updateReadyInfo(); });
         for (Button b : new Button[]{pasteBtn, recentBtn, clearBtn}) {
             b.setMinWidth(0); b.setSingleLine(true);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
@@ -2721,9 +2863,24 @@ public class MainActivity extends Activity {
         ws.setAllowFileAccess(true); ws.setAllowContentAccess(true);
         ws.setJavaScriptCanOpenWindowsAutomatically(true);
         // 避免 WebView UA（含 "; wv"）被 YouTube 嵌入擋下（錯誤 153）
-        ws.setUserAgentString("Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 "
-                + "(KHTML, like Gecko) Chrome/120.0.6099.43 Mobile Safari/537.36");
+        ws.setUserAgentString(MOBILE_UA);
         web.setWebViewClient(new WebViewClient() {
+            @Override public boolean shouldOverrideUrlLoading(
+                    WebView view, android.webkit.WebResourceRequest request) {
+                String url = request.getUrl() == null ? ""
+                        : request.getUrl().toString();
+                // Bilibili 官方頁可能嘗試跳轉官方 App（bilibili:// 等）：
+                // 攔下留在 App 內播放＋字幕疊加，不讀 Cookie、不偽造指紋。
+                if (biliRef != null && !url.startsWith("http://")
+                        && !url.startsWith("https://")
+                        && !url.startsWith("about:")) {
+                    setStatus("已阻止跳轉到 Bilibili 官方 App，留在愛翻譯"
+                            + "內播放以保留翻譯字幕。若官方頁無法播放，"
+                            + "按「在 Bilibili 開啟」到官方 App 觀看。");
+                    return true;
+                }
+                return false;
+            }
             @Override public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
                 injectPlaybackGuardScript();
@@ -3502,20 +3659,48 @@ public class MainActivity extends Activity {
         return t.length() > cap ? "…" + t.substring(t.length() - cap) : t;
     }
     private void showSubtitle(String translated, String original) {
-        // v1.6.19 雙軌精修：快速軌照常即時顯示不等待，精修批次在背景跑，
+        // 雙軌精修：快速軌照常即時顯示不等待，精修批次在背景跑，
         // 回來只替換對應句（仍在顯示才換，不跳動）。
         if (featureIdx == 0 && translated != null && original != null
                 && !original.trim().isEmpty() && !translated.trim().isEmpty()
                 && !original.trim().equals(translated.trim()))
             enqueueRefineCue(original.trim(), translated.trim());
-        String tr = capSubtitleForFont(translated), og = capSubtitleForFont(original);
+        // v1.6.20 字幕顯示層：移除強制句尾句點（？！…保留）、語意斷行
+        // 最多兩行；逐字稿/精修紀錄保留完整標點。
+        int perLine = fontSize >= 30 ? 14 : fontSize >= 24 ? 18 : 22;
+        String tr = SubtitlePipeline.SubtitleWrap.wrap(
+                SubtitlePipeline.SubtitlePunctuation.display(
+                        capSubtitleForFont(translated)), perLine);
+        String og = SubtitlePipeline.SubtitlePunctuation.display(
+                capSubtitleForFont(original));
         ui.post(() -> {
             String shown = bilingualBox.isChecked() && !og.isEmpty() && !og.equals(tr)
                     ? tr + "\n" + og : tr;
-            subtitle.setText(shown);
-            if (voiceResult != null && featureIdx == 1) voiceResult.setText(shown);
-            if (textResult != null && (featureIdx == 2 || featureIdx == 3)) textResult.setText(shown);
+            // 最短停留約 1.2 秒避免字幕閃爍；期間新句只留最新一句排隊
+            long now = System.currentTimeMillis();
+            long wait = lastSubtitleShownAt + 1200 - now;
+            int seq = ++subtitleShowSeq;
+            if (wait > 0 && lastSubtitleShownAt > 0
+                    && !shown.equals(pendingSubtitleText)) {
+                pendingSubtitleText = shown;
+                ui.postDelayed(() -> {
+                    if (seq != subtitleShowSeq) return;
+                    pendingSubtitleText = null;
+                    lastSubtitleShownAt = System.currentTimeMillis();
+                    applySubtitleText(shown);
+                }, wait);
+                return;
+            }
+            pendingSubtitleText = null;
+            lastSubtitleShownAt = now;
+            applySubtitleText(shown);
         });
+    }
+    private void applySubtitleText(String shown) {
+        subtitle.setText(shown);
+        if (voiceResult != null && featureIdx == 1) voiceResult.setText(shown);
+        if (textResult != null && (featureIdx == 2 || featureIdx == 3))
+            textResult.setText(shown);
     }
 
     // 重複幻覺後處理：辨識模型遇音樂/停頓/聽不清時會輸出
@@ -3640,7 +3825,9 @@ public class MainActivity extends Activity {
                     cue.refined = out;
                     cue.state = "已精修（Index-Translate）";
                     if (cue.id == currentCueId) {
-                        final String shown = capSubtitleForFont(out);
+                        final String shown = SubtitlePipeline
+                                .SubtitlePunctuation.display(
+                                        capSubtitleForFont(out));
                         final String og = capSubtitleForFont(cue.original);
                         ui.post(() -> {
                             if (cue.id != currentCueId) return;
@@ -7701,7 +7888,7 @@ public class MainActivity extends Activity {
             for (int i = 0; i < row.protectedTokens.size(); i++)
                 out = out.replace("⟦" + i + "⟧", row.protectedTokens.get(i));
         }
-        if ("zh-TW".equals(targetLang())) out = TraditionalChinese.convert(out);
+        out = TraditionalChinese.normalize(out, targetLang());
         return out.trim();
     }
 
@@ -7718,7 +7905,9 @@ public class MainActivity extends Activity {
             JSONArray msgs = new JSONArray();
             msgs.put(new JSONObject().put("role", "system").put("content",
                     "你是直播聊天翻譯。輸入是 JSON 字串陣列，把每個字串翻成"
-                            + targetName + "，保留 ⟦數字⟧ 佔位符原樣，"
+                            + BilibiliCore.targetInstruction(targetLang(),
+                                    targetName)
+                            + "，保留 ⟦數字⟧ 佔位符原樣，"
                             + "只輸出同長度 JSON 字串陣列，不要解釋。"));
             msgs.put(new JSONObject().put("role", "user").put("content", arr.toString()));
             body.put("messages", msgs);
@@ -7856,6 +8045,8 @@ public class MainActivity extends Activity {
     // 官方 OAuth 非主站登入、不能解鎖字幕/會員，所以不實作登入。
     // 官方字幕匿名 need_login_subtitle=true，無軌用內部音訊 ASR。
     private BilibiliCore.Ref biliRef = null;
+    // 播放方式：embed 官方外鏈播放器／official 官方頁面／blocked 不可播
+    private volatile String biliMode = "embed";
     private LinearLayout biliBar, biliChips;
     private TextView biliInfo;
     private Button biliDanmakuBtn, biliLivePlayerBtn;
@@ -7875,14 +8066,21 @@ public class MainActivity extends Activity {
         biliDanmakuBtn.setOnClickListener(v -> {
             boolean on = !prefs.getBoolean("biliDanmakuOn", false);
             prefs.edit().putBoolean("biliDanmakuOn", on).apply();
-            if (biliRef != null) loadBiliEmbed(biliRef);
+            if (biliRef != null && "official".equals(biliMode)) {
+                toast("官方頁面播放時，彈幕由 Bilibili 官方頁面控制"
+                        + "（頁面播放器內開關）");
+                return;
+            }
+            if (biliRef != null && !"blocked".equals(biliMode))
+                loadBiliEmbed(biliRef);
             toast(on ? "播放器彈幕已開（可能遮住翻譯字幕）"
                     : "播放器彈幕已關（翻譯字幕不被遮）");
         });
         biliLivePlayerBtn = btn("直播播放器：H5");
         biliLivePlayerBtn.setOnClickListener(v -> {
             biliLiveH5 = !biliLiveH5;
-            if (biliRef != null) loadBiliEmbed(biliRef);
+            if (biliRef != null && !"blocked".equals(biliMode))
+                loadBiliEmbed(biliRef);
         });
         Button openBtn = btn("在 Bilibili 開啟");
         openBtn.setOnClickListener(v -> {
@@ -7913,6 +8111,10 @@ public class MainActivity extends Activity {
     }
 
     private void loadBiliEmbed(BilibiliCore.Ref ref) {
+        biliMode = "embed";
+        // 桌面 UA 相容模式（使用者 2026-12-21 同意）：僅 Bilibili
+        // 播放器/官方頁面載入，避免手機 UA 載桌面播放器回錯誤片。
+        setWebDesktopUa(true);
         boolean danmaku = prefs.getBoolean("biliDanmakuOn", false);
         biliDanmakuBtn.setText(danmaku ? "彈幕：開" : "彈幕：關");
         biliLivePlayerBtn.setText(biliLiveH5 ? "直播播放器：H5" : "直播播放器：活動版");
@@ -7929,95 +8131,213 @@ public class MainActivity extends Activity {
                 "text/html", "UTF-8", null);
     }
 
+    /** 禁止轉載：WebView 直接載 Bilibili 官方影片頁播放（主站頁面，
+     *  非嵌入播放器、非串流擷取）。桌面 UA 相容模式僅限此載入；
+     *  不讀/傳 Cookie、不偽造指紋、不繞地區/會員/付費；若官方頁要求
+     *  登入或跳官方 App，攔截跳轉並保留「在 Bilibili 開啟」後路。 */
+    private void loadBiliOfficialPage(BilibiliCore.Ref ref, String reason) {
+        biliMode = "official";
+        setWebDesktopUa(true);
+        biliDanmakuBtn.setText("彈幕：官方頁控制");
+        biliLivePlayerBtn.setVisibility(View.GONE);
+        web.loadUrl(BilibiliCore.officialPageUrl(ref));
+        biliInfo.setText(reason
+                + "已改載 Bilibili 官方影片頁（桌面 UA 相容模式僅用於"
+                + " Bilibili 載入）：請在上方官方頁面按播放，翻譯字幕疊加"
+                + "與內部音訊擷取照常；彈幕由官方頁面播放器控制。"
+                + "若官方頁要求登入、風控驗證或仍不能播，點"
+                + "「在 Bilibili 開啟」用官方 App 看（該方式無法疊加字幕）。"
+                + "愛翻譯不擷取串流、不讀 Cookie、不繞地區/會員/付費。");
+        setStatus("來源：Bilibili 官方頁面（禁止轉載影片）。字幕模式："
+                + modeName() + "。按官方頁播放後，再按開始翻譯。");
+    }
+
+    /** 不可播：不載錯誤頁、停字幕管線防無聲幻覺，明示原因與後路。 */
+    private void showBiliBlocked(BilibiliCore.Ref ref, String reason) {
+        biliMode = "blocked";
+        setWebDesktopUa(false);
+        if (internalActive) stopInternal();
+        synchronized (segmenter) { segmenter.reset(); }
+        subtitle.setText("");
+        String msg = reason.replace("<", "").replace(">", "");
+        String html = "<!DOCTYPE html><html><head><meta name=\"viewport\" "
+                + "content=\"width=device-width,initial-scale=1\"></head>"
+                + "<body style=\"margin:0;background:#14161c;color:#e8eaf0;"
+                + "font-family:sans-serif;padding:24px;line-height:1.7\">"
+                + "<h3 style=\"margin-top:0\">這支影片無法在此播放</h3>"
+                + "<p>" + msg + "</p>"
+                + "<p>點下方「在 Bilibili 開啟」用官方 App/頁面觀看。"
+                + "字幕管線已停止，不會產生無聲幻覺字幕。</p>"
+                + "</body></html>";
+        web.loadDataWithBaseURL("https://com.ailivetranslate.app", html,
+                "text/html", "UTF-8", null);
+        biliInfo.setText(reason
+                + "字幕管線已停止防幻覺；點「在 Bilibili 開啟」觀看。");
+        setStatus("Bilibili：無法在此播放。" + reason);
+    }
+
     private void playBilibili(BilibiliCore.Ref ref) {
         biliRef = ref;
+        biliMode = "embed";
         playingYtId = null;
         video.stopPlayback(); hlsStarted = false;
         video.setVisibility(View.GONE); web.setVisibility(View.VISIBLE);
         biliBar.setVisibility(View.VISIBLE);
         biliChips.removeAllViews();
-        loadBiliEmbed(ref);
         String loginNote = "Bilibili 官方字幕需登入帳號才提供，愛翻譯不代登入"
                 + "（官方 OAuth 非主站登入，不能解鎖字幕/會員；不要求貼 "
                 + "SESSDATA、不讀 Cookie）。翻譯字幕用內部音訊辨識（預設），"
                 + "按下方開始翻譯；官方播放器無可靠進度回報，字幕以擷取時鐘為準。";
         if (ref.isLive()) {
+            loadBiliEmbed(ref);
             biliInfo.setText("Bilibili 直播房間 " + ref.roomId
-                    + "（官方直播嵌入播放器，彈幕預設關）。" + loginNote
+                    + "（官方直播嵌入播放器，桌面 UA 相容模式僅用於"
+                    + " Bilibili 載入，彈幕預設關）。" + loginNote
                     + "彈幕翻譯在下方聊天面板（唯讀）。");
             setStatus("來源：Bilibili 直播（官方嵌入）。字幕模式：" + modeName()
                     + "。若 H5 播放器無法播放，點「直播播放器」切活動版。");
             return;
         }
-        biliInfo.setText(loginNote);
-        setStatus("來源：Bilibili 官方外鏈播放器。字幕模式：" + modeName()
-                + "。地區/會員/付費限制由官方播放器顯示，愛翻譯不繞過。");
-        // 非同步取標題/選集/字幕狀態（失敗仍可嵌入播放）
+        // v1.6.20 先查影片狀態再決定播放方式，不先載可能出錯的嵌入頁：
+        // 允許轉載→官方嵌入（完整參數）；禁止轉載→官方頁面；
+        // 刪除/地區/登入→明示原因停管線；查不到→照常嘗試嵌入。
+        biliInfo.setText("查詢影片狀態中（是否禁止轉載/刪除/地區限制）…");
+        setStatus("來源：Bilibili。查詢影片狀態後自動選播放方式…");
+        showBiliLoading();
         net.execute(() -> {
+            BilibiliCore.ViewInfo info = null;
+            BilibiliCore.Verdict verdict;
             try {
-                BilibiliCore.ViewInfo info;
+                int apiCode = 0; String apiMsg = "";
                 if (ref.kind == BilibiliCore.KIND_MD) {
                     JSONObject md = biliGetJson("https://api.bilibili.com"
                             + "/pgc/review/user?media_id=" + ref.mdId);
-                    JSONObject media = md.optJSONObject("result") == null ? null
-                            : md.optJSONObject("result").optJSONObject("media");
-                    long ss = media == null ? 0 : media.optLong("season_id", 0);
+                    JSONObject media = md.optJSONObject("result") == null
+                            ? null : md.optJSONObject("result")
+                                    .optJSONObject("media");
+                    long ss = media == null ? 0
+                            : media.optLong("season_id", 0);
                     if (ss == 0) throw new Exception("md 連結轉換失敗");
-                    ref.ssId = String.valueOf(ss); ref.kind = BilibiliCore.KIND_SS;
-                    ui.post(() -> loadBiliEmbed(ref));
+                    ref.ssId = String.valueOf(ss);
+                    ref.kind = BilibiliCore.KIND_SS;
                 }
                 if (ref.kind == BilibiliCore.KIND_EP
                         || ref.kind == BilibiliCore.KIND_SS) {
                     String q = !ref.epId.isEmpty() ? "ep_id=" + ref.epId
                             : "season_id=" + ref.ssId;
-                    info = BilibiliCore.parseSeason(biliGetJson(
-                            "https://api.bilibili.com/pgc/view/web/season?" + q));
+                    JSONObject root = biliGetJson("https://api.bilibili.com"
+                            + "/pgc/view/web/season?" + q);
+                    apiCode = root.optInt("code", 0);
+                    apiMsg = root.optString("message", "");
+                    info = BilibiliCore.parseSeason(root);
                 } else {
-                    LinkedHashMap<String, String> params = new LinkedHashMap<>();
+                    LinkedHashMap<String, String> params =
+                            new LinkedHashMap<>();
                     if (!ref.bvid.isEmpty()) params.put("bvid", ref.bvid);
                     else params.put("aid", ref.aid);
-                    info = BilibiliCore.parseView(biliSignedGet(
+                    JSONObject root = biliSignedGet(
                             "https://api.bilibili.com/x/web-interface/wbi/view",
-                            params));
+                            params);
+                    apiCode = root.optInt("code", 0);
+                    apiMsg = root.optString("message", "");
+                    info = BilibiliCore.parseView(root);
+                }
+                if (info != null) {
                     if (!info.bvid.isEmpty()) ref.bvid = info.bvid;
                     if (!info.aid.isEmpty() && !"0".equals(info.aid))
                         ref.aid = info.aid;
-                    // 多 P：依 p 選 cid 重載（cid 優先於 p）
-                    if (ref.cid.isEmpty() && info.parts.size() > 1) {
-                        int idx = Math.max(0, Math.min(info.parts.size() - 1,
+                    // 依 p 選正確 cid（錯誤 cid 由 API 更正、p 超界夾住）
+                    if (!info.parts.isEmpty()) {
+                        int idx = Math.max(0, Math.min(
+                                info.parts.size() - 1,
                                 (ref.p > 0 ? ref.p : 1) - 1));
-                        ref.cid = info.parts.get(idx).cid;
-                        ui.post(() -> loadBiliEmbed(ref));
-                    } else if (ref.cid.isEmpty() && !info.cid.isEmpty()
+                        BilibiliCore.Part cur = info.parts.get(idx);
+                        if (ref.kind == BilibiliCore.KIND_EP
+                                || ref.kind == BilibiliCore.KIND_SS) {
+                            if (ref.epId.isEmpty()
+                                    && !cur.epId.isEmpty())
+                                ref.epId = cur.epId;
+                            if (!cur.bvid.isEmpty()) ref.bvid = cur.bvid;
+                            if (!cur.aid.isEmpty()) ref.aid = cur.aid;
+                        } else {
+                            ref.p = cur.page > 0 ? cur.page : idx + 1;
+                        }
+                        ref.cid = cur.cid;
+                    } else if (!info.cid.isEmpty()
                             && !"0".equals(info.cid)) {
                         ref.cid = info.cid;
                     }
                 }
-                final BilibiliCore.ViewInfo fInfo = info;
-                ui.post(() -> renderBiliChips(ref, fInfo));
-                // 官方字幕狀態（只查狀態不取軌）
-                if (!ref.aid.isEmpty() && !ref.cid.isEmpty()) {
-                    JSONObject pv2 = biliGetJson("https://api.bilibili.com"
-                            + "/x/player/v2?aid=" + ref.aid + "&cid=" + ref.cid
-                            + "&subtitle=1");
-                    String state = BilibiliCore.subtitleState(pv2);
-                    ui.post(() -> biliInfo.setText(
-                            ("need_login".equals(state)
-                                    ? "官方字幕：需登入才提供（need_login_subtitle），"
-                                            + "愛翻譯不代登入。"
-                                    : "has_tracks".equals(state)
-                                            ? "官方播放器可能有 CC 字幕（點播放器 CC），"
-                                                    + "愛翻譯不擷取字幕軌。"
-                                            : "官方字幕：此影片無公開字幕軌。")
-                            + "翻譯字幕用內部音訊辨識，按開始翻譯；"
-                            + "全螢幕/隱藏字幕用播放器上方按鈕。"));
-                }
+                verdict = BilibiliCore.verdict(apiCode, apiMsg, info);
             } catch (Exception e) {
-                ui.post(() -> biliInfo.setText("讀不到影片資訊（" + e.getMessage()
-                        + "），仍嘗試以官方播放器播放；標題與選集可能不完整。"
-                        + "此內容可能需要會員或受地區限制，官方播放器會顯示原因。"));
+                verdict = new BilibiliCore.Verdict(
+                        BilibiliCore.VERDICT_UNKNOWN,
+                        "讀不到影片資訊（" + e.getMessage()
+                                + "），仍嘗試以官方播放器播放；"
+                                + "若出現官方錯誤頁，可能是禁止轉載、"
+                                + "刪除或地區/會員限制，點"
+                                + "「在 Bilibili 開啟」確認。");
             }
+            final BilibiliCore.ViewInfo fInfo = info;
+            final BilibiliCore.Verdict fVerdict = verdict;
+            ui.post(() -> {
+                if (biliRef != ref) return; // 已切換其他影片
+                if (fInfo != null) renderBiliChips(ref, fInfo);
+                switch (fVerdict.kind) {
+                    case BilibiliCore.VERDICT_OFFICIAL_PAGE:
+                        loadBiliOfficialPage(ref, fVerdict.message);
+                        break;
+                    case BilibiliCore.VERDICT_BLOCKED:
+                        showBiliBlocked(ref, fVerdict.message);
+                        break;
+                    default:
+                        loadBiliEmbed(ref);
+                        biliInfo.setText(fVerdict.message + loginNote);
+                        setStatus("來源：Bilibili 官方外鏈播放器"
+                                + "（桌面 UA 相容模式僅用於 Bilibili 載入）。"
+                                + "字幕模式：" + modeName()
+                                + "。地區/會員/付費限制由官方播放器顯示，"
+                                + "愛翻譯不繞過。");
+                        break;
+                }
+            });
+            // 官方字幕狀態（只查狀態不取軌）
+            try {
+                if (!ref.aid.isEmpty() && !ref.cid.isEmpty()
+                        && !"blocked".equals(biliMode)) {
+                    JSONObject pv2 = biliGetJson("https://api.bilibili.com"
+                            + "/x/player/v2?aid=" + ref.aid + "&cid="
+                            + ref.cid + "&subtitle=1");
+                    String state = BilibiliCore.subtitleState(pv2);
+                    ui.post(() -> {
+                        if (biliRef != ref
+                                || "blocked".equals(biliMode)) return;
+                        biliInfo.setText(biliInfo.getText() + "
+"
+                                + ("need_login".equals(state)
+                                        ? "官方字幕：需登入才提供"
+                                                + "（need_login_subtitle），"
+                                                + "愛翻譯不代登入。"
+                                        : "has_tracks".equals(state)
+                                                ? "官方播放器可能有 CC 字幕"
+                                                        + "（點播放器 CC），"
+                                                        + "愛翻譯不擷取字幕軌。"
+                                                : "官方字幕：此影片無公開字幕軌。"));
+                    });
+                }
+            } catch (Exception ignored) {}
         });
+    }
+
+    private void showBiliLoading() {
+        setWebDesktopUa(false);
+        String html = "<!DOCTYPE html><html><head><meta name=\"viewport\" "
+                + "content=\"width=device-width,initial-scale=1\"></head>"
+                + "<body style=\"margin:0;background:#000;color:#cfd3dd;"
+                + "font-family:sans-serif;padding:24px\">"
+                + "查詢 Bilibili 影片狀態中…</body></html>";
+        web.loadDataWithBaseURL("https://com.ailivetranslate.app", html,
+                "text/html", "UTF-8", null);
     }
 
     private void renderBiliChips(BilibiliCore.Ref ref,
@@ -8037,7 +8357,14 @@ public class MainActivity extends Activity {
                 }
                 ref.cid = part.cid;
                 if (!part.bvid.isEmpty()) ref.bvid = part.bvid;
-                loadBiliEmbed(ref);
+                if (!part.aid.isEmpty()) ref.aid = part.aid;
+                if (part.page > 0) ref.p = part.page;
+                if ("official".equals(biliMode))
+                    loadBiliOfficialPage(ref,
+                            "UP 主禁止轉載（no_reprint），官方外鏈嵌入"
+                                    + "播放器會拒絕播放。");
+                else if (!"blocked".equals(biliMode))
+                    loadBiliEmbed(ref);
                 toast("已切換：" + part.label.trim()
                         + (part.badgeVip ? "（會員集，官方播放器判定）" : ""));
             });
@@ -8467,6 +8794,7 @@ public class MainActivity extends Activity {
         updateReadyInfo();
         String ytId = youtubeId(url);
         playingYtId = ytId;
+        setWebDesktopUa(false); // 桌面 UA 只限 Bilibili
         if (url.contains(".m3u8")) {
             web.setVisibility(View.GONE); video.setVisibility(View.VISIBLE);
             video.setVideoURI(Uri.parse(url));
@@ -8848,7 +9176,94 @@ public class MainActivity extends Activity {
     private void translateDevice(String text, long finalAt) {
         translateDevice(text, finalAt, null);
     }
-    private void translateDevice(String text, long finalAt, String detectedBase) {
+    /** v1.6.20 斷句管線入口：辨識結果先進 Segmenter（停頓 0.8 秒/
+     *  最大 7 秒定稿、碎片合併、連接詞延續），未完句先顯示原文
+     *  partial（不加句點），定稿整句才翻譯替換。官方字幕/聊天/搜尋/
+     *  純文字不經此路徑。 */
+    private void translateDevice(String text, long finalAt,
+                                 String detectedBase) {
+        double now = System.currentTimeMillis() / 1000.0;
+        java.util.List<SubtitlePipeline.Segment> segs;
+        synchronized (segmenter) {
+            segs = segmenter.ingest(text, true, now);
+            diagSegmentInfo = segmenter.diagnostic();
+        }
+        if (segs.isEmpty()) {
+            String partial;
+            synchronized (segmenter) { partial = segmenter.partialText(); }
+            if (!partial.isEmpty())
+                showSubtitle(SubtitlePipeline.SubtitlePunctuation
+                        .display(partial) + " …", "");
+            scheduleSegmentTick(detectedBase);
+            return;
+        }
+        for (SubtitlePipeline.Segment seg : segs)
+            translateDeviceSentence(seg, finalAt, detectedBase);
+        scheduleSegmentTick(detectedBase);
+    }
+    private void scheduleSegmentTick(String detectedBase) {
+        if (segmentTickScheduled) return;
+        segmentTickScheduled = true;
+        ui.postDelayed(() -> {
+            segmentTickScheduled = false;
+            double now = System.currentTimeMillis() / 1000.0;
+            java.util.List<SubtitlePipeline.Segment> segs;
+            synchronized (segmenter) {
+                segs = segmenter.tick(now);
+                diagSegmentInfo = segmenter.diagnostic();
+            }
+            for (SubtitlePipeline.Segment seg : segs)
+                translateDeviceSentence(seg, System.currentTimeMillis(),
+                        detectedBase);
+            String partial;
+            synchronized (segmenter) { partial = segmenter.partialText(); }
+            if (!partial.isEmpty()) scheduleSegmentTick(detectedBase);
+        }, 850);
+    }
+    private void flushSegmenter(String detectedBase) {
+        java.util.List<SubtitlePipeline.Segment> segs;
+        synchronized (segmenter) {
+            segs = segmenter.flush(System.currentTimeMillis() / 1000.0);
+        }
+        for (SubtitlePipeline.Segment seg : segs)
+            translateDeviceSentence(seg, System.currentTimeMillis(),
+                    detectedBase);
+    }
+    private void translateDeviceSentence(SubtitlePipeline.Segment seg,
+            long finalAt, String detectedBase) {
+        String text = seg.text;
+        diagSegmentInfo = "斷句：" + seg.reason + "定稿（等待約 "
+                + String.format("%.1f", seg.waitedSeconds) + " 秒）";
+        // 雲端翻譯（非 Index 範本）直接翻整句並帶前文上下文；
+        // Index 範本維持 ML Kit 快速軌＋雙軌精修（精修批次帶上下文）。
+        if (cloudEnabledFor("video") && !indexTemplateEnabled()) {
+            showSubtitle(SubtitlePipeline.SubtitlePunctuation
+                    .display(text) + " …", "");
+            net.execute(() -> {
+                try {
+                    String out = cloudTranslateKind(text, targetLang(),
+                            LANG_NAMES[langSpinner
+                                    .getSelectedItemPosition()],
+                            "subtitle", null, seg.context);
+                    showSubtitle(out, text);
+                    setStatus("辨識完成＋雲端翻譯（" + seg.reason
+                            + "定稿，帶前文上下文）｜已辨識 "
+                            + deviceFinalCount + " 句\n" + diagLine());
+                } catch (Exception e) {
+                    if (fallbackIdx() == 2) {
+                        showSubtitle(text, "");
+                        setStatus("雲端翻譯失敗，顯示原文：" + e.getMessage());
+                    } else {
+                        translateDeviceMlKit(text, finalAt, detectedBase);
+                    }
+                }
+            });
+            return;
+        }
+        translateDeviceMlKit(text, finalAt, detectedBase);
+    }
+    private void translateDeviceMlKit(String text, long finalAt,
+                                      String detectedBase) {
         String base = sourceBase();
         if ("auto".equals(base)) base = detectedBase != null ? detectedBase : detectSourceBase(text);
         String srcMl = mlLang(base), tgtMl = mlLang(targetLang());
@@ -9256,7 +9671,8 @@ public class MainActivity extends Activity {
         requestPlaybackFocus();
         startPlaybackGuard();
         updateMainButton();
-        micInfo.setText("麥克風：收音中（每約 5 秒送一塊到" + backendName() + "）");
+        micInfo.setText("麥克風：收音中（停頓約 0.8 秒或最長 7 秒送一塊到"
+                + backendName() + "，不強制斷句）");
         recThread = new Thread(this::recordLoop, "mic");
         recThread.start();
     }
@@ -9291,6 +9707,7 @@ public class MainActivity extends Activity {
         ByteArrayOutputStream chunk = new ByteArrayOutputStream();
         long chunkStart = System.currentTimeMillis();
         double chunkRmsSum = 0; int chunkRmsCount = 0;
+        double micSpeechSec = 0, micSilenceSec = 0;
         try {
             while (recording) {
                 int n = rec.read(buf, 0, buf.length);
@@ -9305,14 +9722,24 @@ public class MainActivity extends Activity {
                 chunkRmsSum += rms; chunkRmsCount++;
                 int vol = (int) Math.min(100, rms / 120.0);
                 ui.post(() -> volumeBar.setProgress(vol));
-                if (System.currentTimeMillis() - chunkStart >= 5000) {
+                int sens0 = prefs.getInt("micSensIdx", 1);
+                double gate0 = MIC_SENS_RMS[sens0 >= 0 && sens0 < 3 ? sens0 : 1];
+                if (rms >= gate0) { micSpeechSec += 0.5; micSilenceSec = 0; }
+                else micSilenceSec += 0.5;
+                // v1.6.20 停頓 0.8 秒（兩塊 0.5 秒）或最大 7 秒送辨識，
+                // 不再固定 5 秒強制斷句。
+                long chunkMs = System.currentTimeMillis() - chunkStart;
+                if (chunkMs >= 7000
+                        || (micSpeechSec >= 1.0 && micSilenceSec >= 1.0)) {
                     byte[] pcm = chunk.toByteArray();
                     double avgRms = chunkRmsCount > 0 ? chunkRmsSum / chunkRmsCount : 0;
                     chunk.reset(); chunkStart = System.currentTimeMillis();
                     chunkRmsSum = 0; chunkRmsCount = 0;
+                    double speechSec = micSpeechSec;
+                    micSpeechSec = 0; micSilenceSec = 0;
                     int sens = prefs.getInt("micSensIdx", 1);
                     double gate = MIC_SENS_RMS[sens >= 0 && sens < 3 ? sens : 1];
-                    if (avgRms < gate) {
+                    if (avgRms < gate || speechSec < 0.35) {
                         ui.post(() -> micInfo.setText("麥克風：收音中，這一塊太安靜已跳過"
                                 + "（RMS " + (int) avgRms + "，門檻 " + (int) gate
                                 + "；聽不到可調高靈敏度）"));
@@ -9366,7 +9793,34 @@ public class MainActivity extends Activity {
                         + "ms｜這一塊未辨識到語音（音量太小或無人聲）");
                 return;
             }
-            showSubtitle(translated, text);
+            // 斷句器合併碎片：未完句先顯示原文 partial，定稿整句替換。
+            // 後端已回譯文時以定稿句原文為準顯示對應譯文（單塊對應）。
+            java.util.List<SubtitlePipeline.Segment> segs;
+            synchronized (segmenter) {
+                segs = segmenter.ingest(text, true,
+                        System.currentTimeMillis() / 1000.0);
+                diagSegmentInfo = segmenter.diagnostic();
+            }
+            if (segs.isEmpty()) {
+                String partial;
+                synchronized (segmenter) {
+                    partial = segmenter.partialText();
+                }
+                showSubtitle(SubtitlePipeline.SubtitlePunctuation
+                        .display(partial) + " …", "");
+                scheduleSegmentTick(null);
+            } else {
+                for (SubtitlePipeline.Segment seg : segs) {
+                    diagSegmentInfo = "斷句：" + seg.reason + "定稿（等待約 "
+                            + String.format("%.1f", seg.waitedSeconds)
+                            + " 秒）";
+                    if (seg.text.equals(text) && !translated.isEmpty())
+                        showSubtitle(translated, seg.text);
+                    else
+                        translateDeviceSentence(seg,
+                                System.currentTimeMillis(), null);
+                }
+            }
             setStatus("來源：麥克風｜後端：" + backendName()
                     + "｜延遲約 " + ms + "ms｜目標：" + LANG_NAMES[langSpinner.getSelectedItemPosition()]);
         } catch (Exception e) {
@@ -9390,6 +9844,12 @@ public class MainActivity extends Activity {
     }
 
     private String[] transcribeOpenAI(byte[] wav) throws Exception {
+        String text = sttOpenAI(wav);
+        if (text.isEmpty()) return new String[]{"", ""};
+        return new String[]{text, translateOpenAI(text)};
+    }
+    /** 只做語音轉文字（①辨識），不翻譯。 */
+    private String sttOpenAI(byte[] wav) throws Exception {
         String sttBase = prefs.getString("sttEndpoint", "").replaceAll("/+$", "");
         String boundary = "----ailt" + System.currentTimeMillis();
         HttpURLConnection c = open(sttBase + "/audio/transcriptions", "POST",
@@ -9410,26 +9870,14 @@ public class MainActivity extends Activity {
         o.write(wav, 0, wav.length);
         writeStr(o, "\r\n--" + boundary + "--\r\n");
         JSONObject d = sendBytes(c, o.toByteArray());
-        String text = d.optString("text", "").trim();
-        if (text.isEmpty()) return new String[]{"", ""};
-        return new String[]{text, translateOpenAI(text)};
+        return d.optString("text", "").trim();
     }
 
     private String translateOpenAI(String text) throws Exception {
-        return cloudWithRetry(() -> {
-            String base = prefs.getString("trEndpoint", "");
-            String langName = LANG_NAMES[langSpinner.getSelectedItemPosition()];
-            JSONObject body = new JSONObject();
-            body.put("model", prefs.getString("trModel", "gpt-4o-mini"));
-            body.put("temperature", cloudTemp());
-            JSONArray msgs = new JSONArray();
-            msgs.put(new JSONObject().put("role", "system").put("content",
-                    "你是即時字幕翻譯。把使用者給的直播字幕翻成" + langName
-                            + "，只輸出譯文，不要解釋、不要加引號。"));
-            msgs.put(new JSONObject().put("role", "user").put("content", text));
-            body.put("messages", msgs);
-            return sendChat(base, prefs.getString("trKey", ""), body, true);
-        }, text.length());
+        // v1.6.20 統一走 cloudTranslateKind：字幕 prompt＋繁體台灣後處理
+        return cloudTranslateKind(text, targetLang(),
+                LANG_NAMES[langSpinner.getSelectedItemPosition()],
+                "subtitle", null);
     }
 
     private void testConnection() {
@@ -9562,12 +10010,18 @@ public class MainActivity extends Activity {
             // 下載前只推薦一個並明示大小與理由，避免默默下載兩個才發現選錯
             String reason = recommendationReason(sourceBase());
             new AlertDialog.Builder(this)
-                .setTitle("下載 " + pack.shortName + " 模型？")
-                .setMessage("大小約 " + pack.sizeText() + "（建議 Wi-Fi）。\n" + reason
+                .setTitle("下載語音辨識模型 " + pack.shortName + "？")
+                .setMessage("這是①語音轉文字用的辨識模型，不是翻譯模型。"
+                    + "大小約 " + pack.sizeText() + "（建議 Wi-Fi）。\n" + reason
+                    + "\n②文字翻譯若用雲端（含 Index-Translate）不需下載"
+                    + "模型；官方字幕、聊天/彈幕、搜尋、純文字、圖文翻譯"
+                    + "都不需此模型。已設定雲端辨識 STT 時也可不下載。"
                     + "\n已下載的適用模型會優先沿用，不會重複下載。")
-                .setPositiveButton("下載", (d, w) -> downloadOnnxModelConfirmed(pack, onReady))
+                .setPositiveButton("下載辨識模型", (d, w) -> downloadOnnxModelConfirmed(pack, onReady))
                 .setNegativeButton("先不要", (d, w) ->
-                    setStatus("已取消下載 " + pack.shortName + "。需要時按「下載推薦模型」即可。"))
+                    setStatus("已取消下載語音辨識模型 " + pack.shortName
+                            + "。官方字幕/聊天/搜尋/文字/圖文翻譯仍可用；"
+                            + "需要辨識時按「下載語音辨識模型」或設定雲端辨識。"))
                 .show();
             return;
         }
@@ -9688,11 +10142,41 @@ public class MainActivity extends Activity {
         String langErr = engineLanguageError(engine);
         if (langErr != null) { setStatus(langErr); return; }
         if (!ensureMicPermission(MODE_INTERNAL)) return;
+        if (!modelPackReady(pack) && cloudSttReady()) {
+            // 已設定雲端辨識：不要求下載本地辨識模型
+            setStatus("① 語音轉文字：雲端辨識 STT（"
+                    + hostOf(prefs.getString("sttEndpoint", ""))
+                    + "），不需下載本地模型。② 文字翻譯："
+                    + (cloudEnabledFor("video")
+                            ? "雲端翻譯，不需下載模型。" : "ML Kit 裝置端。")
+                    + "請允許擷取授權…");
+            requestProjection();
+            return;
+        }
         if (!modelPackReady(pack)) {
-            diagEngineState = pack.shortName + " 模型未下載（尚未辨識）";
-            setStatus("首次使用需下載 " + pack.name + "（共 " + pack.sizeText()
-                    + "，建議 Wi-Fi），下載完成後自動繼續授權擷取…");
-            downloadOnnxModel(pack, this::requestProjection);
+            diagEngineState = pack.shortName + " 辨識模型未下載（尚未辨識）";
+            new AlertDialog.Builder(this)
+                .setTitle("影片沒有官方字幕時需要語音辨識")
+                .setMessage("① 語音轉文字目前未就緒：本地辨識模型 "
+                        + pack.shortName + "（約 " + pack.sizeText()
+                        + "）尚未下載，也未設定雲端辨識 STT。\n"
+                        + "② 文字翻譯" + (cloudEnabledFor("video")
+                                ? "已是雲端翻譯，不需下載模型；缺的只有辨識。"
+                                : "用 ML Kit 裝置端。")
+                        + "\n官方字幕、聊天/彈幕、搜尋、純文字、圖文翻譯"
+                        + "不需辨識模型，現在就能用。")
+                .setPositiveButton("下載本地辨識模型", (d, w) ->
+                        downloadOnnxModel(pack, this::requestProjection))
+                .setNeutralButton("設定雲端辨識", (d, w) -> {
+                    setStatus("請在進階設定填雲端辨識 STT 端點/模型/金鑰"
+                            + "並開啟雲端，設定後按開始翻譯即可，"
+                            + "不需下載本地模型。");
+                    toast("到進階設定填辨識 STT");
+                })
+                .setNegativeButton("只看官方字幕/聊天", (d, w) ->
+                    setStatus("未啟動語音辨識。官方字幕（播放器 CC）、"
+                            + "聊天/彈幕翻譯、搜尋與文字/圖文翻譯照常可用。"))
+                .show();
             return;
         }
         requestProjection();
@@ -9765,7 +10249,10 @@ public class MainActivity extends Activity {
         sessionSourceBase = sourceBase();
         final int gen = ++sessionGeneration;
         ModelPack pack = packForEngine(sessionEngine);
-        sessionModel = pack.id;
+        // 本地辨識模型未下載但已設定雲端 STT：雲端辨識，不擋下載
+        sessionCloudStt = !modelPackReady(pack) && cloudSttReady();
+        sessionModel = sessionCloudStt
+                ? "雲端STT:" + prefs.getString("sttModel", "") : pack.id;
         int cores = Runtime.getRuntime().availableProcessors();
         sessionThreads = Math.max(1, Math.min(PERF_THREADS[perfIdx()], cores));
         internalActive = true;
@@ -9779,14 +10266,24 @@ public class MainActivity extends Activity {
         diagEngineState = "模型載入中（" + sessionModel + "）";
         playbackResumeCount = 0; hlsLastPos = -1; hlsStallChecks = 0;
         chunkQueue.clear(); chunkTimeQueue.clear(); streamQueue.clear();
+        synchronized (segmenter) { segmenter.reset(); }
+        diagSegmentInfo = "斷句：等待語音";
         startPlaybackGuard();
         updateMainButton();
         setMicInfo("內部音訊：擷取中（不用麥克風）｜模型 " + sessionModel
                 + "｜" + PERF_NAMES[perfIdx()] + "（實際 " + sessionThreads + " 執行緒）");
-        setStatus("內部音訊翻譯啟動：擷取本 App 播放聲音，" + ENGINE_NAMES[sessionEngine]
-                + "（" + sessionModel + "）裝置辨識＋ML Kit 翻譯（"
-                + sessionThreads + " 執行緒，優先保播放流暢）。"
-                + "\n" + diagLine());
+        setStatus(sessionCloudStt
+                ? "內部音訊翻譯啟動：擷取本 App 播放聲音，①雲端辨識 STT（"
+                        + sessionModel + "，不需下載本地模型）＋②"
+                        + (cloudEnabledFor("video") && !indexTemplateEnabled()
+                                ? "雲端翻譯（不需下載模型）"
+                                : "ML Kit 快速翻譯")
+                        + "。音訊會送到你設定的辨識服務。\n" + diagLine()
+                : "內部音訊翻譯啟動：擷取本 App 播放聲音，"
+                        + ENGINE_NAMES[sessionEngine]
+                        + "（" + sessionModel + "）裝置辨識＋ML Kit 翻譯（"
+                        + sessionThreads + " 執行緒，優先保播放流暢）。"
+                        + "\n" + diagLine());
         preloadModelIfExplicit();
         if (sessionEngine == ENGINE_MOONSHINE && "auto".equals(sessionSourceBase))
             setStatus("Moonshine Base JA 為日文專用模型，來源選自動時假設日文辨識。\n" + diagLine());
@@ -9798,9 +10295,13 @@ public class MainActivity extends Activity {
     private void startRecognizeThread() {
         final int gen = ++recognizeGeneration;
         recognizeThread = new Thread(
-                sessionEngine == ENGINE_ZIPFORMER
-                        ? () -> onlineLoop(gen) : () -> offlineLoop(gen),
-                sessionEngine == ENGINE_ZIPFORMER ? "zipformer" : "onnx-offline");
+                sessionCloudStt ? () -> cloudSttLoop(gen)
+                        : sessionEngine == ENGINE_ZIPFORMER
+                                ? () -> onlineLoop(gen)
+                                : () -> offlineLoop(gen),
+                sessionCloudStt ? "cloud-stt"
+                        : sessionEngine == ENGINE_ZIPFORMER
+                                ? "zipformer" : "onnx-offline");
         recognizeThread.setPriority(Thread.MIN_PRIORITY + 1);
         recognizeThread.start();
     }
@@ -9833,6 +10334,7 @@ public class MainActivity extends Activity {
 
     private void stopInternal() {
         boolean was = internalActive;
+        if (was) flushSegmenter(sessionSourceBase);
         internalActive = false;
         sessionGeneration++; recognizeGeneration++; // 舊執行緒自行退出並釋放 recognizer
         chunkQueue.clear(); chunkTimeQueue.clear(); streamQueue.clear();
@@ -9964,7 +10466,7 @@ public class MainActivity extends Activity {
                     lastDiagUi = now;
                     setMicInfo("內部音訊擷取中｜" + diagLine());
                 }
-                if (sessionEngine == ENGINE_ZIPFORMER) {
+                if (sessionEngine == ENGINE_ZIPFORMER && !sessionCloudStt) {
                     // 真串流：小幀直接餵 online recognizer，不經切塊佇列
                     for (float v : pcm16k) {
                         if (frameFill == 0) { frameStartAt = now; frameSpeech = false; }
@@ -9998,13 +10500,20 @@ public class MainActivity extends Activity {
                 if (speech && speechSeconds <= sec && chunkSpeechStartAt == 0) chunkSpeechStartAt = now;
                 if (speechSeconds > 0) chunk.addAll(pcm16k);
                 double chunkSec = chunk.size() / (double) rate;
-                // v1.5.7 延遲優化：塊長上限 6→4.5 秒、停頓 0.8→0.45 秒即送辨識，
-                // 字幕更早出；降載時拉長切塊減少辨識次數，優先保播放
-                double maxChunk = diagDegraded ? 6.0 : 4.5;
+                // v1.6.20 斷句：停頓約 0.8 秒或最大約 7 秒才送辨識，
+                // 不再 0.45 秒強制切碎句子；定稿後 Segmenter 再合併碎片。
+                double maxChunk = 7.0;
                 double minChunk = diagDegraded ? 3.0 : 2.0;
                 boolean flush = chunkSec >= maxChunk
-                        || (chunkSec >= minChunk && silenceSeconds >= (diagDegraded ? 0.7 : 0.45));
-                if (flush) {
+                        || (chunkSec >= minChunk && silenceSeconds >= 0.8);
+                if (flush && speechSeconds < 0.35) {
+                    // 幻覺把關：近靜音/短暫聲響（如錯誤頁點擊聲）不送
+                    // 辨識，避免無聲產生亂碼字幕。
+                    chunk.clear(); speechSeconds = 0; silenceSeconds = 0;
+                    chunkSpeechStartAt = 0;
+                    diagSkippedChunks++;
+                    diagLastError = "近靜音塊已跳過辨識（防幻覺字幕）";
+                } else if (flush) {
                     float[] samples = new float[chunk.size()];
                     for (int i = 0; i < chunk.size(); i++) samples[i] = chunk.get(i);
                     chunk.clear(); speechSeconds = 0; silenceSeconds = 0;
@@ -10043,6 +10552,59 @@ public class MainActivity extends Activity {
 
     private void sleepQuiet(long ms) {
         try { Thread.sleep(ms); } catch (InterruptedException ignored) {}
+    }
+
+    /** 雲端辨識迴圈：內部音訊切塊送使用者設定的 STT 端點（①辨識），
+     *  原文經斷句器定稿後翻譯（②）。不需下載本地辨識模型。 */
+    private void cloudSttLoop(int gen) {
+        diagEngineState = "雲端辨識 STT（" + sessionModel + "）";
+        setMicInfo("內部音訊：擷取＋雲端辨識中｜" + sessionModel
+                + "｜等待語音…｜" + diagLine());
+        while (internalActive && gen == recognizeGeneration) {
+            float[] samples;
+            try {
+                samples = chunkQueue.poll(500,
+                        java.util.concurrent.TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) { break; }
+            if (samples == null) continue;
+            long[] chunkTimes = chunkTimeQueue.poll();
+            long chunkStartAt = chunkTimes != null ? chunkTimes[0]
+                    : System.currentTimeMillis();
+            byte[] pcm = new byte[samples.length * 2];
+            for (int i = 0; i < samples.length; i++) {
+                int v = Math.max(-32768, Math.min(32767,
+                        (int) (samples[i] * 32768f)));
+                pcm[i * 2] = (byte) (v & 0xff);
+                pcm[i * 2 + 1] = (byte) ((v >> 8) & 0xff);
+            }
+            long t0 = System.currentTimeMillis();
+            try {
+                String text = cleanRepetition(sttOpenAI(toWav(pcm, 16000))
+                        .replaceAll("\\[[^\\]]*\\]", "").trim());
+                long ms = System.currentTimeMillis() - t0;
+                diagLastChunkMs = ms;
+                diagLastChars = text.length();
+                diagTotalChars += text.length();
+                internalChunkCount++;
+                if (text.isEmpty()) {
+                    setStatus("內部音訊｜雲端辨識第 " + internalChunkCount
+                            + " 塊未辨識到語音｜耗時 " + ms + "ms\n"
+                            + diagLine());
+                    continue;
+                }
+                deviceFinalCount++;
+                setMicInfo("內部音訊：擷取＋雲端辨識中｜第 "
+                        + internalChunkCount + " 塊耗時 " + ms + "ms\n"
+                        + diagLine());
+                translateDevice(text, chunkStartAt, null);
+            } catch (Exception e) {
+                diagLastError = "雲端辨識失敗：" + e.getMessage();
+                setStatus("雲端辨識 STT 失敗：" + e.getMessage()
+                        + "（檢查辨識端點/模型/金鑰；或下載本地辨識模型）\n"
+                        + diagLine());
+                sleepQuiet(1000);
+            }
+        }
     }
 
     private void offlineLoop(int gen) {
