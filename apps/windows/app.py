@@ -13,9 +13,13 @@ from pathlib import Path
 BASE = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("AILT_DATA_DIR", BASE / "data"))
 TOOLS = BASE / "tools"
-VERSION = "1.6.2"
+VERSION = "1.6.3"
 SETTINGS_VERSION = 6
 CHANGELOG = [
+    {"version": "1.6.3", "date": "2026-12-20",
+     "items": ["同步 Android v1.6.15：Twitch 搜尋兩層——免金鑰公開目錄備援（精確頻道 user(login)／精確分類 game(name) 直播＋熱門與中／日／英／韓目錄首頁關鍵字過濾，明講非全站搜尋、零結果誠實提示並給官方登入引導入口）；searchFor 已被 integrity check 擋下，不偽造 integrity、不冒充登入、不繞驗證",
+               "Twitch 官方登入（裝置代碼 device code，免 secret、免 redirect）：搜尋頁未設定時直接給逐步引導（註冊應用程式→複製 Client ID→貼回→twitch.tv/activate 輸入代碼），一般用戶照步驟做；登入後官方 Helix search/channels（live_only＋分頁 cursor）全站搜尋，token 與聊天發言共用、scope 最小只取 user:write:chat",
+               "token 只存本機 data/twitch_auth.json（Windows 以 DPAPI 加密、非 Windows 權限限制檔案並明示），不進設定匯出、畫面不顯示 token，登出清除並向 Twitch 撤銷；舊版 Client ID/Secret（client credentials）備援保留"]},
     {"version": "1.6.2", "date": "2026-12-20",
      "items": ["同步 Android v1.6.14：翻譯字幕隱藏開關——播放器左上角明顯「字幕：開/關」＋播放器下方同步按鈕，記住偏好（設定 subtitle_visible），本頁全螢幕也能切；隱藏只藏字幕疊加，聊天不受影響。用 YouTube 播放器內全螢幕時疊加在跨來源 iframe 外、無法顯示或切換，請用本頁全螢幕按鈕（誠實標示）",
                "頁面順序以觀眾體感重排：四入口（順序不變）→直播連結→播放器（首屏可見）→開始翻譯/字幕開關緊鄰播放器→聊天→搜尋（預設收合，播放後自動收合並捲到播放器）→字幕顯示/逐字稿；設定仍在上方導覽最後",
@@ -1635,6 +1639,221 @@ def cdp_fetch_html(endpoint, url, wait_s=8):
         try: ws.sock.close()
         except Exception: pass
 
+# ---------- v1.6.3 Twitch 官方登入（同步 Android v1.6.15） ----------
+# 裝置代碼（device code）流程：免 client secret、免 redirect URI，適合
+# Windows 本地版——使用者在瀏覽器開 twitch.tv/activate 輸入代碼授權。
+# scope 最小只取 user:write:chat（與 Android 共用同一顆 token 語意：
+# 官方 Helix 搜尋不需要額外 scope，同一 token 之後也可供登入發言）。
+# 不內建共用 Client ID：使用者自建免費應用程式逐步引導填入。
+# token 只存本機 data/twitch_auth.json，不進設定匯出、畫面不顯示；
+# Windows 以 DPAPI（CryptProtectData，綁目前使用者帳號）加密保存，
+# 非 Windows 無 DPAPI 時以權限限制（0600）檔案保存並在狀態明示，不假裝加密。
+TWITCH_SCOPE = "user:write:chat"
+TWITCH_GQL_CLIENT_ID = "kimne78kx3ncx6brgo4mv6wki5h1ko"  # Twitch 網頁公開識別（非使用者憑證，只讀公開目錄）
+_twitch_device_pending = {}  # device_code 只放記憶體，不落盤、不回傳前端
+
+def _dpapi(data: bytes, protect: bool):
+    """Windows DPAPI 加/解密；非 Windows 或失敗回 None。"""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+        class Blob(ctypes.Structure):
+            _fields_ = [("cbData", wintypes.DWORD),
+                        ("pbData", ctypes.POINTER(ctypes.c_char))]
+        buf = ctypes.create_string_buffer(data, len(data))
+        src = Blob(len(data), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char)))
+        dst = Blob()
+        fn = (ctypes.windll.crypt32.CryptProtectData if protect
+              else ctypes.windll.crypt32.CryptUnprotectData)
+        if not fn(ctypes.byref(src), None, None, None, None, 0, ctypes.byref(dst)):
+            return None
+        try:
+            return ctypes.string_at(dst.pbData, dst.cbData)
+        finally:
+            ctypes.windll.kernel32.LocalFree(dst.pbData)
+    except Exception:
+        return None
+
+def twitch_auth_path():
+    return DATA / "twitch_auth.json"
+
+def save_twitch_token(resp, client_id, old_refresh="", login=""):
+    tok = {"access": resp.get("access_token", ""),
+           "refresh": resp.get("refresh_token") or old_refresh or "",
+           "expires_at": time.time() + float(resp.get("expires_in") or 0),
+           "scope": " ".join(resp.get("scope") or [TWITCH_SCOPE]),
+           "client_id": client_id, "login": login}
+    DATA.mkdir(parents=True, exist_ok=True)
+    raw = json.dumps(tok).encode()
+    enc = _dpapi(raw, True)
+    if enc is not None:
+        payload = {"storage": "dpapi", "data": base64.b64encode(enc).decode()}
+    else:
+        payload = {"storage": "file", "data": tok}
+    p = twitch_auth_path()
+    p.write_text(json.dumps(payload), encoding="utf-8")
+    try:
+        os.chmod(p, 0o600)
+    except Exception:
+        pass
+    return tok
+
+def load_twitch_token():
+    p = twitch_auth_path()
+    if not p.exists():
+        return None
+    try:
+        payload = json.loads(p.read_text(encoding="utf-8"))
+        if payload.get("storage") == "dpapi":
+            raw = _dpapi(base64.b64decode(payload["data"]), False)
+            return json.loads(raw.decode()) if raw else None
+        tok = payload.get("data")
+        return tok if isinstance(tok, dict) and tok.get("access") else None
+    except Exception:
+        return None
+
+def clear_twitch_token():
+    try:
+        twitch_auth_path().unlink()
+    except Exception:
+        pass
+
+def twitch_auth_status(cfg):
+    """登入狀態（永不含 token 本身）。configured=已填 Client ID。"""
+    cid = (cfg.get("twitch_id") or "").strip()
+    tok = load_twitch_token()
+    logged = bool(tok and cid and tok.get("client_id") == cid)
+    storage = ""
+    if tok:
+        try:
+            storage = json.loads(twitch_auth_path().read_text(
+                encoding="utf-8")).get("storage", "")
+        except Exception:
+            storage = ""
+    return {"configured": bool(cid), "logged_in": logged,
+            "login": (tok or {}).get("login", "") if logged else "",
+            "scope": TWITCH_SCOPE,
+            "storage": ("Windows DPAPI 加密" if storage == "dpapi"
+                        else "本機檔案（權限限制；此系統無 DPAPI）" if storage
+                        else ""),
+            "note": ("已登入：Twitch 搜尋走官方 Helix 全站搜尋（可分頁）。"
+                     if logged else
+                     "已填 Client ID、尚未登入：按「登入 Twitch」用裝置代碼授權。"
+                     if cid else
+                     "尚未設定：免金鑰公開目錄可先用（非全站搜尋）；"
+                     "完成官方登入設定後可全站搜尋。")}
+
+def _http_form(url, fields, timeout=30):
+    body = urllib.parse.urlencode(fields).encode()
+    req = urllib.request.Request(url, data=body, headers={
+        "Content-Type": "application/x-www-form-urlencoded",
+        "User-Agent": "AILiveTranslate/" + VERSION})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, json.loads(r.read().decode("utf-8", "ignore") or "{}")
+    except urllib.error.HTTPError as e:
+        try:
+            return e.code, json.loads(e.read().decode("utf-8", "ignore") or "{}")
+        except Exception:
+            return e.code, {}
+
+def _twitch_auth_error(code, resp):
+    msg = (resp or {}).get("message", "")
+    if "invalid client" in msg.lower() or code in (400, 401):
+        return ("Twitch 拒絕這組 Client ID（" + (msg or f"HTTP {code}") +
+                "）。下一步：核對 Client ID 是複製自你自己註冊的應用程式"
+                "（約 30 個英數字、不要貼到 Secret），再重新登入。")
+    return f"Twitch 登入失敗（HTTP {code} {msg}）。下一步：確認網路後重新登入。"
+
+def twitch_device_start(cfg, client_id=""):
+    cid = (client_id or cfg.get("twitch_id") or "").strip()
+    if not cid:
+        raise RuntimeError("尚未填 Client ID：請先照逐步引導註冊應用程式並貼回 Client ID。")
+    code, resp = _http_form("https://id.twitch.tv/oauth2/device",
+                            {"client_id": cid, "scopes": TWITCH_SCOPE})
+    if code != 200 or not resp.get("device_code"):
+        raise RuntimeError(_twitch_auth_error(code, resp))
+    _twitch_device_pending.clear()
+    _twitch_device_pending.update(
+        device_code=resp["device_code"], client_id=cid,
+        interval=max(5, int(resp.get("interval") or 5)),
+        deadline=time.time() + float(resp.get("expires_in") or 1800))
+    return {"user_code": resp.get("user_code", ""),
+            "verification_uri": resp.get("verification_uri")
+            or "https://www.twitch.tv/activate",
+            "expires_in": int(resp.get("expires_in") or 1800),
+            "interval": _twitch_device_pending["interval"],
+            "scope": TWITCH_SCOPE}
+
+def twitch_device_poll(cfg):
+    pend = _twitch_device_pending
+    if not pend:
+        return {"status": "idle", "error": "沒有進行中的登入：請按「登入 Twitch」重新開始。"}
+    if time.time() > pend["deadline"]:
+        _twitch_device_pending.clear()
+        return {"status": "expired",
+                "error": "登入代碼已過期。下一步：按「登入 Twitch」取得新代碼再授權。"}
+    code, resp = _http_form(
+        "https://id.twitch.tv/oauth2/token",
+        {"client_id": pend["client_id"], "device_code": pend["device_code"],
+         "grant_type": "urn:ietf:params:oauth:grant-type:device_code"})
+    if code == 200 and resp.get("access_token"):
+        cid = pend["client_id"]
+        _twitch_device_pending.clear()
+        login = _twitch_fetch_login(cid, resp["access_token"])
+        save_twitch_token(resp, cid, login=login)
+        return {"status": "done", "login": login,
+                "auth": twitch_auth_status({**cfg, "twitch_id": cid})}
+    msg = (resp or {}).get("message", "")
+    if "authorization_pending" in msg or "slow_down" in msg:
+        return {"status": "pending", "interval": pend["interval"]}
+    _twitch_device_pending.clear()
+    return {"status": "error", "error": _twitch_auth_error(code, resp)}
+
+def _twitch_fetch_login(client_id, access):
+    try:
+        d = _http_json("https://api.twitch.tv/helix/users", headers={
+            "Client-Id": client_id, "Authorization": "Bearer " + access})
+        data = d.get("data") or []
+        return data[0].get("login", "") if data else ""
+    except Exception:
+        return ""
+
+def valid_twitch_access_token(cfg):
+    """有效 access token（過期自動 refresh）；未登入/Client ID 不符回 None。"""
+    cid = (cfg.get("twitch_id") or "").strip()
+    tok = load_twitch_token()
+    if not tok or not cid or tok.get("client_id") != cid:
+        return None
+    if float(tok.get("expires_at") or 0) > time.time() + 60:
+        return tok.get("access") or None
+    if not tok.get("refresh"):
+        return None
+    code, resp = _http_form("https://id.twitch.tv/oauth2/token",
+                            {"client_id": cid, "refresh_token": tok["refresh"],
+                             "grant_type": "refresh_token"})
+    if code != 200 or not resp.get("access_token"):
+        raise RuntimeError("Twitch 登入已失效（refresh 失敗）。"
+                           "下一步：到搜尋卡重新登入 Twitch。")
+    save_twitch_token(resp, cid, old_refresh=tok["refresh"],
+                      login=tok.get("login", ""))
+    return resp["access_token"]
+
+def twitch_logout(cfg):
+    tok = load_twitch_token()
+    cid = (cfg.get("twitch_id") or "").strip()
+    if tok and cid and tok.get("access"):
+        try:  # 向 Twitch 撤銷（best effort，失敗仍清除本機）
+            _http_form("https://id.twitch.tv/oauth2/revoke",
+                       {"client_id": cid, "token": tok["access"]}, timeout=10)
+        except Exception:
+            pass
+    clear_twitch_token()
+    _twitch_device_pending.clear()
+    return twitch_auth_status(cfg)
+
 # ---------- 搜尋三層 ----------
 def search_ytdlp(query, platform, live_only, sort):
     yt = find_tool("yt-dlp")
@@ -1699,21 +1918,187 @@ def search_official(query, platform, live_only, sort, cfg):
                  "live": i["snippet"].get("liveBroadcastContent") == "live", "viewers": "",
                  "thumbnail": i["snippet"]["thumbnails"]["medium"]["url"],
                  "url": f"https://www.youtube.com/watch?v={i['id']['videoId']}"} for i in d.get("items", [])]
+    results, _cursor = search_twitch_official_cc(query, live_only, cfg)
+    return results
+
+def _twitch_result(login, channel, title, live, viewers_count=-1, game="",
+                   thumbnail=""):
+    meta_parts = ["🔴直播中"] if live else ["未開播"]
+    if live and viewers_count is not None and viewers_count >= 0:
+        meta_parts.append(f"{viewers_count} 人正在收看")
+    if game:
+        meta_parts.append(game)
+    return {"platform": "twitch", "id": login,
+            "title": title or channel or login, "channel": channel or login,
+            "live": bool(live),
+            "viewers": (f"{viewers_count} 人正在收看"
+                        if live and viewers_count is not None
+                        and viewers_count >= 0 else ""),
+            "viewers_count": viewers_count if viewers_count is not None else -1,
+            "age_minutes": -1, "meta": "・".join(meta_parts),
+            "thumbnail": thumbnail, "url": f"https://www.twitch.tv/{login}"}
+
+def parse_twitch_directory(resp, filter_kw=""):
+    """公開目錄 streams/game streams edges 解析（與 Android SearchCore 同語意）。
+    filter_kw 非空時只留標題/頻道/login/分類含關鍵字者（目錄首頁過濾）。"""
+    data = (resp or {}).get("data") or {}
+    holder = data.get("streams")
+    if holder is None and isinstance(data.get("game"), dict):
+        holder = data["game"].get("streams")
+    edges = (holder or {}).get("edges") or []
+    kw = (filter_kw or "").strip().lower()
+    results, seen = [], set()
+    for edge in edges:
+        node = (edge or {}).get("node") or {}
+        bc = node.get("broadcaster") or {}
+        login = bc.get("login") or ""
+        if not login or login in seen:
+            continue
+        seen.add(login)
+        channel = bc.get("displayName") or login
+        title = node.get("title") or ""
+        game = ((node.get("game") or {}).get("displayName") or "")
+        if kw and kw not in (title + " " + channel + " " + login + " "
+                             + game).lower():
+            continue
+        results.append(_twitch_result(login, channel, title, True,
+                                      node.get("viewersCount", -1), game))
+    return results
+
+def parse_twitch_user(resp, live_only):
+    """精確頻道 user(login:) 解析：關鍵字剛好是頻道 login 時命中。"""
+    user = ((resp or {}).get("data") or {}).get("user")
+    if not user or not user.get("login"):
+        return []
+    stream = user.get("stream")
+    live = stream is not None
+    if live_only and not live:
+        return []
+    if live:
+        return [_twitch_result(
+            user["login"], user.get("displayName") or user["login"],
+            stream.get("title") or "", True,
+            stream.get("viewersCount", -1),
+            ((stream.get("game") or {}).get("displayName") or ""))]
+    return [_twitch_result(user["login"],
+                           user.get("displayName") or user["login"],
+                           "", False)]
+
+def parse_twitch_helix(resp, live_only):
+    """官方 Helix search/channels 解析，回傳 (results, cursor)。"""
+    results = []
+    for i in (resp or {}).get("data") or []:
+        login = i.get("broadcaster_login") or ""
+        if not login:
+            continue
+        live = bool(i.get("is_live"))
+        if live_only and not live:
+            continue
+        results.append(_twitch_result(
+            login, i.get("display_name") or login, i.get("title") or "",
+            live, -1, i.get("game_name") or "",
+            i.get("thumbnail_url") or ""))
+    cursor = ((resp or {}).get("pagination") or {}).get("cursor") or ""
+    return results, cursor
+
+def twitch_gql(query, variables=None):
+    """公開目錄 GraphQL（只讀公開目錄；searchFor 已被 integrity check 擋下，
+    不偽造 integrity、不冒充登入、不繞驗證，改用目錄查詢）。"""
+    body = {"query": query}
+    if variables is not None:
+        body["variables"] = variables
+    req = urllib.request.Request(
+        "https://gql.twitch.tv/gql", data=json.dumps(body).encode(),
+        headers={"Client-Id": TWITCH_GQL_CLIENT_ID,
+                 "Content-Type": "application/json",
+                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                 "AppleWebKit/537.36 (KHTML, like Gecko) "
+                 "Chrome/131.0 Safari/537.36"})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return json.loads(r.read().decode("utf-8", "ignore"))
+
+def search_twitch_directory(query, live_only):
+    """免金鑰公開目錄備援（同步 Android v1.6.15）：精確頻道 user(login)＋
+    精確分類 game(name) 直播＋熱門/中文/日文/英文/韓文目錄首頁（各 30）
+    關鍵字過濾。非全站搜尋，呼叫端明講；零結果誠實回空清單。"""
+    found, errors = {}, []
+    login_kw = query.strip().lower()
+    if re.fullmatch(r"[a-z0-9_]{3,25}", login_kw):
+        try:
+            resp = twitch_gql(
+                "query($login:String!){user(login:$login){login displayName "
+                "stream{title viewersCount game{displayName}}}}",
+                {"login": login_kw})
+            for r in parse_twitch_user(resp, live_only):
+                found[r["id"]] = r
+        except Exception as e:
+            errors.append(f"精確頻道：{e}")
+    try:
+        resp = twitch_gql(
+            "query($name:String!){game(name:$name){streams(first:30)"
+            "{edges{node{title viewersCount broadcaster{login displayName} "
+            "game{displayName}}}}}}", {"name": query})
+        for r in parse_twitch_directory(resp):
+            found.setdefault(r["id"], r)
+    except Exception as e:
+        errors.append(f"精確分類：{e}")
+    for lang in ("", "ZH", "JA", "EN", "KO"):
+        q = ("query{streams(first:30"
+             + ("" if not lang else f",options:{{languages:[{lang}]}}")
+             + "){edges{node{title viewersCount "
+             "broadcaster{login displayName} game{displayName}}}}}")
+        try:
+            resp = twitch_gql(q)
+            for r in parse_twitch_directory(resp, query):
+                found.setdefault(r["id"], r)
+        except Exception as e:
+            errors.append(f"目錄{lang or '熱門'}：{e}")
+    if not found and len(errors) >= 6:
+        raise RuntimeError("Twitch 公開目錄連不上（" + "；".join(errors[:2])
+                           + "）。下一步：確認網路，或完成官方登入用 Helix 搜尋。")
+    return list(found.values())
+
+def _helix_search_channels(query, live_only, client_id, token, cursor=None):
+    url = ("https://api.twitch.tv/helix/search/channels?query="
+           + urllib.parse.quote(query)
+           + "&live_only=" + ("true" if live_only else "false")
+           + "&first=20"
+           + ("&after=" + urllib.parse.quote(cursor) if cursor else ""))
+    req = urllib.request.Request(url, headers={
+        "Client-Id": client_id, "Authorization": "Bearer " + token,
+        "User-Agent": "AILiveTranslate/" + VERSION})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            resp = json.loads(r.read().decode("utf-8", "ignore"))
+    except urllib.error.HTTPError as e:
+        if e.code == 401:
+            raise RuntimeError("Twitch 登入已失效（HTTP 401）。"
+                               "下一步：到搜尋卡重新登入 Twitch。")
+        raise RuntimeError(f"Twitch 官方搜尋失敗（HTTP {e.code}）。"
+                           "下一步：稍後重試，或重新登入。")
+    return parse_twitch_helix(resp, live_only)
+
+def search_twitch_helix(query, live_only, cfg, cursor=None):
+    """官方登入 Helix 搜尋（共用登入 token，live_only＋分頁 cursor）。"""
+    token = valid_twitch_access_token(cfg)
+    if not token:
+        raise RuntimeError("尚未登入 Twitch：請先照搜尋卡逐步引導完成官方登入。")
+    return _helix_search_channels(query, live_only,
+                                  (cfg.get("twitch_id") or "").strip(),
+                                  token, cursor)
+
+def search_twitch_official_cc(query, live_only, cfg, cursor=None):
+    """舊版備援：Client ID/Secret（client credentials）官方搜尋。
+    新設定建議改用裝置代碼登入（免 secret）；已填 Secret 者保留可用。"""
     if not (cfg.get("twitch_id") and cfg.get("twitch_secret")):
         raise RuntimeError("未設定 Twitch Client ID/Secret")
-    tok = _http_json("https://id.twitch.tv/oauth2/token", data=None, headers={}) if False else None
-    body = urllib.parse.urlencode({"client_id": cfg["twitch_id"], "client_secret": cfg["twitch_secret"],
-                                   "grant_type": "client_credentials"}).encode()
-    req = urllib.request.Request("https://id.twitch.tv/oauth2/token", data=body)
-    with urllib.request.urlopen(req, timeout=30) as r:
-        token = json.loads(r.read())["access_token"]
-    d = _http_json("https://api.twitch.tv/helix/search/channels?live_only=" + ("true" if live_only else "false") +
-                   "&query=" + urllib.parse.quote(query),
-                   headers={"Client-Id": cfg["twitch_id"], "Authorization": "Bearer " + token})
-    return [{"platform": "twitch", "id": i["broadcaster_login"], "title": i.get("title", ""),
-             "channel": i.get("display_name", ""), "live": bool(i.get("is_live")), "viewers": "",
-             "thumbnail": i.get("thumbnail_url", ""), "url": f"https://www.twitch.tv/{i['broadcaster_login']}"}
-            for i in d.get("data", [])]
+    code, resp = _http_form("https://id.twitch.tv/oauth2/token", {
+        "client_id": cfg["twitch_id"], "client_secret": cfg["twitch_secret"],
+        "grant_type": "client_credentials"})
+    if code != 200 or not resp.get("access_token"):
+        raise RuntimeError(_twitch_auth_error(code, resp))
+    return _helix_search_channels(query, live_only, cfg["twitch_id"],
+                                  resp["access_token"], cursor)
 
 def search_youtube_innertube(query, live_only, sort, continuation=None, api_key="", client_version=""):
     """免金鑰 YouTube 搜尋（自寫最小 Innertube，與 Android v1.6.13 同路線，不碰 GPL）：
@@ -1753,11 +2138,10 @@ def search_youtube_innertube(query, live_only, sort, continuation=None, api_key=
 
 def do_search(query, platform, live_only, sort, cfg, continuation=None, api_key="", client_version=""):
     attempts = []
+    if platform == "twitch":
+        return _do_search_twitch(query, live_only, sort, cfg, continuation)
     if continuation:
         # 下一頁只走免金鑰 Innertube continuation；失效明講，不退回第一頁假裝下一頁
-        if platform != "youtube":
-            return {"results": [], "engine": None, "attempts": attempts, "continuation": "",
-                    "error": "Twitch 免金鑰搜尋沒有下一頁；請換關鍵字，或在設定填 Twitch Client ID/Secret 用官方 API。"}
         try:
             page = search_youtube_innertube(query, live_only, sort, continuation,
                                             api_key, client_version)
@@ -1768,12 +2152,10 @@ def do_search(query, platform, live_only, sort, cfg, continuation=None, api_key=
             return {"results": [], "engine": None, "attempts": [f"免金鑰 Innertube 下一頁：{e}"],
                     "continuation": "",
                     "error": "下一頁載入失敗（continuation 可能已失效）。請重新搜尋，或直接貼直播連結。"}
-    layers = []
-    if platform == "youtube":
-        layers.append(("免金鑰 Innertube", lambda: _innertube_layer(query, live_only, sort)))
-    layers += [("yt-dlp", lambda: (search_ytdlp(query, platform, live_only, sort), "yt-dlp", {})),
-               ("無頭瀏覽器", lambda: (*search_headless(query, platform, live_only, sort, cfg), {})),
-               ("官方 API", lambda: (search_official(query, platform, live_only, sort, cfg), "官方 API", {}))]
+    layers = [("免金鑰 Innertube", lambda: _innertube_layer(query, live_only, sort)),
+              ("yt-dlp", lambda: (search_ytdlp(query, platform, live_only, sort), "yt-dlp", {})),
+              ("無頭瀏覽器", lambda: (*search_headless(query, platform, live_only, sort, cfg), {})),
+              ("官方 API", lambda: (search_official(query, platform, live_only, sort, cfg), "官方 API", {}))]
     for name, fn in layers:
         try:
             results, engine, extra = fn()
@@ -1787,6 +2169,72 @@ def do_search(query, platform, live_only, sort, cfg, continuation=None, api_key=
             attempts.append(f"{name}：{e}")
     return {"results": [], "engine": None, "attempts": attempts, "continuation": "",
             "error": "搜尋都沒有結果（各層原因如下）。請換關鍵字，或直接貼直播連結；不會顯示假結果。"}
+
+def _do_search_twitch(query, live_only, sort, cfg, continuation=None):
+    """Twitch 兩層（同步 Android v1.6.15）：已官方登入走 Helix 全站搜尋
+    （live_only＋分頁）；未登入走免金鑰公開目錄備援（非全站搜尋、無下一頁、
+    零結果誠實提示＋引導入口）。舊版 Client ID/Secret 備援居中保留。
+    官方層失敗時退回目錄並在 attempts/note 明講，不無聲切換、不假裝結果。"""
+    auth = twitch_auth_status(cfg)
+    attempts = []
+    official = None
+    if auth["logged_in"]:
+        official = ("官方 Helix（你的 Client ID 登入）",
+                    lambda cur: search_twitch_helix(query, live_only, cfg, cur))
+    elif cfg.get("twitch_id") and cfg.get("twitch_secret"):
+        official = ("官方 API（Client ID/Secret）",
+                    lambda cur: search_twitch_official_cc(query, live_only, cfg, cur))
+    if continuation:
+        if not official:
+            return {"results": [], "engine": None, "attempts": attempts,
+                    "continuation": "", "twitch_auth": auth, "guide": True,
+                    "error": "免金鑰公開目錄搜尋沒有下一頁。下一步：完成 Twitch "
+                             "官方登入設定（搜尋卡逐步引導）後可用官方搜尋分頁，"
+                             "或換關鍵字重搜。"}
+        try:
+            results, cursor = official[1](continuation)
+            return {"results": sort_search_results(results, sort),
+                    "engine": official[0] + "（下一頁）", "attempts": attempts,
+                    "continuation": cursor, "twitch_auth": auth}
+        except Exception as e:
+            return {"results": [], "engine": None,
+                    "attempts": [f"{official[0]} 下一頁：{e}"],
+                    "continuation": "", "twitch_auth": auth, "guide": True,
+                    "error": "下一頁載入失敗（登入可能過期或 cursor 失效）。"
+                             "下一步：重新搜尋，或重新登入 Twitch。"}
+    if official:
+        try:
+            results, cursor = official[1](None)
+            note = ("" if results else
+                    "官方搜尋沒有找到符合的頻道（這是全站搜尋結果）。"
+                    "下一步：換關鍵字" + ("、關閉「只看直播」" if live_only else "") + "。")
+            return {"results": sort_search_results(results, sort),
+                    "engine": official[0], "attempts": attempts,
+                    "continuation": cursor, "note": note, "twitch_auth": auth}
+        except Exception as e:
+            attempts.append(f"{official[0]}：{e}")
+    try:
+        results = search_twitch_directory(query, live_only)
+    except Exception as e:
+        attempts.append(f"免金鑰公開目錄：{e}")
+        return {"results": [], "engine": None, "attempts": attempts,
+                "continuation": "", "twitch_auth": auth, "guide": True,
+                "error": "Twitch 搜尋失敗（各層原因如下），這不代表沒有結果。"
+                         "下一步：完成官方登入設定後用官方搜尋，或直接貼直播連結。"}
+    engine = "免金鑰公開目錄（非全站搜尋；完整搜尋請完成 Twitch 官方登入）"
+    if results:
+        note = "這是公開目錄備援結果（精確頻道/分類＋熱門與中日英韓目錄首頁過濾），不是全站搜尋。"
+        if attempts:
+            note = "官方層失敗已退回公開目錄：" + "；".join(attempts) + "。" + note
+        return {"results": sort_search_results(results, sort), "engine": engine,
+                "attempts": attempts, "continuation": "", "note": note,
+                "twitch_auth": auth, "guide": not auth["logged_in"]}
+    return {"results": [], "engine": engine, "attempts": attempts,
+            "continuation": "", "twitch_auth": auth, "guide": True,
+            "error": "免金鑰公開目錄沒找到「" + query + "」：這不是全站搜尋，"
+                     "只查精確頻道/分類與熱門、中、日、英、韓目錄首頁，"
+                     "找不到不代表 Twitch 上沒有。下一步：換頻道英文 ID 或分類名、"
+                     "關閉「只看直播」，或完成下方 Twitch 官方登入設定做全站搜尋。"}
 
 def _innertube_layer(query, live_only, sort):
     page = search_youtube_innertube(query, live_only, sort)
@@ -2530,6 +2978,7 @@ def feature_status(cfg):
                  "note": "公開聊天免登入免金鑰（YouTube 自寫最小 Innertube、Twitch 匿名 IRC 唯讀）；"
                          "會員限定/私人/關閉聊天讀不到，不繞限制。Twitch 置頂訊息不經匿名 IRC 傳送，"
                          "無法顯示置頂標記；YouTube 置頂/Super Chat/會員/版主可解析並優先翻譯。"},
+        "twitch_auth": twitch_auth_status(cfg),
         "changelog": CHANGELOG,
         "ocr": ocr_status(cfg),
         "mic_note": "瀏覽器麥克風通常只在 localhost 或 https 可用；用區網 http 開啟時可能被瀏覽器封鎖，"
@@ -3820,7 +4269,8 @@ class ChatPipeline:
                                "seek_available": bool(self.replay_seek_cont)},
                     "send": {"copy": True, "copy_and_open_official": True,
                              "login_send": False,
-                             "login_send_note": "登入發言本版未內建（不內建共用 Client ID）；"
+                             "login_send_note": "登入發言本版未內建（Twitch 官方登入已可用於搜尋、"
+                                                "token 共用，但直接發言尚未接上）；"
                                                 "請用複製譯文貼到官方平台，或用瀏覽器插件發言。"},
                     "stats": stats, "next": self.rev}
     def messages_since(self, cursor):
@@ -4025,8 +4475,9 @@ input,select,textarea{scroll-margin-bottom:45vh;font-size:16px}
   <details><summary>發言（把你的話翻好送進聊天室）</summary>
    <p class="mut">三條路分清楚：<b>①複製譯文</b>（免登入，自己貼到官方聊天室）；
    <b>②複製並開啟官方平台</b>（免登入，複製後開新分頁到該直播，貼上送出）為預設主要方式；
-   <b>③登入發言</b>：本版未內建（不內建共用 Client ID、也不自動化登入），
-   需要直接在這裡發言請用瀏覽器插件，或先用①②複製貼上。</p>
+   <b>③登入發言</b>：本版未內建（Twitch 官方登入已可用於搜尋、token 與發言共用，
+   但直接在這裡發言尚未接上；不內建共用 Client ID、也不自動化登入），
+   需要直接發言請用瀏覽器插件，或先用①②複製貼上。</p>
    <div class="row">
     <div><label>我寫的語言</label><select id="chatSendSource"></select></div>
     <div><label>翻成</label><select id="chatSendLang" onchange="chatUiSettingsChanged()"></select></div>
@@ -4041,9 +4492,9 @@ input,select,textarea{scroll-margin-bottom:45vh;font-size:16px}
     <button onclick="copyAndOpenOfficial()">② 複製並開啟官方平台</button>
    </div>
    <div id="chatSendMsg" class="mut"></div>
-   <div class="sendcard mut">③ 登入發言：本版未內建。自建 Client ID 登入發言需要你自己在
-   Google／Twitch 主控台建立 OAuth 用戶端，設定步驟較多；本版先不做，避免把共用
-   Client ID 內建進程式。請用①②複製貼上，或用瀏覽器插件在官方頁面發言。</div>
+   <div class="sendcard mut">③ 登入發言：本版未內建。Twitch 官方登入已在搜尋卡可用
+   （逐步引導自建 Client ID、裝置代碼授權，token 共用），但直接發言尚未接上；
+   Google 登入發言亦未內建。請用①②複製貼上，或用瀏覽器插件在官方頁面發言。</div>
   </details>
  </div>
  </div><!-- /watchGrid -->
@@ -4053,9 +4504,51 @@ input,select,textarea{scroll-margin-bottom:45vh;font-size:16px}
   <div id="paneSearch" class="hidden">
    <input id="q" placeholder="輸入關鍵字，例如 lofi radio、新聞直播">
    <div class="row">
-    <select id="platform"><option value="youtube">YouTube</option><option value="twitch">Twitch</option></select>
+    <select id="platform" onchange="twitchAuthBoxSync()"><option value="youtube">YouTube</option><option value="twitch">Twitch</option></select>
     <select id="sort"><option value="relevance">相關</option><option value="date">最新</option><option value="views">觀看數</option></select>
     <select id="liveOnly"><option value="1">只看直播中</option><option value="0">全部影片</option></select>
+   </div>
+   <div id="twitchAuthBox" class="sendcard hidden" style="margin:8px 0">
+    <div id="twitchAuthStatus" class="mut">Twitch 搜尋：免金鑰公開目錄可用（非全站搜尋）；完成官方登入後可全站搜尋＋分頁。</div>
+    <div class="row" style="margin-top:8px">
+     <button class="ghost" id="twitchGuideBtn" onclick="openTwitchGuide()">Twitch 官方登入設定（逐步引導）</button>
+     <button class="ghost hidden" id="twitchLogoutBtn" onclick="twitchLogout()">登出 Twitch</button>
+    </div>
+    <div id="twitchGuide" class="hidden" style="margin-top:10px">
+     <p class="mut"><b>先講清楚：為什麼要自己設定？</b>讀聊天與免金鑰目錄搜尋不用登入；想做 Twitch
+     <b>全站搜尋</b>，Twitch 要求每個程式用自己的「用戶端 ID」（Client ID）證明身分。
+     免費、不用信用卡、<b>不用 Secret</b>，只需做一次，約 3 分鐘。本程式不能內建共用 ID
+     （會被濫用、可能被 Twitch 封鎖），所以要用你自己的 Twitch 帳號建一個。
+     不想設定也沒關係：免金鑰公開目錄照樣能搜（精確頻道/分類＋熱門與中日英韓目錄首頁，
+     但不是全站搜尋）。</p>
+     <p class="mut"><b>第 1 步：註冊一個應用程式</b><br>
+     1. 按「開啟註冊頁」，用你的 Twitch 帳號登入（需先完成信箱驗證）。<br>
+     2. 名稱貼「愛翻譯 Windows 搜尋」（若說名稱已被使用，後面加幾個數字）。<br>
+     3. OAuth 重新導向 URL 貼「http://localhost」（表格必填；本程式用裝置代碼登入，實際不會用到它）。<br>
+     4. 類別選 Chat Bot 或 Application Integration，通過驗證後按「建立」。</p>
+     <div class="row">
+      <button class="ghost" onclick="window.open('https://dev.twitch.tv/console/apps/register','_blank')">開啟註冊頁</button>
+      <button class="ghost" onclick="copyText('愛翻譯 Windows 搜尋','應用程式名稱')">複製名稱</button>
+      <button class="ghost" onclick="copyText('http://localhost','OAuth 重新導向 URL')">複製重新導向 URL</button>
+     </div>
+     <p class="mut"><b>第 2 步：複製 Client ID</b><br>
+     1. 回到應用程式清單，點剛建的那個「管理」。<br>
+     2. 複製「用戶端 ID」（Client ID）那串英數字（約 30 個）。<br>
+     3. <b>不需要 Client Secret，不要按產生 secret。</b>
+     登入時只要求一個權限：user:write:chat（與聊天發言共用同一顆 token；搜尋本身不需額外權限）。</p>
+     <div class="row">
+      <button class="ghost" onclick="window.open('https://dev.twitch.tv/console/apps','_blank')">開啟應用程式清單</button>
+      <button class="ghost" onclick="copyText('user:write:chat','權限 scope')">複製 scope（核對用）</button>
+     </div>
+     <p class="mut"><b>第 3 步：把 Client ID 貼回來並登入</b><br>
+     貼到下面欄位，按「儲存並登入 Twitch」：畫面會顯示一組代碼並開啟 twitch.tv/activate，
+     輸入代碼授權後自動完成。Client ID 與 token 只存在這台電腦（Windows 以 DPAPI 加密），
+     不會上傳、不進設定匯出，也不要貼給任何人。</p>
+     <label>Twitch Client ID（貼上剛複製的那串英數字）</label>
+     <input id="twitchGuideClientId" placeholder="例：abcdefghijklmnopqrstuvwxyz1234">
+     <button style="width:100%" onclick="twitchLoginStart()">儲存並登入 Twitch</button>
+     <div id="twitchLoginMsg" class="mut" style="margin-top:8px"></div>
+    </div>
    </div>
    <button style="width:100%" onclick="doSearch()">搜尋（免金鑰優先）</button>
    <div id="searchMsg" class="mut"></div><div id="results"></div>
@@ -4272,8 +4765,10 @@ input,select,textarea{scroll-margin-bottom:45vh;font-size:16px}
 <details><summary>進階：搜尋金鑰、CDP、tesseract 路徑</summary>
 <label>tesseract 執行檔路徑（OCR 本機路線；留空自動偵測）</label><input id="tesseract_path" placeholder="例 C:\Program Files\Tesseract-OCR\tesseract.exe">
 <label>YouTube Data API 金鑰（搜尋可選）</label><input id="youtube_key" type="password">
-<label>Twitch Client ID（搜尋可選）</label><input id="twitch_id">
-<label>Twitch Client Secret</label><input id="twitch_secret" type="password">
+<label>Twitch Client ID（官方登入搜尋用；逐步引導在搜尋卡選 Twitch 後開啟）</label><input id="twitch_id">
+<label>Twitch Client Secret（裝置代碼登入不需要；只有舊版 client credentials 備援才用）</label><input id="twitch_secret" type="password">
+<p class="mut">Twitch 官方登入在搜尋卡完成（裝置代碼，免 Secret）：登入後搜尋走官方 Helix 全站搜尋＋分頁，
+token 只存本機（Windows DPAPI 加密）、不進匯出，登出在搜尋卡。未登入時搜尋用免金鑰公開目錄（非全站搜尋）。</p>
 <label>自備 CDP 端點（例 ws://127.0.0.1:9222，Lightpanda 需 WSL2/Docker 並停用 telemetry）</label><input id="cdp_endpoint">
 </details>
 <button style="width:100%" onclick="saveSettings()">立即儲存設定</button>
@@ -4390,6 +4885,7 @@ async function init(){const s=await api('/api/status');cfg=s.config;
  applyChatUiSettings();
  setSubtitleVisible(cfg.subtitle_visible!==false,false);
  setSearchCollapsed(cfg.search_collapsed!==false,false);
+ loadTwitchAuth();
  pollChatStatus();
  connectSSE()}
 function applyDisplay(){const st=document.getElementById('subtitle');
@@ -4418,12 +4914,64 @@ function resultHtml(r){
  return `<div class="result" onclick="pick('${r.url.replace(/'/g,"")}')">
   ${r.thumbnail?`<img src="${escapeHtml(r.thumbnail)}">`:''}<div><div>${badge}${escapeHtml(r.title)}</div>
   <div class="mut">${escapeHtml(r.channel||'')}${r.meta?' · '+escapeHtml(r.meta):(r.viewers?' · '+escapeHtml(r.viewers):'')}</div></div></div>`}
+/* v1.6.3 Twitch 官方登入（裝置代碼，同步 Android v1.6.15）：搜尋頁未設定
+   直接給逐步引導入口；token 只存本機後端，前端永遠拿不到 token。 */
+let twitchAuth=null,twitchPollTimer=null;
+function copyText(text,label){const done=()=>{const m=document.getElementById('twitchLoginMsg');
+  if(m)m.textContent='已複製'+label+'：'+text};
+ if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(text).then(done).catch(()=>prompt('複製'+label,text));
+ else prompt('複製'+label,text)}
+function twitchAuthBoxSync(){const tw=document.getElementById('platform').value==='twitch';
+ document.getElementById('twitchAuthBox').classList.toggle('hidden',!tw);
+ if(tw)loadTwitchAuth()}
+function renderTwitchAuth(a){twitchAuth=a;if(!a)return;
+ const st=document.getElementById('twitchAuthStatus');
+ st.textContent=a.logged_in?`Twitch 已登入${a.login?'（'+a.login+'）':''}：搜尋走官方 Helix 全站搜尋（只看直播可切換、可載入下一頁）。token 保存：${a.storage||'本機'}，不進設定匯出。`
+  :a.configured?'Twitch 已填 Client ID、尚未登入：目前搜尋用免金鑰公開目錄（非全站搜尋）。按下方引導完成登入後可全站搜尋＋分頁。'
+  :'Twitch 尚未設定官方登入：目前搜尋用免金鑰公開目錄（精確頻道/分類＋熱門與中日英韓目錄首頁，非全站搜尋）。完成逐步引導後可全站搜尋＋分頁。';
+ document.getElementById('twitchLogoutBtn').classList.toggle('hidden',!a.logged_in);
+ document.getElementById('twitchGuideBtn').textContent=a.logged_in?'重新設定 Twitch 登入（逐步引導）':'Twitch 官方登入設定（逐步引導）';
+ if(cfg.twitch_id)document.getElementById('twitchGuideClientId').value=cfg.twitch_id}
+async function loadTwitchAuth(){try{const d=await api('/api/twitch/auth/status');renderTwitchAuth(d.auth)}catch(e){}}
+function openTwitchGuide(){document.getElementById('platform').value='twitch';twitchAuthBoxSync();
+ const g=document.getElementById('twitchGuide');g.classList.remove('hidden');
+ g.scrollIntoView({behavior:'smooth',block:'start'})}
+async function twitchLoginStart(){const msg=document.getElementById('twitchLoginMsg');
+ const cid=document.getElementById('twitchGuideClientId').value.trim();
+ if(!cid){msg.innerHTML='<span class="err">先貼上 Client ID（第 2 步複製的那串英數字），再按登入。</span>';return}
+ msg.textContent='向 Twitch 取得登入代碼中…';
+ try{const d=await api('/api/twitch/auth/start',{method:'POST',body:JSON.stringify({client_id:cid})});
+  cfg.twitch_id=cid;const el=document.getElementById('twitch_id');if(el)el.value=cid;
+  msg.innerHTML=`登入代碼：<b style="font-size:1.4em;letter-spacing:2px">${escapeHtml(d.user_code)}</b><br>`+
+   `已開啟 <a href="${escapeHtml(d.verification_uri)}" target="_blank" rel="noopener">twitch.tv/activate</a>，`+
+   `輸入代碼授權（只要求 user:write:chat 權限）後這裡會自動完成。代碼約 ${Math.round(d.expires_in/60)} 分鐘內有效。`;
+  window.open(d.verification_uri,'_blank');
+  clearInterval(twitchPollTimer);
+  twitchPollTimer=setInterval(twitchLoginPoll,Math.max(5,d.interval||5)*1000);
+ }catch(e){msg.innerHTML='<span class="err">'+escapeHtml(e.message)+'</span>'}}
+async function twitchLoginPoll(){const msg=document.getElementById('twitchLoginMsg');
+ try{const d=await api('/api/twitch/auth/poll',{method:'POST',body:'{}'});
+  if(d.status==='done'){clearInterval(twitchPollTimer);
+   msg.textContent=`Twitch 登入成功${d.login?'（'+d.login+'）':''}：現在搜尋走官方 Helix 全站搜尋，可載入下一頁。`;
+   renderTwitchAuth(d.auth)}
+  else if(d.status==='expired'||d.status==='error'||d.status==='idle'){
+   clearInterval(twitchPollTimer);
+   msg.innerHTML='<span class="err">'+escapeHtml(d.error||'登入未完成，請重新登入。')+'</span>'}
+ }catch(e){/* 網路暫時失敗：下一輪再試，不中斷授權等待 */}}
+async function twitchLogout(){if(!confirm('登出 Twitch？本機 token 會清除並向 Twitch 撤銷，搜尋退回免金鑰公開目錄。'))return;
+ try{const d=await api('/api/twitch/auth/logout',{method:'POST',body:'{}'});
+  renderTwitchAuth(d.auth);
+  document.getElementById('twitchLoginMsg').textContent=d.note||'已登出。';
+ }catch(e){alert(e.message)}}
 async function doSearch(){const q=document.getElementById('q').value.trim();if(!q)return;
  const msg=document.getElementById('searchMsg');msg.textContent='搜尋中…（免金鑰優先）';
  searchState={continuation:'',apiKey:'',clientVersion:'',query:q,seen:new Set()};
  try{const d=await api('/api/search',{method:'POST',body:JSON.stringify(searchParams())});
+  if(d.twitch_auth)renderTwitchAuth(d.twitch_auth);
+  const guideBtn=d.guide?' <button class="ghost" onclick="openTwitchGuide()">開啟 Twitch 官方登入設定（逐步引導）</button>':'';
   msg.innerHTML=d.results.length?`引擎：${escapeHtml(d.engine||'')}，${d.results.length} 筆。點結果直接播放並連聊天。`
-   :`<span class="err">${escapeHtml(d.error||'無結果')}</span><br>`+(d.attempts||[]).map(escapeHtml).join('<br>');
+    +(d.note?'<br>'+escapeHtml(d.note):'')+guideBtn
+   :`<span class="err">${escapeHtml(d.error||'無結果')}</span><br>`+(d.attempts||[]).map(escapeHtml).join('<br>')+guideBtn;
   d.results.forEach(r=>searchState.seen.add(r.platform+':'+r.id));
   document.getElementById('results').innerHTML=d.results.map(resultHtml).join('');
   searchState.continuation=d.continuation||'';searchState.apiKey=d.api_key||'';
@@ -4436,8 +4984,10 @@ async function searchNextPage(){if(!searchState.continuation)return;
  try{const d=await api('/api/search',{method:'POST',body:JSON.stringify(
    {...searchParams(),continuation:searchState.continuation,
     api_key:searchState.apiKey,client_version:searchState.clientVersion})});
+  if(d.twitch_auth)renderTwitchAuth(d.twitch_auth);
   if(!d.results.length){msg.innerHTML='<span class="err">'+escapeHtml(d.error||'下一頁無結果')+'</span><br>'
-   +(d.attempts||[]).map(escapeHtml).join('<br>');
+   +(d.attempts||[]).map(escapeHtml).join('<br>')
+   +(d.guide?' <button class="ghost" onclick="openTwitchGuide()">開啟 Twitch 官方登入設定（逐步引導）</button>':'');
    document.getElementById('searchNextBtn').classList.add('hidden');return}
   const fresh=d.results.filter(r=>!searchState.seen.has(r.platform+':'+r.id));
   fresh.forEach(r=>searchState.seen.add(r.platform+':'+r.id));
@@ -5425,6 +5975,8 @@ def make_handler(app):
                                        "download": dict(_sherpa_dl_state)})
                 if u.path == "/api/changelog":
                     return self._json({"version": VERSION, "changelog": CHANGELOG})
+                if u.path == "/api/twitch/auth/status":
+                    return self._json({"ok": True, "auth": twitch_auth_status(cfg)})
                 if u.path == "/api/bridge/export":
                     return self._json({"kind": "ailt-bridge-v1", "target_lang": cfg["target_lang"],
                                        "cues": [{"start": c["start"], "end": c["end"], "source": c["source"],
@@ -5665,6 +6217,24 @@ def make_handler(app):
                                                 continuation=body.get("continuation") or None,
                                                 api_key=body.get("api_key") or "",
                                                 client_version=body.get("client_version") or ""))
+                if u.path == "/api/twitch/auth/start":
+                    # 裝置代碼登入：可同時存入引導頁貼回的 Client ID（非密鑰）
+                    cid = (body.get("client_id") or "").strip()
+                    if cid and cid != (cfg.get("twitch_id") or ""):
+                        cfg = merge_config(cfg, {"twitch_id": cid})
+                        save_config(cfg)
+                    try:
+                        return self._json({"ok": True,
+                                           **twitch_device_start(cfg, cid)})
+                    except RuntimeError as e:
+                        return self._json({"ok": False, "error": str(e),
+                                           "auth": twitch_auth_status(cfg)}, 400)
+                if u.path == "/api/twitch/auth/poll":
+                    return self._json({"ok": True, **twitch_device_poll(cfg)})
+                if u.path == "/api/twitch/auth/logout":
+                    return self._json({"ok": True, "auth": twitch_logout(cfg),
+                                       "note": "已登出：本機 token 已清除並向 Twitch 撤銷；"
+                                               "Client ID 保留，搜尋退回免金鑰公開目錄。"})
                 if u.path == "/api/embed":
                     url = body.get("url") or ""
                     if not valid_url(url): return self._json({"error": "連結格式不正確"}, 400)
