@@ -1,12 +1,15 @@
 import Foundation
 
-// 愛翻譯 iOS 原型 v0.2.0 — 免金鑰搜尋解析與登入發言純邏輯（可單元測試）。
-// 同步 Android v1.6.13 搜尋與 v1.6.12 發言三條路，Swift 自行實作，
-// 不引入 NewPipeExtractor 或任何 GPL 程式碼。
+// 愛翻譯 iOS 原型 v0.2.2 — 免金鑰搜尋解析與登入發言純邏輯（可單元測試）。
+// 同步 Android v1.6.15 Twitch 搜尋（v1.6.13 搜尋／v1.6.12 發言三條路
+// 沿用），Swift 自行實作，不引入 NewPipeExtractor 或任何 GPL 程式碼。
 // 搜尋：YouTube 自寫最小 Innertube search 解析（搜尋結果頁 ytInitialData
-// 的 videoRenderer＋continuation 下一頁）；Twitch 免金鑰走公開 GraphQL
-// searchFor（可能被 integrity check 擋下，呼叫端明講並提供官方 Client ID
-// 登入搜尋與平台搜尋備援，不假裝結果）。
+// 的 videoRenderer＋continuation 下一頁）；Twitch 兩層：①已登入走官方
+// Helix search/channels（共用登入 token，scope 只 user:write:chat，
+// 搜尋不需額外 scope）；②未登入免金鑰公開目錄 GraphQL（searchFor 已被
+// integrity check 擋下、真連線實測，不偽造 integrity／不冒充登入，改
+// 精確頻道 user(login)＋精確分類 game(name) 直播＋熱門與中／日／英／韓
+// 目錄首頁各 30 筆關鍵字過濾，非全站搜尋、呼叫端明講、零結果誠實）。
 // 發言：免登入複製貼上為主要方式；登入發言用使用者自建 OAuth 用戶端，
 // App 不內建共用 Client ID。Google 在 iOS 用「iOS」類型用戶端＋PKCE＋
 // reversed client ID scheme 回呼（無 client secret，不用桌面類型 loopback）；
@@ -243,7 +246,90 @@ public enum SearchCore {
         return page
     }
 
-    // 官方 Helix search/channels 回應（使用者自建 Client ID＋登入 token）
+    // v0.2.2 Twitch 公開目錄解析（免金鑰備援，同步 Android v1.6.15）：
+    // streams／game streams edges{node{title viewersCount
+    // broadcaster{login displayName} game{displayName}}}。filterKw 非空時
+    // 只留標題／頻道／login／分類含關鍵字者（目錄首頁過濾，非全站搜尋）。
+    public static func parseTwitchDirectory(_ resp: [String: Any]?,
+                                            filterKw: String?) -> SearchPage {
+        var page = SearchPage()
+        let data = dict(resp?["data"])
+        var holder = dict(data?["streams"])
+        if holder == nil {
+            holder = dict(dict(data?["game"])?["streams"])
+        }
+        guard let edges = arr(holder?["edges"]) else { return page }
+        let kw = (filterKw ?? "").trimmingCharacters(in: .whitespaces)
+            .lowercased()
+        var seen = Set<String>()
+        for edge in edges {
+            guard let node = dict(dict(edge)?["node"]) else { continue }
+            let bc = dict(node["broadcaster"])
+            let login = str(bc?["login"])
+            if login.isEmpty || seen.contains(login) { continue }
+            seen.insert(login)
+            let channel = str(bc?["displayName"]).isEmpty
+                ? login : str(bc?["displayName"])
+            let title = str(node["title"])
+            let gameName = str(dict(node["game"])?["displayName"])
+            if !kw.isEmpty {
+                let hay = (title + " " + channel + " " + login + " "
+                    + gameName).lowercased()
+                if !hay.contains(kw) { continue }
+            }
+            var r = SearchResultItem()
+            r.platform = "twitch"
+            r.id = login
+            r.channel = channel
+            r.title = title.isEmpty ? channel : title
+            r.live = true
+            r.viewers = (node["viewersCount"] as? NSNumber)?.int64Value ?? -1
+            var parts = ["🔴直播中"]
+            if r.viewers >= 0 { parts.append("\(r.viewers) 人正在收看") }
+            if !gameName.isEmpty { parts.append(gameName) }
+            r.meta = parts.joined(separator: "・")
+            page.results.append(r)
+        }
+        return page
+    }
+
+    // 精確頻道查詢 user(login:)：關鍵字剛好是頻道 login 時命中。
+    public static func parseTwitchUser(_ resp: [String: Any]?,
+                                       liveOnly: Bool) -> SearchPage {
+        var page = SearchPage()
+        guard let user = dict(dict(resp?["data"])?["user"]) else {
+            return page
+        }
+        let login = str(user["login"])
+        if login.isEmpty { return page }
+        let stream = dict(user["stream"])
+        let live = stream != nil
+        if liveOnly && !live { return page }
+        var r = SearchResultItem()
+        r.platform = "twitch"
+        r.id = login
+        r.channel = str(user["displayName"]).isEmpty
+            ? login : str(user["displayName"])
+        r.live = live
+        if let stream = stream {
+            r.title = str(stream["title"])
+            r.viewers = (stream["viewersCount"] as? NSNumber)?.int64Value ?? -1
+            let gameName = str(dict(stream["game"])?["displayName"])
+            var parts = ["🔴直播中"]
+            if r.viewers >= 0 { parts.append("\(r.viewers) 人正在收看") }
+            if !gameName.isEmpty { parts.append(gameName) }
+            r.meta = parts.joined(separator: "・")
+        } else {
+            r.title = r.channel
+            r.meta = "未開播"
+        }
+        if r.title.isEmpty { r.title = r.channel }
+        page.results.append(r)
+        return page
+    }
+
+    // 官方 Helix search/channels 回應（使用者自建 Client ID＋登入 token；
+    // 與發言共用同一 token，搜尋不需額外 scope）
     public static func parseTwitchHelix(_ resp: [String: Any]?,
                                         liveOnly: Bool) -> SearchPage {
         var page = SearchPage()
@@ -581,7 +667,7 @@ public enum ChatAuthCore {
         return [
             WizardStep(
                 title: "先講清楚：為什麼要自己設定？",
-                body: "讀聊天不用登入；想在 App 裡直接發言，Twitch 要求每個 App 用自己的「用戶端 ID」（Client ID）證明身分。\n\n免費、不用信用卡、不用 secret，只需做一次，約 3 分鐘。App 不能內建共用 ID（會被濫用、可能被 Twitch 封鎖），所以要你用自己的 Twitch 帳號建一個。\n\n不想設定也沒關係：發言框的「複製譯文／複製並開啟官方 App」免登入就能用。",
+                body: "讀聊天不用登入；想在 App 裡直接發言、或用官方完整搜尋（Twitch 全站搜尋），Twitch 要求每個 App 用自己的「用戶端 ID」（Client ID）證明身分。\n\n免費、不用信用卡、不用 secret，只需做一次，約 3 分鐘。App 不能內建共用 ID（會被濫用、可能被 Twitch 封鎖），所以要你用自己的 Twitch 帳號建一個。登入後發言與搜尋共用同一個登入，只要求送聊天訊息的權限（搜尋不需額外權限）。\n\n不想設定也沒關係：發言框的「複製譯文／複製並開啟官方 App」免登入就能用；搜尋未登入時走免金鑰公開目錄（非全站搜尋，介面會明講）。",
                 openLabel: "開啟 Twitch 開發者主控台",
                 openURL: "https://dev.twitch.tv/console/apps"),
             WizardStep(
@@ -603,7 +689,7 @@ public enum ChatAuthCore {
                 input: 2),
             WizardStep(
                 title: "登入＋測試連線",
-                body: "1. 按「登入 Twitch」，App 會顯示代碼並開啟 twitch.tv/activate。\n2. 輸入代碼授權（只要求送聊天訊息的權限）。\n3. 回到 App 按「測試連線」確認登入有效。\n\n完成後就能在聊天面板直接送出訊息；免登入複製貼上也還是可以用。",
+                body: "1. 按「登入 Twitch」，App 會顯示代碼並開啟 twitch.tv/activate。\n2. 輸入代碼授權（只要求送聊天訊息的權限，搜尋共用這個登入、不需額外權限）。\n3. 回到 App 按「測試連線」確認登入有效。\n\n完成後就能在聊天面板直接送出訊息，搜尋也會改走官方完整搜尋（可分頁）；免登入複製貼上也還是可以用。登出會清除手機裡保存的登入 token。",
                 input: 3),
         ]
     }
