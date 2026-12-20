@@ -154,7 +154,7 @@ public enum BilibiliCore {
         if let bvid = bvid, !bvid.isEmpty {
             params.append("bvid=\(bvid)")
         }
-        if params.isEmpty { return nil }
+        if params.count == 1 { return nil }   // 只有 isOutside，無 aid/bvid
         if let cid = cid, cid > 0 { params.append("cid=\(cid)") }
         params.append("p=\(max(1, page))")
         params.append("danmaku=\(danmaku ? 1 : 0)")
