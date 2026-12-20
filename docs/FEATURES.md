@@ -1,10 +1,10 @@
 # 愛翻譯（AI 翻譯）六版 Feature 矩陣
 
-更新：2026-12-21（macOS v0.1.1 加入，成為第六版）。
+更新：2026-12-21（本輪五項修正：Space／Windows／Extension／iOS／macOS 已修；Android v1.6.19 未修正，程式修正被執行風險檢查擋下，待使用者同意後處理）。
 圖例：✅ 已完成（建置／沙盒驗證）｜◐ 部分支援（見註）｜❌ 不支援（見原因）｜
 待實測 = 尚未經使用者裝置／真實帳號確認，不等於已確認可用。
 
-| 功能 | Android v1.6.19 | Space space-2026.12.21.2 | Windows v1.6.7 preview | Extension v0.7.2 | iOS v0.4.1 | macOS v0.1.1 |
+| 功能 | Android v1.6.19（本輪未修正） | Space space-2026.12.21.6 | Windows v1.6.9 preview | Extension v0.7.4 | iOS v0.4.3 unsigned | macOS v0.1.3 未公證 |
 |---|---|---|---|---|---|---|
 | 四入口（影片→對話→語音→畫面/截圖/文字） | ✅ | ✅ | ✅ | ◐ popup 三入口＋頁面疊加 | ✅ | ✅ 側邊欄＋選單列 |
 | YouTube 播放（官方嵌入） | ✅ | ✅ | ✅ | ✅ 頁面內 | ✅ | ✅ |
@@ -27,8 +27,13 @@
 | 語音／對話翻譯 | ✅ 裝置 ASR＋TTS | ◐ 瀏覽器辨識／裝置模型 | ✅ 本地/雲端 ASR | ◐ 需後端 | ✅ Apple Speech | ✅ Apple Speech＋朗讀 |
 | 雲端/本地模型設定 | ✅ 金鑰遮罩 | ✅ 金鑰存伺服器 | ✅ 本機保存 | ✅ 本機保存 | ✅ Keychain | ✅ Keychain |
 | 直接連 Muse | ❌ 無公開 API | ✅ 內建翻譯（文字） | ❌ | ❌ | ❌ | ❌ |
+| 下載提示分①辨識模型 ②翻譯模型 | ❌ 待修（待使用者同意後修正） | ✅ 已修 | ✅ 已修 | ✅ 已修 | ✅ 已修 | ✅ 已修 |
+| 斷句：停頓／合併／partial／上下文（非強制斷句） | ❌ 待修（待使用者同意後修正） | ✅ 已修（停頓約 0.8 秒、最大約 7 秒、等待最多約 2.6 秒） | ✅ 已修（停頓約 0.8 秒、最大約 7 秒） | ✅ 已修（停頓約 0.8 秒、最大約 7 秒） | ✅ 已修（停頓約 0.8 秒、最大約 7 秒） | ✅ 已修（停頓約 0.8 秒、最大約 7 秒） |
+| Index-Translate 繁體台灣輸出（prompt＋簡轉繁後處理＋殘留偵測） | ❌ 待修（使用者實測出問題版；待同意後修正） | ✅ 已修 | ✅ 已修 | ✅ 已修 | ✅ 已修 | ✅ 已修 |
+| 字尾不強制加句點顯示 | ❌ 待修（待使用者同意後修正） | ✅ 已修（移除強制句點） | ✅ 已修（移除強制句點） | ✅ 已修（移除強制句點） | ✅ 已修（移除強制句點） | ✅ 已修（移除強制句點） |
+| Bilibili 嵌入錯誤判定（no_reprint 禁止轉載／官方參數／幻覺字幕把關） | ❌ 待修（待使用者同意後修正） | ✅ 已修狀態判定／官方格式／幻覺把關 | ✅ 已修狀態判定／官方格式／幻覺把關 | ✅ 已修狀態判定／官方格式／幻覺把關 | ◐ 已修狀態判定／官方格式／幻覺把關；行動 UA mbplayer 路徑與桌面 UA 取捨待真機／使用者決定 | ✅ 已修狀態判定／官方格式／幻覺把關 |
 | 簽章狀態 | debug 簽章 prerelease | 空間內部署 | preview zip 未簽章 | XPI 未簽章 | unsigned IPA | ad-hoc 簽章、未公證 |
-| 成品位置 | GitHub Release `android-v1.6.19` 分 ABI | Muse 空間 | Release `windows-v1.6.7` | Release `extension-v0.7.2` | Release `ios-v0.4.1` | Release `macos-v0.1.1` DMG＋app.zip |
+| 成品位置 | GitHub Release `android-v1.6.19` 分 ABI（本輪未修正） | Muse 空間 | Release `windows-v1.6.9` | Release `extension-v0.7.4` | Release `ios-v0.4.3` | Release `macos-v0.1.3` DMG＋app.zip |
 
 ## 共同邊界
 
@@ -38,5 +43,6 @@
 - Index-Translate 為免費公開 API：免申請、免金鑰、非預設、不改語音
   辨識；文字／圖片送 Bilibili，額度／限流／可用性無保證，失敗退回
   既有引擎。它不能取得站內 AI 字幕或影片音訊。
+- Bilibili 嵌入：部分影片 `no_reprint=1` 禁止轉載，主站可播但官方嵌入會拒絕（例：`BV19AngzXEaF`；熱門抽樣 8 支有 3 支 `no_reprint=1`），須明示狀態而非誤判為一般播放失敗；嵌入參數需完整（`isOutside`／`aid`／`cid`／`p` 等官方格式），Mobile UA 載桌面播放器可能回錯誤片，字幕需幻覺把關。iOS 行動 UA mbplayer 路徑與桌面 UA 取捨待真機／使用者決定。
 - Space 程式不在 repo（Muse artifact），本表依其空間內版號與已知
   邊界記錄；改 Space 本體需另行處理。
