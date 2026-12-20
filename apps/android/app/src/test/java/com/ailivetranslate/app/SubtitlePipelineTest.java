@@ -54,7 +54,7 @@ public class SubtitlePipelineTest {
                 .contextInstruction(out.get(0).context);
         assertTrue(instr.contains("彼は来ました"));
         assertTrue(instr.contains("只輸出新句"));
-        assertTrue(instr.contains("不要在句尾加句點"));
+        assertTrue(instr.contains("不要加句尾句點"));
         // partial 去假句點後合併
         SubtitlePipeline.Segmenter seg2 = new SubtitlePipeline.Segmenter();
         seg2.ingest("今日は。", false, 0);
