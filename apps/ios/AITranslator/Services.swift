@@ -1058,6 +1058,7 @@ public final class ChatConnection {
 }
 
 // ---------- 免金鑰搜尋服務 ----------
+@MainActor
 public struct SearchService {
     public let settings: SettingsStore
     public let auth: ChatAuthService
