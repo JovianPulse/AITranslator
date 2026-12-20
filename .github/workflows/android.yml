@@ -79,7 +79,7 @@ jobs:
             echo ""
           } >> release-signing-note.md
           for abi in arm64-v8a armeabi-v7a x86_64 x86; do
-            SRC=$(find app/build/outputs/apk -name "*${abi}*.apk" | head -1)
+            SRC=$(find app/build/outputs/apk -name "*-${abi}-*.apk" | head -1)
             if [ -z "$SRC" ]; then echo "::error::missing APK for $abi"; exit 1; fi
             OUT="AITranslator-android-v${VER}-${abi}.apk"
             cp "$SRC" "$OUT"
