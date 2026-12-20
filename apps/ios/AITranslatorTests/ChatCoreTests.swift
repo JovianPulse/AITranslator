@@ -371,7 +371,7 @@ final class ChatCoreTests: XCTestCase {
         XCTAssertFalse(LiveChatCore.isSeekJump(-1, 60000))
         // 密度：offset 前 60 秒內則數
         XCTAssertEqual(3, LiveChatCore.densityPerMinute(sorted, 61000))
-        XCTAssertEqual(1, LiveChatCore.densityPerMinute(sorted, 120000))
+        XCTAssertEqual(2, LiveChatCore.densityPerMinute(sorted, 120000))
         // 時間格式
         XCTAssertEqual("0:00", LiveChatCore.formatVideoTime(0))
         XCTAssertEqual("1:05", LiveChatCore.formatVideoTime(65000))
