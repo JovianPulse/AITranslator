@@ -18,12 +18,17 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.zip.InflaterInputStream;
 
-// v1.6.19 Bilibili 支援＋Index-Translate 精修純邏輯（org.json 以外無 Android
+// Bilibili 支援＋Index-Translate 精修純邏輯（org.json 以外無 Android
 // 相依，JVM 單元測試可驗）。原則：官方嵌入播放器播放；搜尋/影片資訊走自寫
 // 最小 WBI 簽名（演算法為公開事實，不複製 GPL bilibili-api-python）；
 // 不下載影音流、不取官方字幕軌（匿名 need_login_subtitle=true）、不冒充
 // 登入、不收集 SESSDATA/Cookie。直播彈幕唯讀：getDanmuInfo 匿名 token
 // （uid=0）＋WebSocket，封包解析在此、連線在 MainActivity。
+// v1.6.20：嵌入參數補齊官方分享格式（isOutside/aid/bvid/cid/p、番劇
+// episodeId/seasonId）；播放前以 view API 查狀態，UP 主禁止轉載
+// （rights.no_reprint=1，如 BV19AngzXEaF）主站可播但外鏈嵌入拒絕，
+// 改載 Bilibili 官方影片頁（非嵌入、非串流擷取）＋字幕疊加嘗試，
+// 仍不行明示降級「在 Bilibili 開啟」，不繞禁止轉載/地區/會員/付費。
 public final class BilibiliCore {
     private BilibiliCore() {}
 
@@ -148,7 +153,9 @@ public final class BilibiliCore {
         return host.equals("bilibili.com") || host.endsWith(".bilibili.com");
     }
 
-    /** 官方嵌入播放器 URL。彈幕預設關（不遮翻譯字幕）。 */
+    /** 官方嵌入播放器 URL（官方分享碼格式：isOutside＋aid＋bvid＋cid＋p
+     *  已知多少帶多少；只帶 bvid 部分影片會顯示「視頻連結失效」錯誤頁，
+     *  cid 必須是該分 P 的 cid）。彈幕預設關（不遮翻譯字幕）。 */
     public static String embedUrl(Ref r, boolean danmakuOn, boolean liveH5) {
         if (r == null) return "";
         if (r.kind == KIND_LIVE) {
@@ -159,16 +166,135 @@ public final class BilibiliCore {
                             + r.roomId + "&danmaku=" + (danmakuOn ? 1 : 0)
                             + "&recommend=0";
         }
-        StringBuilder u = new StringBuilder("https://player.bilibili.com/player.html?");
-        if (!r.epId.isEmpty()) u.append("episodeId=").append(r.epId).append('&');
-        if (!r.ssId.isEmpty()) u.append("seasonId=").append(r.ssId).append('&');
-        if (!r.bvid.isEmpty()) u.append("bvid=").append(r.bvid).append('&');
-        else if (!r.aid.isEmpty()) u.append("aid=").append(r.aid).append('&');
-        if (!r.cid.isEmpty()) u.append("cid=").append(r.cid).append('&');
-        else if (r.p > 1) u.append("p=").append(r.p).append('&');
-        if (r.tSec > 0) u.append("t=").append(r.tSec).append('&');
-        u.append("autoplay=0&danmaku=").append(danmakuOn ? 1 : 0);
+        StringBuilder u = new StringBuilder(
+                "https://player.bilibili.com/player.html?isOutside=true");
+        if (!r.aid.isEmpty() && !"0".equals(r.aid))
+            u.append("&aid=").append(r.aid);
+        if (!r.bvid.isEmpty()) u.append("&bvid=").append(r.bvid);
+        if (!r.cid.isEmpty() && !"0".equals(r.cid))
+            u.append("&cid=").append(r.cid);
+        u.append("&p=").append(Math.max(1, r.p));
+        if (!r.epId.isEmpty()) u.append("&episodeId=").append(r.epId);
+        if (!r.ssId.isEmpty()) u.append("&seasonId=").append(r.ssId);
+        if (r.tSec > 0) u.append("&t=").append(r.tSec);
+        u.append("&danmaku=").append(danmakuOn ? 1 : 0)
+                .append("&autoplay=0");
         return u.toString();
+    }
+
+    /** Bilibili 官方影片頁 URL（禁止轉載影片改載主站頁面，非嵌入播放器、
+     *  非串流擷取；多 P 帶 p 參數）。 */
+    public static String officialPageUrl(Ref r) {
+        if (r == null) return "";
+        String url = r.canonicalUrl();
+        if (r.kind == KIND_VIDEO && r.p > 1)
+            url += "?p=" + r.p;
+        return url;
+    }
+
+    // ---------- 播放前狀態判定 ----------
+    // 官方外鏈播放器錯誤頁在嵌入頁 JS 內渲染、HTTP 一律 200，無法靠
+    // 嵌入回應偵測。故播放前先以公開 view API 查狀態：禁止轉載改官方
+    // 頁面、影片本身不可播明示不載入、查不到（風控/網路）可試嵌入。
+    public static final int VERDICT_EMBED = 1, VERDICT_OFFICIAL_PAGE = 2,
+            VERDICT_BLOCKED = 3, VERDICT_UNKNOWN = 4;
+    public static final class Verdict {
+        public int kind = VERDICT_UNKNOWN;
+        public String message = "";
+    }
+    public static Verdict verdict(int apiCode, String apiMessage,
+                                  ViewInfo info) {
+        Verdict v = new Verdict();
+        if (apiCode != 0) {
+            switch (apiCode) {
+                case -404: case 62002:
+                    v.kind = VERDICT_BLOCKED;
+                    v.message = "這支影片在 Bilibili 已不存在或不可見（code "
+                            + apiCode + "）：可能已被 UP 主刪除、下架或設為"
+                            + "僅自己可見。下一步：確認連結，或按「在 Bilibili"
+                            + " 開啟」到官方頁面確認；App 不載入官方錯誤頁、"
+                            + "字幕辨識不啟動，避免無聲幻覺字幕。";
+                    return v;
+                case -400:
+                    v.kind = VERDICT_BLOCKED;
+                    v.message = "這個 Bilibili 連結格式或編號不正確（code "
+                            + "-400）。下一步：重新複製完整連結（BV／av／"
+                            + "b23）再貼，或按「在 Bilibili 開啟」確認。";
+                    return v;
+                case -10403:
+                    v.kind = VERDICT_BLOCKED;
+                    v.message = "這支影片有地區限制（code -10403），你所在"
+                            + "地區無法播放，App 不繞地區限制。下一步：按"
+                            + "「在 Bilibili 開啟」看官方說明，或換一支影片。";
+                    return v;
+                case -101: case -403:
+                    v.kind = VERDICT_BLOCKED;
+                    v.message = "這支影片需要登入或權限（code " + apiCode
+                            + "），可能為會員／付費／私人內容。App 不實作"
+                            + "主站 Cookie 登入、不要求貼 SESSDATA、不繞付費。"
+                            + "下一步：按「在 Bilibili 開啟」在官方 App／"
+                            + "網頁登入觀看。";
+                    return v;
+                case 62004:
+                    v.kind = VERDICT_BLOCKED;
+                    v.message = "這支影片還在審核中（code 62004），目前無法"
+                            + "播放。下一步：稍後再試，或按「在 Bilibili"
+                            + " 開啟」確認。";
+                    return v;
+                default:
+                    v.kind = VERDICT_UNKNOWN;
+                    v.message = "Bilibili 狀態查詢回應錯誤（code " + apiCode
+                            + "），無法先確認可否播放。仍載入官方播放器"
+                            + "嘗試；若顯示錯誤頁，請按「在 Bilibili 開啟」"
+                            + "確認，並停止字幕辨識避免無聲幻覺。";
+                    return v;
+            }
+        }
+        if (info == null) {
+            v.kind = VERDICT_UNKNOWN;
+            v.message = "查不到這支影片的公開資訊（格式可能已變或被風控），"
+                    + "無法先確認可否播放。仍載入官方播放器嘗試；若顯示"
+                    + "錯誤頁，請按「在 Bilibili 開啟」確認，並停止字幕"
+                    + "辨識避免無聲幻覺。";
+            return v;
+        }
+        if (info.state < 0) {
+            v.kind = VERDICT_BLOCKED;
+            v.message = "這支影片目前不可播放（狀態 state=" + info.state
+                    + "，可能審核中、被鎖定或已進回收站）。下一步：稍後"
+                    + "再試，或按「在 Bilibili 開啟」到官方頁面確認；"
+                    + "App 不載入官方錯誤頁、字幕辨識不啟動。";
+            return v;
+        }
+        if (info.noReprint) {
+            // 複現 BV19AngzXEaF：view code 0/state 0 主站可播，但
+            // rights.no_reprint=1，外鏈嵌入回「視頻連結失效」錯誤頁。
+            v.kind = VERDICT_OFFICIAL_PAGE;
+            v.message = "這支影片在 Bilibili 主站可正常播放，但 UP 主設定"
+                    + "禁止轉載（no_reprint），官方嵌入播放器無法播放，"
+                    + "硬載只會顯示「視頻連結失效」錯誤頁。改在 App 內"
+                    + "載入 Bilibili 官方影片頁播放（非嵌入、非串流擷取，"
+                    + "桌面 UA 相容模式僅用於 Bilibili 頁面），翻譯字幕"
+                    + "疊加與內部音訊辨識照常；請在官方頁按播放。若官方"
+                    + "頁要求登入或無法播放，按「在 Bilibili 開啟」到"
+                    + "官方 App／網頁觀看（該處無翻譯字幕）。App 不繞"
+                    + "禁止轉載設定。";
+            return v;
+        }
+        if (info.parts.isEmpty()
+                && (info.cid.isEmpty() || "0".equals(info.cid))) {
+            v.kind = VERDICT_BLOCKED;
+            v.message = "這支影片查不到可播放的分 P（cid），官方播放器"
+                    + "多半會顯示錯誤頁，故不載入。下一步：按「在 "
+                    + "Bilibili 開啟」到官方頁面確認是否需登入／地區／付費。";
+            return v;
+        }
+        v.kind = VERDICT_EMBED;
+        v.message = info.pay
+                ? "此內容可能需會員／付費／受地區限制，官方播放器會"
+                        + "如實顯示，App 不繞過。"
+                : "";
+        return v;
     }
 
     // ---------- WBI 簽名（自寫最小實作） ----------
@@ -298,6 +424,10 @@ public final class BilibiliCore {
                 r.viewers = o.optLong("play", -1);
                 r.meta = o.optString("duration", "") + "・播放 " + r.viewers
                         + "・彈幕 " + o.optLong("danmaku", 0);
+                JSONObject sRights = o.optJSONObject("rights");
+                if ((sRights != null && sRights.optInt("no_reprint", 0) == 1)
+                        || o.optInt("no_reprint", 0) == 1)
+                    r.meta += "・🚫禁止轉載（改官方頁面播放）";
                 r.directUrl = "https://www.bilibili.com/video/" + r.id;
             }
             page.results.add(r);
@@ -306,13 +436,16 @@ public final class BilibiliCore {
     }
 
     public static final class Part {
-        public String label = "", cid = "", bvid = "", epId = "";
+        public String label = "", cid = "", bvid = "", epId = "", aid = "";
+        public int page = 0;
         public boolean badgeVip = false;
     }
     public static final class ViewInfo {
         public String title = "", bvid = "", aid = "", cid = "";
         public final List<Part> parts = new ArrayList<>();
         public boolean pay = false;
+        public boolean noReprint = false; // rights.no_reprint=1 禁止轉載
+        public long state = 0;            // data.state：0 正常、<0 不可播
     }
 
     public static ViewInfo parseView(JSONObject root) {
@@ -323,9 +456,14 @@ public final class BilibiliCore {
         v.bvid = d.optString("bvid", "");
         v.aid = String.valueOf(d.optLong("aid", 0));
         v.cid = String.valueOf(d.optLong("cid", 0));
+        v.state = d.optLong("state", 0);
         JSONObject rights = d.optJSONObject("rights");
-        if (rights != null) v.pay = rights.optInt("pay", 0) == 1
-                || rights.optInt("ugc_pay", 0) == 1;
+        if (rights != null) {
+            v.pay = rights.optInt("pay", 0) == 1
+                    || rights.optInt("ugc_pay", 0) == 1
+                    || rights.optInt("arc_pay", 0) == 1;
+            v.noReprint = rights.optInt("no_reprint", 0) == 1;
+        }
         JSONArray pages = d.optJSONArray("pages");
         if (pages != null) for (int i = 0; i < pages.length(); i++) {
             JSONObject p = pages.optJSONObject(i);
@@ -335,6 +473,8 @@ public final class BilibiliCore {
                     + p.optString("part", "");
             part.cid = String.valueOf(p.optLong("cid", 0));
             part.bvid = v.bvid;
+            part.aid = v.aid;
+            part.page = p.optInt("page", i + 1);
             v.parts.add(part);
         }
         return v;
@@ -357,6 +497,8 @@ public final class BilibiliCore {
             part.epId = String.valueOf(e.optLong("id", 0));
             part.cid = String.valueOf(e.optLong("cid", 0));
             part.bvid = e.optString("bvid", "");
+            part.aid = String.valueOf(e.optLong("aid", 0));
+            part.page = i + 1;
             String badge = e.optString("badge", "");
             part.badgeVip = badge.contains("会员") || badge.contains("會員");
             part.label = e.optString("title", String.valueOf(i + 1)) + " "
@@ -514,7 +656,9 @@ public final class BilibiliCore {
         switch (kind == null ? "plain" : kind) {
             case "subtitle":
                 sb.append("你是即時字幕翻譯。把口語字幕翻成").append(tgt)
-                  .append("，保留語氣與專有名詞，譯文簡潔適合字幕閱讀。");
+                  .append("，保留語氣與專有名詞，譯文簡潔適合字幕閱讀。")
+                  .append("未完句不要補成完整句、不要加句尾句點（。或 .），")
+                  .append("保留原語氣與問號／驚嘆。");
                 break;
             case "chat":
                 sb.append("你是直播聊天/彈幕翻譯。把彈幕口語、俚語、梗翻成")
