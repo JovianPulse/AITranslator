@@ -62,6 +62,20 @@ jobs:
             echo "簽章：debug 簽章測試版（非正式版），安裝前請先解除安裝舊版，設定與已下載模型會重設。" > release-signing-note.md
             echo "::warning::DEBUG-SIGNED TEST BUILD v${VER} (not formal release)"
           fi
+          APK_FILE="AITranslator-android-v${VER}.apk"
+          for abi in arm64-v8a armeabi-v7a x86 x86_64; do
+            unzip -l "$APK_FILE" "lib/$abi/*.so" | grep -q '\.so' || { echo "::error::APK missing native libs for $abi"; exit 1; }
+          done
+          {
+            echo ""
+            echo "通用版 APK（v1.6.10 起）：含 arm64-v8a、armeabi-v7a、x86、x86_64 四種 ABI 原生庫（ML Kit 翻譯/OCR 與 sherpa-onnx/ONNX Runtime 依賴皆提供四種，已解包驗證）。"
+            echo "APK 大小：$(stat -c%s "$APK_FILE") bytes（v1.6.9 僅 arm64-v8a 為 29,204,956 bytes）。"
+            echo ""
+            echo 'APK 內 lib/ 清單：'
+            echo '```'
+            unzip -l "$APK_FILE" 'lib/*'
+            echo '```'
+          } >> release-signing-note.md
           cat release-signing-note.md >> "$GITHUB_STEP_SUMMARY"
       - name: Verify APK signature
         working-directory: apps/android

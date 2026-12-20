@@ -7,10 +7,14 @@ android {
         applicationId "com.ailivetranslate.app"
         minSdk 26
         targetSdk 33
-        versionCode 29
-        versionName "1.6.9"
-        // ML Kit translate 原生庫只打包真機 ARM ABI，控制 APK 大小（不支援 x86 模擬器）
-        ndk { abiFilters "arm64-v8a" }
+        versionCode 30
+        versionName "1.6.10"
+        // v1.6.10 通用版：打包全部可用 ABI。已解包驗證三組原生依賴皆提供
+        // 四種 ABI：ML Kit translate 17.0.3（libtranslate_jni.so）、ML Kit OCR
+        // text-recognition-bundled-common 16.0.0（libmlkit_google_ocr_pipeline.so，
+        // 各 script AAR 本身無 .so）、sherpa-onnx v1.13.5（libonnxruntime.so＋
+        // libsherpa-onnx-jni/c-api/cxx-api.so）。代價是 APK 明顯變大（見 README）。
+        ndk { abiFilters "arm64-v8a", "armeabi-v7a", "x86", "x86_64" }
     }
     signingConfigs {
         release {
