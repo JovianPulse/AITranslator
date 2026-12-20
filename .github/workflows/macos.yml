@@ -47,6 +47,17 @@ jobs:
             CODE_SIGN_IDENTITY="-" \
             2>&1 | tee build-test.log
           grep -E "Executed [0-9]+ tests" build-test.log | tail -1 >> "$GITHUB_STEP_SUMMARY" || true
+      - name: Push failure log to ci-log branch
+        if: failure()
+        run: |
+          grep -E "error:|XCTAssert|Test Case .* failed" build-test.log | head -60 > /tmp/ci-errors.txt || true
+          cd "$GITHUB_WORKSPACE"
+          git config user.name ci-log; git config user.email ci-log@local
+          git checkout --orphan ci-log-macos 2>/dev/null || git checkout ci-log-macos
+          cp /tmp/ci-errors.txt ci-errors-macos.txt
+          git add ci-errors-macos.txt
+          git commit -m "ci errors macos" || true
+          git push -f origin ci-log-macos || true
       - name: Surface build errors
         if: failure()
         run: |
