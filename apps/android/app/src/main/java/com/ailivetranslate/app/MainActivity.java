@@ -792,8 +792,8 @@ public class MainActivity extends Activity {
     }
 
     private TextView infoText() {
-        TextView t = new TextView(this); t.setTextSize(13);
-        t.setTextColor(C_MUTED); t.setLineSpacing(0, 1.3f);
+        TextView t = new TextView(this); t.setTextSize(14);
+        t.setTextColor(C_MUTED); t.setLineSpacing(0, 1.35f);
         t.setPadding(dp(2), dp(6), dp(2), dp(4)); return t;
     }
     private LinearLayout section(LinearLayout root) {
@@ -2099,7 +2099,12 @@ public class MainActivity extends Activity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(C_BG);
-        root.setPadding(dp(16), dp(18), dp(16), dp(28));
+        int widthDp = (int) (getResources().getDisplayMetrics().widthPixels
+                / getResources().getDisplayMetrics().density);
+        // v1.6.14 依裝置：平板/大螢幕內容限寬約 640dp 置中，不拉太寬難讀；
+        // 手機直向維持 16dp 邊距，常用按鈕在播放器下方拇指可及。
+        int sidePad = widthDp > 700 ? (widthDp - 640) / 2 : 16;
+        root.setPadding(dp(sidePad), dp(18), dp(sidePad), dp(28));
 
         TextView title = new TextView(this);
         title.setText("愛翻譯（AI 翻譯）"); title.setTextSize(24);
@@ -2185,7 +2190,7 @@ public class MainActivity extends Activity {
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         urlLp.setMarginEnd(dp(8));
         urlInput.setLayoutParams(urlLp);
-        Button play = btn("▶ 播放");
+        Button play = btn("▶ 播放"); play.setMinHeight(dp(56));
         play.setOnClickListener(v -> playUrl(urlInput.getText().toString().trim()));
         urlRow.addView(urlInput); urlRow.addView(play);
         // v1.6.11：貼上/輸入連結即自動連聊天，不需先按播放或啟動字幕翻譯
@@ -2204,6 +2209,11 @@ public class MainActivity extends Activity {
                 pending = () -> chatOnUrl(u);
                 ui.postDelayed(pending, 900);
             }
+        });
+        urlInput.setOnFocusChangeListener((v, has) -> {
+            if (has && mainScroll != null)
+                mainScroll.postDelayed(() -> mainScroll.smoothScrollTo(
+                        0, Math.max(0, v.getTop() - dp(80))), 250);
         });
         root.addView(urlRow); videoOnlyViews.add(urlRow);
         LinearLayout urlTools = new LinearLayout(this);
@@ -2348,7 +2358,7 @@ public class MainActivity extends Activity {
 
         buildChatUi(root); // v1.6.9 聊天室翻譯面板（影片入口專屬，不擋字幕/播放）
 
-        status = new TextView(this); status.setTextSize(13);
+        status = new TextView(this); status.setTextSize(14);
         status.setTextColor(0xFFC7D2E8); status.setLineSpacing(0, 1.25f);
         status.setBackground(rounded(C_CARD, 14, C_STROKE, 1));
         status.setPadding(dp(14), dp(12), dp(14), dp(12));
@@ -2523,6 +2533,7 @@ public class MainActivity extends Activity {
         cloudBox = new CheckBox(this);
         cloudBox.setText("啟用雲端翻譯（雲端需金鑰，本地端點免金鑰）");
         cloudBox.setTextColor(C_TEXT);
+        cloudBox.setMinHeight(dp(48));
         cloudBox.setChecked(prefs.getBoolean("cloudEnabled", false));
         cloudBox.setOnCheckedChangeListener((b, c) -> {
             prefs.edit().putBoolean("cloudEnabled", c).apply();
@@ -3522,6 +3533,11 @@ public class MainActivity extends Activity {
         LinearLayout kwRow = new LinearLayout(this);
         kwRow.setGravity(Gravity.CENTER_VERTICAL);
         searchInput = field("輸入關鍵字，例：新聞直播、歌回、VALORANT", false);
+        searchInput.setOnFocusChangeListener((v, has) -> {
+            if (has && mainScroll != null && searchSection != null)
+                mainScroll.postDelayed(() -> mainScroll.smoothScrollTo(
+                        0, Math.max(0, searchSection.getTop() - dp(12))), 250);
+        });
         searchInput.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
         searchInput.setOnEditorActionListener((v, actionId, event) -> {
             if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH) {
@@ -3565,6 +3581,7 @@ public class MainActivity extends Activity {
         searchLiveOnlyBox = new CheckBox(this);
         searchLiveOnlyBox.setText("只看直播");
         searchLiveOnlyBox.setTextColor(C_TEXT); searchLiveOnlyBox.setTextSize(14);
+        searchLiveOnlyBox.setMinHeight(dp(48));
         searchLiveOnlyBox.setButtonTintList(ColorStateList.valueOf(C_ACCENT));
         searchLiveOnlyBox.setMinHeight(dp(52));
         searchLiveOnlyBox.setChecked(prefs.getBoolean("searchLiveOnly", true));
@@ -4164,6 +4181,7 @@ public class MainActivity extends Activity {
         chatOnlyTrBox = new CheckBox(this);
         chatOnlyTrBox.setText("只看譯文");
         chatOnlyTrBox.setTextColor(C_TEXT); chatOnlyTrBox.setTextSize(14);
+        chatOnlyTrBox.setMinHeight(dp(48));
         chatOnlyTrBox.setButtonTintList(ColorStateList.valueOf(C_ACCENT));
         chatOnlyTrBox.setMinHeight(dp(52));
         chatOnlyTrBox.setChecked(prefs.getBoolean("chatOnlyTranslated", false));
@@ -4253,6 +4271,7 @@ public class MainActivity extends Activity {
         CheckBox overlayBox = new CheckBox(this);
         overlayBox.setText("全螢幕聊天疊加（橫向半透明，不擋播放器控制）");
         overlayBox.setTextColor(C_TEXT); overlayBox.setTextSize(14);
+        overlayBox.setMinHeight(dp(48));
         overlayBox.setButtonTintList(ColorStateList.valueOf(C_ACCENT));
         overlayBox.setMinHeight(dp(52));
         overlayBox.setChecked(prefs.getBoolean("chatOverlayEnabled", true));
