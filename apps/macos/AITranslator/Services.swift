@@ -143,6 +143,70 @@ public enum PipelineCopy {
 }
 
 
+
+// ---------- 無聲／幻覺字幕門檻（iOS／macOS 同步） ----------
+// 播放器錯誤頁／暫停／DRM 靜音時音量接近 0，Apple Speech 仍可能
+// 對噪聲吐出日文亂碼幻覺。對策：音量過低的音訊不送辨識（帶
+// hangover，句中短停頓不切斷），且低信心＋重複的辨識結果丟棄。
+public struct AudioGate {
+    public static let silenceRMS: Float = 0.0015   // 約 -56 dBFS
+    public static let hangoverBuffers = 4          // 約 1 秒（0.25 秒/段）
+    private var hangover = 0
+    public private(set) var silentBuffers = 0
+    public init() {}
+    public mutating func shouldFeed(rms: Float) -> Bool {
+        if rms >= Self.silenceRMS {
+            hangover = Self.hangoverBuffers
+            silentBuffers = 0
+            return true
+        }
+        silentBuffers += 1
+        if hangover > 0 { hangover -= 1; return true }
+        return false
+    }
+    public mutating func reset() { hangover = 0; silentBuffers = 0 }
+
+    public static func rmsFloat(_ samples: [Float]) -> Float {
+        guard !samples.isEmpty else { return 0 }
+        var sum: Float = 0
+        for v in samples { sum += v * v }
+        return (sum / Float(samples.count)).squareRoot()
+    }
+
+    // 平均信心 0 表示系統未提供信心，不單獨丟棄；低信心且
+    // （重複率高或過長）才判幻覺，避免誤殺正常小聲說話。
+    public static func isLikelyHallucination(
+        text: String, avgConfidence: Float) -> Bool {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if t.isEmpty { return true }
+        guard avgConfidence > 0, avgConfidence < 0.25 else {
+            return false
+        }
+        let chars = Array(t.filter { !$0.isWhitespace })
+        guard chars.count >= 4 else { return true }
+        let unique = Set(chars).count
+        let repetition = 1.0 - Double(unique) / Double(chars.count)
+        if repetition > 0.6 { return true }
+        // 同一短語連續重複（幻覺常見：同じ同じ同じ…）
+        for len in 1...4 where chars.count >= len * 3 {
+            let unit = Array(chars.prefix(len))
+            var repeated = true
+            for i in 0..<(len * 3) where chars[i] != unit[i % len] {
+                repeated = false; break
+            }
+            if repeated { return true }
+        }
+        return avgConfidence < 0.12 && chars.count >= 12
+    }
+
+    public static func avgConfidence(
+        _ confidences: [Float]) -> Float {
+        let valid = confidences.filter { $0 > 0 }
+        guard !valid.isEmpty else { return 0 }
+        return valid.reduce(0, +) / Float(valid.count)
+    }
+}
+
 // ---------- 斷句管線（iOS／macOS 同步，改一邊須同步另一邊） ----------
 // Apple Speech partial 只顯示未完句、不翻譯；定稿以「句末標點＋停頓
 // 約 0.8 秒＋最大累積約 7 秒」為準，不每段強制成句。短碎片與連接詞
@@ -1156,6 +1220,7 @@ public final class SpeechRecognizer: ObservableObject {
     @Published public var errorMessage: String?
 
     private let audioEngine = AVAudioEngine()
+    private var audioGate = AudioGate()
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
     private var recognizer: SFSpeechRecognizer?
@@ -1222,7 +1287,20 @@ public final class SpeechRecognizer: ObservableObject {
             let format = input.outputFormat(forBus: 0)
             input.removeTap(onBus: 0)
             input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
-                self?.request?.append(buffer)
+                guard let self = self else { return }
+                // 音量過低（錯誤頁／靜音／無人說話）不送辨識，
+                // 避免噪聲幻覺；hangover 保留句中短停頓。
+                var rms: Float = 0
+                if let ch = buffer.floatChannelData?[0],
+                   buffer.frameLength > 0 {
+                    let n = Int(buffer.frameLength)
+                    var sum: Float = 0
+                    for i in 0..<n { sum += ch[i] * ch[i] }
+                    rms = (sum / Float(n)).squareRoot()
+                }
+                if self.audioGate.shouldFeed(rms: rms) {
+                    self.request?.append(buffer)
+                }
             }
             audioEngine.prepare()
             try audioEngine.start()
@@ -1240,6 +1318,16 @@ public final class SpeechRecognizer: ObservableObject {
                 DispatchQueue.main.async {
                     guard let self = self else { return }
                     if let result = result {
+                        let conf = AudioGate.avgConfidence(
+                            result.bestTranscription.segments
+                                .map { $0.confidence })
+                        if AudioGate.isLikelyHallucination(
+                            text: result.bestTranscription
+                                .formattedString,
+                            avgConfidence: conf) {
+                            self.segmentDiagnostic =
+                                "已丟棄低信心疑似幻覺辨識（無聲／噪聲）"
+                        } else {
                         _ = self.segmenter.ingest(
                             result.bestTranscription.formattedString,
                             isFinal: result.isFinal,
@@ -1247,6 +1335,7 @@ public final class SpeechRecognizer: ObservableObject {
                         self.transcript = self.segmenter.displayText
                         self.segmentDiagnostic =
                             self.segmenter.diagnostic
+                        }
                     }
                     if error != nil || (result?.isFinal ?? false) {
                         self.stop()

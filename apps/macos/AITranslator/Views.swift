@@ -286,6 +286,8 @@ struct VideoView: View {
     @State private var subtitleLine: String = ""
     @State private var subtitleOriginal: String = ""
     @State private var statusText: String = "貼上 YouTube／Twitch／Bilibili 連結，或用下方搜尋。"
+    @State private var biliOpenURL: String? = nil   // 「在 Bilibili 開啟」備援
+    @State private var biliLoadToken = 0
     @State private var sourceLang: String = "ja"
     @State private var draftText: String = ""
     @State private var draftResult: String = ""
@@ -365,6 +367,11 @@ struct VideoView: View {
                 }
                 Text(statusText).font(.footnote)
                     .foregroundColor(.secondary)
+                if let biliOpenURL, let url = URL(string: biliOpenURL) {
+                    Button("在 Bilibili 開啟") {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
                 BoundaryNote(text: PipelineCopy.twoStepNote(settings.backendType) + PipelineCopy.textOnlyPathsNote + "影片沒有官方字幕時，雲端翻譯無法辨識語音：下一步是啟動系統音訊字幕（ScreenCaptureKit 擷取播放聲音 → ① Apple Speech 辨識 → ② 翻譯；需螢幕錄製權限），或改看官方字幕／聊天翻譯。")
                 BoundaryNote(text: "字幕來源：系統音訊擷取（ScreenCaptureKit，需螢幕錄製權限）＋Apple Speech 本機辨識、播放器內官方字幕（CC）、聊天／彈幕翻譯。Bilibili 官方字幕軌匿名多半需主站登入才回傳，App 如實明示、不要求貼 Cookie。會員／地區／付費限制不繞過；播放器全螢幕由系統接管時無法疊加翻譯字幕。macOS 版不能直接連 Muse。")
                 SearchSection(onPick: { url in
@@ -518,6 +525,9 @@ struct VideoView: View {
 
     private func loadBilibili(_ link: BiliLink) {
         platformLabel = "Bilibili"
+        biliLoadToken += 1
+        let token = biliLoadToken
+        biliOpenURL = link.isLive ? nil : link.canonicalURL
         switch link {
         case .live(let roomId):
             embed = embedHTML(youtubeId: nil, twitchChannel: nil,
@@ -525,40 +535,106 @@ struct VideoView: View {
             statusText = "已載入 Bilibili 官方直播嵌入；彈幕唯讀連接中…"
             chat.startBilibili(roomId: roomId)
         case .video(let bvid, let aid, let page):
-            embed = embedHTML(
-                youtubeId: nil, twitchChannel: nil,
-                biliSrc: BilibiliCore.embedURL(
-                    bvid: bvid, aid: aid, cid: nil, page: page,
-                    danmaku: settings.biliDanmaku))
-            statusText = "已載入 Bilibili 官方外鏈播放器。官方字幕軌匿名多半需主站登入；無字幕請啟動系統音訊字幕。"
+            // 播放前先查公開 view API 狀態（刪除／禁止轉載／地區／
+            // 登入等不載官方錯誤頁），確認可播才以 aid＋bvid＋
+            // 該分 P cid＋page 嵌入。
+            embed = nil
             chat.stop()
+            statusText = "檢查 Bilibili 影片狀態中（免登入公開資訊）…"
+            Task {
+                do {
+                    let (info, verdict) = try await BilibiliService
+                        .shared.videoPlayback(
+                            bvid: bvid, aid: aid, requestedPage: page)
+                    guard token == biliLoadToken else { return }
+                    if verdict.canEmbed {
+                        embed = embedHTML(
+                            youtubeId: nil, twitchChannel: nil,
+                            biliSrc: BilibiliCore.embedURL(
+                                bvid: info?.bvid.isEmpty == false
+                                    ? info?.bvid : bvid,
+                                aid: (info?.aid ?? 0) > 0
+                                    ? info?.aid : aid,
+                                cid: verdict.selectedCid,
+                                page: verdict.selectedPage,
+                                danmaku: settings.biliDanmaku))
+                        statusText = "已載入 Bilibili 官方外鏈播放器"
+                            + (info.map { "《\($0.title)》" } ?? "")
+                            + "。官方字幕軌匿名多半需主站登入；"
+                            + "無字幕請啟動系統音訊字幕。"
+                            + (verdict.message.isEmpty
+                               ? "" : " " + verdict.message)
+                    } else {
+                        embed = nil
+                        if systemAudio.isRunning { systemAudio.stop() }
+                        subtitleLine = ""; subtitleOriginal = ""
+                        statusText = verdict.message
+                    }
+                } catch {
+                    guard token == biliLoadToken else { return }
+                    embed = embedHTML(
+                        youtubeId: nil, twitchChannel: nil,
+                        biliSrc: BilibiliCore.embedURL(
+                            bvid: bvid, aid: aid, cid: nil, page: page,
+                            danmaku: settings.biliDanmaku))
+                    statusText = "影片狀態檢查未完成："
+                        + "\(error.localizedDescription)"
+                        + "無法先確認可否播放，仍載入官方播放器嘗試；"
+                        + "若顯示「視頻連結失效」等錯誤頁，請按"
+                        + "「在 Bilibili 開啟」確認，並停止系統音訊"
+                        + "字幕避免無聲幻覺。"
+                }
+            }
         case .episode, .season:
+            embed = nil
             statusText = "番劇連結：解析集數中…"
             Task {
                 let service = BilibiliService.shared
                 do {
                     let info: BilibiliCore.BiliSeasonInfo
+                    var wantedEp: Int64? = nil
                     if case .episode(let id) = link {
+                        wantedEp = id
                         info = try await service.seasonInfo(
                             seasonId: nil, episodeId: id)
                     } else if case .season(let id) = link {
                         info = try await service.seasonInfo(
                             seasonId: id, episodeId: nil)
                     } else { return }
-                    if let ep = info.episodes.first {
+                    guard token == biliLoadToken else { return }
+                    // ep 連結要播指定集，不可誤播第一集。
+                    let ep = info.episodes.first {
+                        $0.epId == wantedEp
+                    } ?? info.episodes.first
+                    if let ep = ep,
+                       ep.bvid.isEmpty == false || ep.aid > 0 {
                         embed = embedHTML(
                             youtubeId: nil, twitchChannel: nil,
                             biliSrc: BilibiliCore.embedURL(
                                 bvid: ep.bvid.isEmpty ? nil : ep.bvid,
-                                aid: nil,
+                                aid: ep.aid > 0 ? ep.aid : nil,
                                 cid: ep.cid > 0 ? ep.cid : nil, page: 1,
                                 danmaku: settings.biliDanmaku))
-                        statusText = "已載入番劇《\(info.title)》第 1 集（官方外鏈播放器；地區／會員限制由官方如實顯示）。"
+                        statusText = "已載入番劇《\(info.title)》"
+                            + "\(ep.title)（官方外鏈播放器；地區／會員"
+                            + "限制由官方如實顯示）。"
+                            + (info.restrictionNote.map { " " + $0 }
+                               ?? "")
                     } else {
-                        statusText = "番劇解析不到集數（可能地區限制或需會員），不繞過。"
+                        embed = nil
+                        if systemAudio.isRunning { systemAudio.stop() }
+                        statusText = "番劇解析不到可嵌入的集數（可能"
+                            + "地區限制、需會員或禁止外鏈），不繞過。"
+                            + "下一步：按「在 Bilibili 開啟」到官方"
+                            + "頁面觀看；字幕辨識不啟動。"
                     }
                 } catch {
-                    statusText = "番劇解析失敗：\(error.localizedDescription)"
+                    guard token == biliLoadToken else { return }
+                    embed = nil
+                    statusText = "番劇解析失敗："
+                        + "\(error.localizedDescription)"
+                        + "下一步：按「在 Bilibili 開啟」確認地區／"
+                        + "會員／付費狀態。"
                 }
             }
         case .shortLink(let url):
@@ -567,6 +643,7 @@ struct VideoView: View {
                 do {
                     let resolved = try await BilibiliService.shared
                         .resolveShortLink(url)
+                    guard token == biliLoadToken else { return }
                     linkText = resolved
                     loadLink(resolved)
                 } catch {
@@ -1130,7 +1207,7 @@ struct SettingsView: View {
                 BoundaryNote(text: "登入只用於發言與 Twitch 官方搜尋；配額與身分記在你自己的專案／帳號。Bilibili 登入不實作：官方 OAuth 非主站登入，不能解鎖字幕／會員。")
             }
             Section("關於") {
-                Text("愛翻譯（AI 翻譯）macOS v0.1.2（修正雲端翻譯下載提示：分清 ① 語音轉文字與 ② 文字翻譯，雲端翻譯不需下載模型）")
+                Text("愛翻譯（AI 翻譯）macOS v0.1.3（修正 Bilibili 播放錯誤與幻覺字幕：播放前查狀態、禁止轉載／刪除等明示＋「在 Bilibili 開啟」備援、不載錯誤頁；無聲不送辨識、低信心幻覺丟棄。沿用 v0.1.2 修正雲端翻譯下載提示）")
                 BoundaryNote(text: "macOS 版不能直接連 Muse。系統音訊字幕需螢幕錄製權限；ad-hoc 簽章未公證，更新後權限可能需重新授權。金鑰只存 Keychain、遮罩顯示、不進匯出。")
             }
         }

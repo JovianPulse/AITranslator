@@ -90,7 +90,16 @@ final class BilibiliCoreTests: XCTestCase {
             BilibiliCore.embedURL(bvid: "BV1xx411c7mD", aid: nil,
                                   cid: 62131, page: 1, danmaku: true),
             "https://player.bilibili.com/player.html"
-                + "?bvid=BV1xx411c7mD&cid=62131&danmaku=1&autoplay=0")
+                + "?bvid=BV1xx411c7mD&cid=62131&page=1&danmaku=1&autoplay=0")
+        // 官方分享碼格式：aid＋bvid＋cid＋page 一併帶
+        XCTAssertEqual(
+            BilibiliCore.embedURL(bvid: "BV19AngzXEaF",
+                                  aid: 115270228117861,
+                                  cid: 32650169373, page: 1,
+                                  danmaku: true),
+            "https://player.bilibili.com/player.html"
+                + "?aid=115270228117861&bvid=BV19AngzXEaF"
+                + "&cid=32650169373&page=1&danmaku=1&autoplay=0")
         XCTAssertEqual(
             BilibiliCore.embedURL(bvid: nil, aid: 170001, cid: nil,
                                   page: 2, danmaku: false),
@@ -498,5 +507,114 @@ final class BilibiliCoreTests: XCTestCase {
         let parsed = BilibiliCore.parseSearch(
             LiveChatCore.parseJSON(Data(json.utf8)), typeIdx: 0)
         XCTAssertEqual(parsed.results[0].desc, "這是簡介")
+    }
+
+    // ---------- 播放前狀態判定 ----------
+    func testVerdictDeletedAndBadLink() {
+        let deleted = BilibiliCore.verdict(
+            apiCode: -404, message: "啥都木有", info: nil,
+            requestedPage: 1)
+        XCTAssertEqual(deleted.kind, .blocked)
+        XCTAssertFalse(deleted.canEmbed)
+        XCTAssertTrue(deleted.message.contains("在 Bilibili 開啟"))
+        let bad = BilibiliCore.verdict(
+            apiCode: -400, message: "请求错误", info: nil,
+            requestedPage: 1)
+        XCTAssertEqual(bad.kind, .blocked)
+        let area = BilibiliCore.verdict(
+            apiCode: -10403, message: "", info: nil, requestedPage: 1)
+        XCTAssertEqual(area.kind, .blocked)
+        let unknown = BilibiliCore.verdict(
+            apiCode: -999, message: "x", info: nil, requestedPage: 1)
+        XCTAssertEqual(unknown.kind, .unknown)
+        XCTAssertTrue(unknown.canEmbed)
+    }
+
+    func testVerdictNoReprintReproCase() throws {
+        // 複現 BV19AngzXEaF：主站可播、state 0，但 no_reprint=1
+        // 外鏈嵌入回官方錯誤頁，必須判定不嵌入＋官方開啟備援。
+        let json = """
+        {"code":0,"data":{"bvid":"BV19AngzXEaF",
+        "aid":115270228117861,"cid":32650169373,"state":0,
+        "title":"我玩了最有趣的解谜益智游戏！结果！？",
+        "rights":{"no_reprint":1,"pay":0},
+        "pages":[{"cid":32650169373,"page":1,"part":"x"}]}}
+        """
+        let root = try XCTUnwrap(
+            JSONSerialization.jsonObject(
+                with: Data(json.utf8)) as? [String: Any])
+        let info = try XCTUnwrap(BilibiliCore.parseView(root))
+        XCTAssertTrue(info.noReprint)
+        let v = BilibiliCore.verdict(
+            apiCode: 0, message: "OK", info: info, requestedPage: 1)
+        XCTAssertEqual(v.kind, .blocked)
+        XCTAssertTrue(v.message.contains("禁止轉載"))
+        XCTAssertTrue(v.message.contains("在 Bilibili 開啟"))
+    }
+
+    func testVerdictPlayablePageAndCid() throws {
+        let json = """
+        {"code":0,"data":{"bvid":"BV1xx411c7mD","aid":2,"state":0,
+        "rights":{"no_reprint":0},
+        "pages":[{"cid":111,"page":1},{"cid":222,"page":2}]}}
+        """
+        let root = try XCTUnwrap(
+            JSONSerialization.jsonObject(
+                with: Data(json.utf8)) as? [String: Any])
+        let info = try XCTUnwrap(BilibiliCore.parseView(root))
+        let v2 = BilibiliCore.verdict(
+            apiCode: 0, message: "", info: info, requestedPage: 2)
+        XCTAssertEqual(v2.kind, .playable)
+        XCTAssertEqual(v2.selectedPage, 2)
+        XCTAssertEqual(v2.selectedCid, 222)
+        let v9 = BilibiliCore.verdict(
+            apiCode: 0, message: "", info: info, requestedPage: 9)
+        XCTAssertEqual(v9.selectedPage, 1)
+        XCTAssertTrue(v9.message.contains("第 9 P 不存在"))
+    }
+
+    func testVerdictStateLocked() throws {
+        var info = BilibiliCore.BiliVideoInfo()
+        info.bvid = "BV1xx411c7mD"; info.state = -4
+        var page = BilibiliCore.BiliPage(); page.cid = 1
+        info.pages = [page]
+        let v = BilibiliCore.verdict(
+            apiCode: 0, message: "", info: info, requestedPage: 1)
+        XCTAssertEqual(v.kind, .blocked)
+    }
+
+    func testParseEpIdParam() {
+        XCTAssertEqual(
+            BilibiliCore.parseLink(
+                "https://www.bilibili.com/bangumi/play/ss28747?ep_id=733316"),
+            .episode(id: 733316))
+    }
+
+    // ---------- 無聲／幻覺門檻 ----------
+    func testAudioGateSilence() {
+        var gate = AudioGate()
+        XCTAssertFalse(gate.shouldFeed(rms: 0))
+        XCTAssertFalse(gate.shouldFeed(rms: 0.0005))
+        XCTAssertTrue(gate.shouldFeed(rms: 0.05))
+        // hangover：句中短停頓仍送，持續無聲後停送
+        XCTAssertTrue(gate.shouldFeed(rms: 0))
+        for _ in 0..<AudioGate.hangoverBuffers {
+            _ = gate.shouldFeed(rms: 0)
+        }
+        XCTAssertFalse(gate.shouldFeed(rms: 0))
+    }
+
+    func testHallucinationDiscard() {
+        XCTAssertTrue(AudioGate.isLikelyHallucination(
+            text: "ああああああああ", avgConfidence: 0.1))
+        XCTAssertTrue(AudioGate.isLikelyHallucination(
+            text: "同じ同じ同じ同じ", avgConfidence: 0.2))
+        XCTAssertFalse(AudioGate.isLikelyHallucination(
+            text: "今日はいい天気ですね", avgConfidence: 0.9))
+        // 無信心資料（0）不單獨丟棄，避免誤殺
+        XCTAssertFalse(AudioGate.isLikelyHallucination(
+            text: "今日はいい天気ですね", avgConfidence: 0))
+        XCTAssertEqual(AudioGate.avgConfidence([0, 0.5, 1.0]), 0.75)
+        XCTAssertEqual(AudioGate.avgConfidence([0, 0]), 0)
     }
 }

@@ -833,6 +833,7 @@ struct VideoView: View {
     @State private var biliCid: Int64?
     @State private var biliPage: Int = 1
     @State private var biliEpId: Int64?
+    @State private var biliBlocked = false   // 播放前檢查判定不可播：不載錯誤頁
     @State private var errorText: String?
     @State private var bridge = PlayerBridge()
     @State private var showWizard: String?
@@ -1120,6 +1121,16 @@ struct VideoView: View {
                 Text(biliInfoText).font(.footnote)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
+            if let link = biliLink, !link.isLive,
+               let url = URL(string: link.canonicalURL) {
+                Button(biliBlocked
+                       ? "在 Bilibili 開啟（確認官方狀態）"
+                       : "在 Bilibili 開啟") {
+                    UIApplication.shared.open(url)
+                }
+                .buttonStyle(.bordered)
+                .frame(minHeight: 44)
+            }
             if biliPages.count > 1 {
                 Text("分 P（共 \(biliPages.count) P）：")
                     .font(.caption).foregroundColor(.secondary)
@@ -1277,7 +1288,16 @@ struct VideoView: View {
     private func selectBiliEpisode(_ ep: BilibiliCore.BiliEpisode) {
         biliEpId = ep.epId
         biliBvid = ep.bvid.isEmpty ? nil : ep.bvid
+        biliAid = ep.aid > 0 ? ep.aid : nil
         biliCid = ep.cid > 0 ? ep.cid : nil
+        biliBlocked = biliBvid == nil && biliAid == nil
+        if biliBlocked {
+            embed = nil
+            biliInfoText = "此集查不到可嵌入的影片編號（bvid／aid），"
+                + "官方播放器會顯示錯誤頁，故不載入。下一步：按"
+                + "「在 Bilibili 開啟」到官方頁面觀看（地區／會員／"
+                + "付費以官方為準，App 不繞過），字幕辨識不啟動。"
+        }
         biliPage = 1
         biliTitle = ep.title
         refreshBiliEmbed()
@@ -1300,6 +1320,7 @@ struct VideoView: View {
         biliCid = nil
         biliPage = 1
         biliEpId = nil
+        biliBlocked = false
         loadedYtId = nil
         loadedTwitchChannel = nil
         if case .live(let roomId) = link {
@@ -1313,49 +1334,66 @@ struct VideoView: View {
             biliBvid = bvid
             biliAid = aid
             biliPage = page
-            refreshBiliEmbed()
-            biliInfoText = "載入影片資訊中（免登入）…"
-            biliSubs.reset(note: "取得影片資訊後查詢官方字幕軌…")
+            // 播放前先查公開 view API 狀態，確認可播才載入嵌入；
+            // 已刪除／編號錯誤等不載官方錯誤頁、字幕管線不啟動。
+            embed = nil
+            biliInfoText = "檢查影片狀態中（免登入公開資訊）…"
+            biliSubs.reset(note: "確認影片可播放後查詢官方字幕軌…")
             Task {
                 do {
-                    let info = try await BilibiliService.shared
-                        .videoInfo(bvid: bvid, aid: aid)
+                    let (info, verdict) = try await BilibiliService
+                        .shared.videoPlayback(
+                            bvid: bvid, aid: aid, requestedPage: page)
                     guard biliLink == link else { return }
-                    biliTitle = info.title
-                    biliBvid = info.bvid.isEmpty ? bvid : info.bvid
-                    biliAid = info.aid > 0 ? info.aid : aid
-                    biliPages = info.pages
-                    let selected = info.pages.first {
-                        $0.page == page
-                    } ?? info.pages.first
-                    if let selected = selected {
-                        biliPage = selected.page
-                        biliCid = selected.cid
+                    if let info = info {
+                        biliTitle = info.title
+                        biliBvid = info.bvid.isEmpty ? bvid : info.bvid
+                        biliAid = info.aid > 0 ? info.aid : aid
+                        biliPages = info.pages
                     }
-                    var notes: [String] = []
-                    if !info.owner.isEmpty {
-                        notes.append("UP 主：\(info.owner)")
-                    }
-                    if info.pages.count > 1 {
-                        notes.append("共 \(info.pages.count) P")
-                    }
-                    if let pay = info.payNote { notes.append(pay) }
-                    biliInfoText = notes.joined(separator: "・")
-                    refreshBiliEmbed()
-                    if let bv = biliBvid, let cid = biliCid {
-                        biliSubs.loadTracks(bvid: bv, cid: cid)
+                    biliPage = verdict.selectedPage
+                    biliCid = verdict.selectedCid
+                    biliBlocked = !verdict.canEmbed
+                    if verdict.canEmbed {
+                        var notes: [String] = []
+                        if let info = info, !info.owner.isEmpty {
+                            notes.append("UP 主：\(info.owner)")
+                        }
+                        if biliPages.count > 1 {
+                            notes.append("共 \(biliPages.count) P")
+                        }
+                        if !verdict.message.isEmpty {
+                            notes.append(verdict.message)
+                        }
+                        biliInfoText = notes.joined(separator: "・")
+                        refreshBiliEmbed()
+                        if let bv = biliBvid, let cid = biliCid {
+                            biliSubs.loadTracks(bvid: bv, cid: cid)
+                        } else {
+                            biliSubs.reset(note: "查不到此影片的 cid，"
+                                + "官方字幕軌查詢不到；請用下方系統音訊"
+                                + "字幕（ReplayKit）。")
+                        }
                     } else {
-                        biliSubs.reset(note: "查不到此影片的 cid，"
-                            + "官方字幕軌查詢不到；請用下方系統音訊"
-                            + "字幕（ReplayKit）。")
+                        embed = nil
+                        biliInfoText = verdict.message
+                        biliSubs.reset(note: "影片不可播放，官方字幕與"
+                            + "系統音訊辨識都不啟動，避免無聲幻覺字幕。"
+                            + "若系統音訊字幕正在接收，請按停止。")
                     }
                 } catch {
                     guard biliLink == link else { return }
+                    // 風控／網路查不到狀態：不假裝已確認，仍試嵌入
+                    // ＋明示＋官方頁備援（嵌入頁本身可能可播）。
                     let msg = (error as? LocalizedError)?
                         .errorDescription ?? error.localizedDescription
-                    biliInfoText = "影片資訊取得失敗：\(msg)"
-                        + "播放器已載入，可直接按播放（地區／會員／"
-                        + "付費以官方播放器顯示為準）。"
+                    biliBlocked = false
+                    biliInfoText = "影片狀態檢查未完成：\(msg)"
+                        + "無法先確認可否播放，仍載入官方播放器嘗試；"
+                        + "若顯示「視頻連結失效」等錯誤頁，請按"
+                        + "「在 Bilibili 開啟」確認，並停止系統音訊"
+                        + "字幕避免無聲幻覺。"
+                    refreshBiliEmbed()
                     biliSubs.reset(note: "影片資訊失敗，官方字幕軌"
                         + "查詢不到；請用下方系統音訊字幕（ReplayKit）。")
                 }
@@ -1433,7 +1471,11 @@ struct VideoView: View {
                 guard biliLink == link else { return }
                 let msg = (error as? LocalizedError)?.errorDescription
                     ?? error.localizedDescription
+                biliBlocked = true
+                embed = nil
                 biliInfoText = "番劇資訊取得失敗：\(msg)"
+                    + "下一步：按「在 Bilibili 開啟」到官方頁面確認"
+                    + "地區／會員／付費狀態；字幕辨識不啟動。"
                 biliSubs.reset(note: "番劇資訊失敗，無法載入播放器；"
                     + "可開官方頁面確認地區／會員／付費狀態。")
             }
@@ -3207,7 +3249,7 @@ struct SettingsView: View {
                     BoundaryNote(text: BilibiliCore.loginBoundaryNote)
                 }
                 Section("邊界與版本") {
-                    BoundaryNote(text: "愛翻譯 iOS 原型 v0.4.2（修正雲端翻譯下載提示：分清 ① 語音轉文字（Apple Speech，系統語音辨識資產不是翻譯模型）與 ② 文字翻譯（雲端翻譯不需下載模型）；Vision OCR 免下載；官方字幕／聊天／彈幕／搜尋／純文字不被辨識提示擋住。沿用 v0.4.1 雙軌精修／搜尋翻譯／彈幕草稿、v0.4.0 Bilibili／Index-Translate 範本（新增 Bilibili 影片／直播／番劇搜尋與官方播放器、彈幕開關、官方字幕軌翻譯同步、可選 Index-Translate 免費公開翻譯範本（非預設）。沿用 v0.3.0 ReplayKit 系統音訊骨架（真機廣播需簽章＋iPhone，未驗證）、v0.2.2 Twitch 搜尋兩層、v0.2.1 字幕開關／頁面順序、v0.2.0 聊天重播三狀態、發言三條路、免金鑰搜尋、聊天疊加）。未簽章版無法直接裝真 iPhone。")
+                    BoundaryNote(text: "愛翻譯 iOS 原型 v0.4.3（修正 Bilibili 播放錯誤與幻覺字幕：播放前以公開 view API 查狀態，已刪除／編號錯誤／地區／登入限制白話明示＋下一步＋「在 Bilibili 開啟」備援，不載官方錯誤頁；嵌入帶 aid＋bvid＋該分 P cid＋page；無聲／音量過低不送辨識、低信心重複幻覺丟棄。沿用 v0.4.2 修正雲端翻譯下載提示：分清 ① 語音轉文字（Apple Speech，系統語音辨識資產不是翻譯模型）與 ② 文字翻譯（雲端翻譯不需下載模型）；Vision OCR 免下載；官方字幕／聊天／彈幕／搜尋／純文字不被辨識提示擋住。沿用 v0.4.1 雙軌精修／搜尋翻譯／彈幕草稿、v0.4.0 Bilibili／Index-Translate 範本（新增 Bilibili 影片／直播／番劇搜尋與官方播放器、彈幕開關、官方字幕軌翻譯同步、可選 Index-Translate 免費公開翻譯範本（非預設）。沿用 v0.3.0 ReplayKit 系統音訊骨架（真機廣播需簽章＋iPhone，未驗證）、v0.2.2 Twitch 搜尋兩層、v0.2.1 字幕開關／頁面順序、v0.2.0 聊天重播三狀態、發言三條路、免金鑰搜尋、聊天疊加）。未簽章版無法直接裝真 iPhone。")
                     BoundaryNote(text: "會員限定／私人聊天讀不到，不繞 DRM、會員或地區限制。")
                     BoundaryNote(text: "未簽章 IPA 無法直接裝真 iPhone，需 Apple Developer 簽章／TestFlight；本原型未真機實測（開發者沒有 iPhone），僅模擬器建置與單元測試。")
                 }

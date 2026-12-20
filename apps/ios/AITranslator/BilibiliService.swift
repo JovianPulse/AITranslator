@@ -127,6 +127,33 @@ public final class BilibiliService {
         return info
     }
 
+    // 播放前狀態檢查：view API 的 code／state／pages 先判定，
+    // 刪除（-404）／編號錯誤（-400）／地區／登入等回 blocked，
+    // 呼叫端不載入官方錯誤頁。風控 412／網路錯誤仍 throw，
+    // 呼叫端降級為 unknown（可試嵌入＋明示＋官方頁備援）。
+    public func videoPlayback(bvid: String?, aid: Int64?,
+                              requestedPage: Int) async throws
+        -> (info: BilibiliCore.BiliVideoInfo?,
+            verdict: BilibiliCore.PlaybackVerdict) {
+        let mixin = try await wbiMixin()
+        var params: [(String, String)] = []
+        if let bvid = bvid { params.append(("bvid", bvid)) }
+        else if let aid = aid { params.append(("aid", String(aid))) }
+        let url = BilibiliCore.signedURL(
+            base: "https://api.bilibili.com/x/web-interface/wbi/view",
+            params: params, mixin: mixin,
+            wts: Int64(Date().timeIntervalSince1970))
+        let root = try await getJSON(
+            url, referer: "https://www.bilibili.com/",
+            allowApiError: true)
+        let code = (root?["code"] as? NSNumber)?.intValue
+        let message = (root?["message"] as? String) ?? ""
+        let info = (code == 0) ? BilibiliCore.parseView(root) : nil
+        return (info, BilibiliCore.verdict(
+            apiCode: code, message: message, info: info,
+            requestedPage: requestedPage))
+    }
+
     public func seasonInfo(seasonId: Int64?, episodeId: Int64?)
         async throws -> BilibiliCore.BiliSeasonInfo {
         var url = "https://api.bilibili.com/pgc/view/web/season?"

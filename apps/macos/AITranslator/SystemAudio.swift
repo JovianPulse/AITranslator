@@ -19,6 +19,8 @@ public final class SystemAudioRecognizer: NSObject, ObservableObject {
     public var onFinalLine: ((String, [String], String) -> Void)?
     @Published public var segmentDiagnostic: String = ""
     private var segmenter = SentenceSegmenter()
+    private var audioGate = AudioGate()
+    private var silentSince: Date?
     private var tickTask: Task<Void, Never>?
 
     private var stream: SCStream?
@@ -34,6 +36,7 @@ public final class SystemAudioRecognizer: NSObject, ObservableObject {
         transcript = ""
         lastFinal = ""
         segmenter.reset()
+        audioGate.reset(); silentSince = nil
         let auth = await withCheckedContinuation { cont in
             SFSpeechRecognizer.requestAuthorization { cont.resume(returning: $0) }
         }
@@ -130,6 +133,18 @@ public final class SystemAudioRecognizer: NSObject, ObservableObject {
                 guard let self else { return }
                 if let result {
                     let text = result.bestTranscription.formattedString
+                    let conf = AudioGate.avgConfidence(
+                        result.bestTranscription.segments
+                            .map { $0.confidence })
+                    if AudioGate.isLikelyHallucination(
+                        text: text, avgConfidence: conf) {
+                        self.segmentDiagnostic =
+                            "已丟棄低信心疑似幻覺辨識（無聲／噪聲）"
+                        if result.isFinal, self.isRunning {
+                            self.beginRecognition()
+                        }
+                        return
+                    }
                     let segs = self.segmenter.ingest(
                         text, isFinal: result.isFinal,
                         now: Date().timeIntervalSince1970)
@@ -160,12 +175,42 @@ extension SystemAudioRecognizer: SCStreamDelegate {
 }
 
 extension SystemAudioRecognizer: SCStreamOutput {
+    nonisolated static func rms(of sampleBuffer: CMSampleBuffer)
+        -> Float {
+        guard let block = CMSampleBufferGetDataBuffer(sampleBuffer)
+        else { return 0 }
+        var length = 0
+        var pointer: UnsafeMutablePointer<Int8>?
+        guard CMBlockBufferGetDataPointer(
+            block, atOffset: 0, lengthAtOffsetOut: nil,
+            totalLengthOut: &length,
+            dataPointerOut: &pointer) == kCMBlockBufferNoErr,
+            let pointer = pointer, length >= 4 else { return 0 }
+        // ScreenCaptureKit 設定 16kHz mono，樣本為 Float32。
+        let count = length / 4
+        var sum: Float = 0
+        pointer.withMemoryRebound(to: Float.self, capacity: count) {
+            for i in 0..<count { sum += $0[i] * $0[i] }
+        }
+        return (sum / Float(count)).squareRoot()
+    }
+
     nonisolated public func stream(_ stream: SCStream,
                                    didOutputSampleBuffer sampleBuffer: CMSampleBuffer,
                                    of type: SCStreamOutputType) {
         guard type == .audio, sampleBuffer.isValid else { return }
+        let rms = Self.rms(of: sampleBuffer)
         Task { @MainActor in
-            self.request?.appendAudioSampleBuffer(sampleBuffer)
+            // 錯誤頁／暫停／靜音：音量過低不送辨識，避免幻覺。
+            if self.audioGate.shouldFeed(rms: rms) {
+                self.silentSince = nil
+                self.request?.appendAudioSampleBuffer(sampleBuffer)
+            } else {
+                if self.silentSince == nil {
+                    self.silentSince = Date()
+                    self.statusText = "系統音訊音量接近 0（已暫停送辨識，避免幻覺字幕）：可能播放器錯誤頁、靜音／暫停或 DRM 靜音（不繞過）；正常出聲後自動恢復。"
+                }
+            }
         }
     }
 }

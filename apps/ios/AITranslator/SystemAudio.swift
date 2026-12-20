@@ -35,6 +35,7 @@ public final class SystemAudioService: ObservableObject {
     private var settings: SettingsStore?
     private var lastTranslatedSource = ""
     private var segmenter = SentenceSegmenter()
+    private var audioGate = AudioGate()
     @Published public var segmentDiagnostic = ""
     private var translatedLines: [String] = []
     private var lastSubtitleAt = Date.distantPast
@@ -61,7 +62,7 @@ public final class SystemAudioService: ObservableObject {
         receivedSamples = 0
         transcript = ""
         translated = ""
-        segmenter.reset(); translatedLines = []; subtitleQueue = []
+        segmenter.reset(); audioGate.reset(); translatedLines = []; subtitleQueue = []
         lastTranslatedSource = ""
         isCapturing = true
         lastSeqChange = Date()
@@ -114,10 +115,13 @@ public final class SystemAudioService: ObservableObject {
         lastSeqChange = Date()
         receivedSamples += UInt64(result.samples.count)
         level = AudioConvert.rms(result.samples)
-        statusText = level < 0.001
-            ? "擷取中但音量接近 0：可能播放靜音，或 DRM／通話內容被 iOS 靜音（不繞過）。"
-            : "系統音訊擷取中（音量 \(Int(level * 100))%），辨識原文與譯文如下。"
-        appendToRecognition(result.samples)
+        if audioGate.shouldFeed(rms: level) {
+            statusText = "系統音訊擷取中（音量 \(Int(level * 100))%），辨識原文與譯文如下。"
+            appendToRecognition(result.samples)
+        } else {
+            // 錯誤頁／暫停／DRM 靜音：不送辨識，避免日文亂碼幻覺。
+            statusText = "擷取中但音量接近 0（已暫停送辨識，避免幻覺字幕）：可能播放器顯示錯誤頁、播放靜音／暫停，或 DRM／通話內容被 iOS 靜音（不繞過）。確認影片正常播放出聲後會自動恢復。"
+        }
     }
 
     private func appendToRecognition(_ samples: [Int16]) {
@@ -175,7 +179,14 @@ public final class SystemAudioService: ObservableObject {
             Task { @MainActor in
                 guard let self = self, let result = result else { return }
                 let text = result.bestTranscription.formattedString
-                if !text.isEmpty {
+                let conf = AudioGate.avgConfidence(
+                    result.bestTranscription.segments
+                        .map { $0.confidence })
+                if AudioGate.isLikelyHallucination(
+                    text: text, avgConfidence: conf) {
+                    self.segmentDiagnostic =
+                        "已丟棄低信心疑似幻覺辨識（無聲／噪聲）"
+                } else if !text.isEmpty {
                     let segs = self.segmenter.ingest(
                         text, isFinal: result.isFinal,
                         now: Date().timeIntervalSince1970)

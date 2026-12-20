@@ -81,6 +81,12 @@ public enum BilibiliCore {
            let id = Int64(g), id > 0 {
             return .live(roomId: id)
         }
+        if let g = LiveChatCore.regexGroup(
+            "[?&]ep_id=(\\d+)", in: text, group: 1),
+           text.lowercased().contains("bilibili"),
+           let id = Int64(g) {
+            return .episode(id: id)
+        }
         let page = pageParam(text)
         if let bv = LiveChatCore.regexGroup(
             "(BV[0-9A-Za-z]{10})", in: text, group: 1) {
@@ -137,16 +143,18 @@ public enum BilibiliCore {
     // 地區／會員／付費限制由官方播放器如實顯示，App 不繞過。
     public static func embedURL(bvid: String?, aid: Int64?, cid: Int64?,
                                 page: Int, danmaku: Bool) -> String? {
+        // 官方分享碼格式：aid＋bvid＋cid＋page 一併帶（已知多少帶
+        // 多少）；只帶 bvid 時外鏈播放器在部分影片會顯示「視頻
+        // 連結失效」錯誤頁，cid 必須是該分 P 的 cid（由 view API
+        // pages 對應取得，不可拿其他 P／其他影片的 cid）。
         var params: [String] = []
+        if let aid = aid, aid > 0 { params.append("aid=\(aid)") }
         if let bvid = bvid, !bvid.isEmpty {
             params.append("bvid=\(bvid)")
-        } else if let aid = aid, aid > 0 {
-            params.append("aid=\(aid)")
-        } else {
-            return nil
         }
+        if params.isEmpty { return nil }
         if let cid = cid, cid > 0 { params.append("cid=\(cid)") }
-        if page > 1 { params.append("page=\(page)") }
+        params.append("page=\(max(1, page))")
         params.append("danmaku=\(danmaku ? 1 : 0)")
         params.append("autoplay=0")
         return "https://player.bilibili.com/player.html?"
@@ -467,6 +475,8 @@ public enum BilibiliCore {
         public var duration: Int64 = 0
         public var pages: [BiliPage] = []
         public var payNote: String?   // 付費／充電專屬等如實標示
+        public var state: Int64 = 0   // view data.state：0 正常、<0 審核／鎖定／回收站等不可播
+        public var noReprint = false  // rights.no_reprint=1：UP 主禁止轉載，外鏈嵌入會回官方錯誤頁（主站可正常播）
         public init() {}
     }
 
@@ -478,6 +488,7 @@ public enum BilibiliCore {
         info.title = str(d["title"])
         info.owner = str(dict(d["owner"])?["name"])
         info.duration = int(d["duration"])
+        info.state = int(d["state"])
         for raw in arr(d["pages"]) ?? [] {
             guard let p = dict(raw) else { continue }
             var page = BiliPage()
@@ -493,6 +504,7 @@ public enum BilibiliCore {
             info.pages.append(page)
         }
         let rights = dict(d["rights"])
+        info.noReprint = int(rights?["no_reprint"]) == 1
         if int(rights?["pay"]) == 1 || int(rights?["arc_pay"]) == 1 {
             info.payNote = "此影片為付費內容，官方播放器會如實顯示付費牆，App 不繞過。"
         } else if int(rights?["ugc_pay"]) == 1 {
@@ -501,9 +513,130 @@ public enum BilibiliCore {
         return info.bvid.isEmpty && info.aid == 0 ? nil : info
     }
 
+
+    // ---------- 播放前狀態判定 ----------
+    // 官方外鏈播放器錯誤頁（「視頻連結失效／不和諧／UP 主刪除／
+    // 侵犯著作權」）在嵌入頁 JS 內渲染，HTTP 一律 200，無法靠
+    // 嵌入回應偵測（2026-12-21 沙盒實測：正常／已刪除／錯誤 BV
+    // 的 player.html 皆 200 同一殼）。故播放前先以公開 view API
+    // （WBI 簽名；未簽名沙盒回 412）查狀態，異常白話明示＋下一步
+    // ＋「在 Bilibili 開啟」備援，不載入錯誤頁、不啟動字幕管線。
+    public struct PlaybackVerdict: Equatable {
+        public enum Kind: Equatable {
+            case playable        // 可嵌入播放
+            case blocked         // 影片本身不可播（刪除／審核／地區等）
+            case unknown         // 查不到狀態（風控／網路），可試嵌入
+        }
+        public var kind: Kind
+        public var message: String   // 白話說明（含下一步），可播時可空
+        public var selectedPage: Int = 1
+        public var selectedCid: Int64? = nil
+        public init(kind: Kind, message: String) {
+            self.kind = kind; self.message = message
+        }
+        public var canEmbed: Bool { kind != .blocked }
+    }
+
+    public static func verdict(apiCode: Int?, message: String,
+                               info: BiliVideoInfo?,
+                               requestedPage: Int) -> PlaybackVerdict {
+        if let code = apiCode, code != 0 {
+            switch code {
+            case -404, 62002:
+                return .init(kind: .blocked, message:
+                    "這支影片在 Bilibili 已不存在或不可見（code \(code)"
+                    + (message.isEmpty ? "" : "：\(message)")
+                    + "）：可能已被 UP 主刪除、下架或設為僅自己可見。"
+                    + "下一步：確認連結是否正確，或按「在 Bilibili 開啟」"
+                    + "到官方頁面確認；App 不會載入官方錯誤頁，"
+                    + "字幕辨識也不會啟動（避免無聲幻覺字幕）。")
+            case -400:
+                return .init(kind: .blocked, message:
+                    "這個 Bilibili 連結格式或編號不正確（code -400"
+                    + (message.isEmpty ? "" : "：\(message)")
+                    + "）。下一步：重新複製完整連結（BV／av／b23）再貼，"
+                    + "或按「在 Bilibili 開啟」確認。")
+            case -10403:
+                return .init(kind: .blocked, message:
+                    "這支影片有地區限制（code -10403），你所在地區"
+                    + "無法播放，App 不繞地區限制。下一步：按"
+                    + "「在 Bilibili 開啟」看官方說明，或換一支影片。")
+            case -101, -403:
+                return .init(kind: .blocked, message:
+                    "這支影片需要登入或權限（code \(code)"
+                    + (message.isEmpty ? "" : "：\(message)")
+                    + "），可能為會員／付費／私人內容。App 不實作主站"
+                    + " Cookie 登入、不要求貼 SESSDATA、不繞付費。"
+                    + "下一步：按「在 Bilibili 開啟」在官方 App／網頁"
+                    + "登入觀看。")
+            case 62004:
+                return .init(kind: .blocked, message:
+                    "這支影片還在審核中（code 62004），目前無法播放。"
+                    + "下一步：稍後再試，或按「在 Bilibili 開啟」確認。")
+            default:
+                return .init(kind: .unknown, message:
+                    "Bilibili 狀態查詢回應錯誤（code \(code)"
+                    + (message.isEmpty ? "" : "：\(message)")
+                    + "），無法先確認可否播放。仍會載入官方播放器嘗試；"
+                    + "若顯示錯誤頁，請按「在 Bilibili 開啟」確認，"
+                    + "並停止系統音訊字幕避免無聲幻覺。")
+            }
+        }
+        guard let info = info else {
+            return .init(kind: .unknown, message:
+                "查不到這支影片的公開資訊（格式可能已變或被風控），"
+                + "無法先確認可否播放。仍會載入官方播放器嘗試；"
+                + "若顯示錯誤頁，請按「在 Bilibili 開啟」確認，"
+                + "並停止系統音訊字幕避免無聲幻覺。")
+        }
+        if info.state < 0 {
+            return .init(kind: .blocked, message:
+                "這支影片目前不可播放（狀態 state=\(info.state)，"
+                + "可能審核中、被鎖定或已進回收站）。"
+                + "下一步：稍後再試，或按「在 Bilibili 開啟」到官方"
+                + "頁面確認；App 不載入官方錯誤頁、字幕辨識不啟動。")
+        }
+        if info.noReprint {
+            // 複現案例 BV19AngzXEaF（2026-12-21 沙盒實測）：view
+            // code 0／state 0、playurl code 0 主站可播，但
+            // rights.no_reprint=1，官方外鏈播放器回「視頻連結
+            // 失效…」錯誤頁。不是影片失效，是禁止外鏈嵌入。
+            return .init(kind: .blocked, message:
+                "這支影片在 Bilibili 主站可正常播放，但 UP 主設定"
+                + "禁止轉載（no_reprint），官方外鏈播放器不允許嵌入，"
+                + "硬載只會顯示「視頻連結失效」錯誤頁，故不載入。"
+                + "下一步：按「在 Bilibili 開啟」在官方 App／網頁"
+                + "觀看；字幕辨識不啟動，避免無聲幻覺字幕。App 不繞"
+                + "禁止轉載設定。")
+        }
+        if info.pages.isEmpty {
+            return .init(kind: .blocked, message:
+                "這支影片查不到可播放的分 P（cid），官方播放器多半"
+                + "會顯示錯誤頁，故不載入。下一步：按「在 Bilibili"
+                + " 開啟」到官方頁面確認是否需登入／地區／付費。")
+        }
+        var v = PlaybackVerdict(kind: .playable, message: "")
+        let wanted = max(1, requestedPage)
+        if let page = info.pages.first(where: { $0.page == wanted }) {
+            v.selectedPage = page.page; v.selectedCid = page.cid
+        } else {
+            let first = info.pages[0]
+            v.selectedPage = first.page; v.selectedCid = first.cid
+            v.message = "連結指定的第 \(wanted) P 不存在"
+                + "（共 \(info.pages.count) P），已改播第 "
+                + "\(first.page) P；可用下方分 P 選單切換。"
+        }
+        if let pay = info.payNote {
+            v.message = [v.message, pay]
+                .filter { !$0.isEmpty }.joined(separator: " ")
+        }
+        return v
+    }
+
     public struct BiliEpisode: Equatable, Identifiable {
         public var epId: Int64 = 0
         public var bvid: String = ""
+        public var aid: Int64 = 0
         public var cid: Int64 = 0
         public var title: String = ""
         public var badge: String = ""   // 例：會員／限免／預告
@@ -554,6 +687,7 @@ public enum BilibiliCore {
             ep.epId = int(e["id"])
             if ep.epId == 0 { ep.epId = int(e["ep_id"]) }
             ep.bvid = str(e["bvid"])
+            ep.aid = int(e["aid"])
             ep.cid = int(e["cid"])
             let longTitle = str(e["long_title"])
             let share = str(e["share_copy"])
