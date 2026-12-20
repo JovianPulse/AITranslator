@@ -56,7 +56,7 @@ SwiftUI 原型，bundle id `com.ailivetranslate.app`，繁體中文介面，
 
 ## 建置
 
-專案檔以 XcodeGen 定義（`project.yml`），CI 在 macos runner 產生
+專案檔以 XcodeGen 定義（`project.yml`），CI 在 macos-15 runner 產生
 `.xcodeproj` 後模擬器建置＋跑單元測試，並產出未簽章 IPA
 （`CODE_SIGNING_ALLOWED=NO` archive 後打包 Payload）與模擬器 .app zip。
 見 `.github/workflows/ios.yml`；tag `ios-v*` 發 prerelease 附未簽章 IPA。
