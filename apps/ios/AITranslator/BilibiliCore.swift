@@ -804,8 +804,9 @@ public enum BilibiliCore {
                                    targetLang: String,
                                    glossary: String = "") -> String {
         let target = targetLang == "zh-TW"
-            ? "繁體中文（台灣用語，使用台灣慣用詞彙與標點，"
-                + "不要使用簡體字或中國大陸用語）"
+            ? "繁體中文（台灣）——嚴禁簡體字、嚴禁簡體中文詞彙"
+                + "（軟體不是软件、影片不是视频、網路不是网络），"
+                + "使用台灣慣用詞彙與標點，每一個漢字都要用繁體字形"
             : targetLang
         var prompt: String
         switch purpose {
@@ -816,7 +817,8 @@ public enum BilibiliCore {
         case .subtitle:
             prompt = "請將以下字幕翻譯為\(target)，只輸出譯文，"
                 + "不要解釋；保留行數與順序、專有名詞與人名，"
-                + "每行一句、行首編號與原文一致。"
+                + "每行一句、行首編號與原文一致。未完句不要補成完整句、"
+                + "不要加句尾句點（。或 .），保留原語氣與問號／驚嘆。"
         case .image:
             prompt = "請辨識圖片中的文字並翻譯為\(target)，"
                 + "只輸出譯文，不要解釋；保留版面閱讀順序與專有名詞，"
@@ -885,8 +887,9 @@ public enum BilibiliCore {
                                     context: String,
                                     glossary: String = "") -> String {
         let target = targetLang == "zh-TW"
-            ? "繁體中文（台灣用語，使用台灣慣用詞彙與標點，"
-                + "不要使用簡體字或中國大陸用語）"
+            ? "繁體中文（台灣）——嚴禁簡體字、嚴禁簡體中文詞彙"
+                + "（軟體不是软件、影片不是视频、網路不是网络），"
+                + "使用台灣慣用詞彙與標點，每一個漢字都要用繁體字形"
             : targetLang
         var prompt = "你是字幕／彈幕精修翻譯。依前後文、角色名與"
             + "術語表，把編號行精修翻譯為\(target)，只輸出譯文，"

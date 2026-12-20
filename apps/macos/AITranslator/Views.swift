@@ -322,12 +322,12 @@ struct VideoView: View {
                     if settings.subtitleVisible, !subtitleLine.isEmpty {
                         VStack(spacing: 2) {
                             if !subtitleOriginal.isEmpty {
-                                Text(subtitleOriginal)
-                                    .font(.callout)
+                                Text(SubtitlePunctuation.display(subtitleOriginal))
+                                    .font(.callout).lineLimit(2)
                                     .foregroundColor(.white.opacity(0.85))
                             }
-                            Text(subtitleLine)
-                                .font(.title3.bold())
+                            Text(SubtitleWrap.wrap(SubtitlePunctuation.display(subtitleLine)))
+                                .font(.title3.bold()).lineLimit(2)
                                 .foregroundColor(.white)
                         }
                         .padding(.horizontal, 14).padding(.vertical, 8)
@@ -355,6 +355,9 @@ struct VideoView: View {
                         .toggleStyle(.checkbox)
                 }
                 Text(systemAudio.statusText).font(.footnote)
+                if !systemAudio.segmentDiagnostic.isEmpty {
+                    Text(systemAudio.segmentDiagnostic).font(.caption).foregroundColor(.secondary)
+                }
                     .foregroundColor(.secondary)
                 if !systemAudio.transcript.isEmpty {
                     Text("辨識中：\(systemAudio.transcript)")
@@ -447,12 +450,12 @@ struct VideoView: View {
             .frame(minWidth: 320, maxWidth: 420)
         }
         .onAppear {
-            systemAudio.onFinalLine = { line in
+            systemAudio.onFinalLine = { line, context, _ in
                 subtitleOriginal = line
                 Task {
                     let service = TranslationService(settings: settings)
                     if let out = try? await service.translate(
-                        line, purpose: .subtitle) {
+                        line, purpose: .subtitle, context: context) {
                         subtitleLine = out
                     } else {
                         subtitleLine = line

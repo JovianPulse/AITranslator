@@ -34,6 +34,11 @@ public final class SystemAudioService: ObservableObject {
     private var sourceLang = "ja"
     private var settings: SettingsStore?
     private var lastTranslatedSource = ""
+    private var segmenter = SentenceSegmenter()
+    @Published public var segmentDiagnostic = ""
+    private var translatedLines: [String] = []
+    private var lastSubtitleAt = Date.distantPast
+    private var subtitleQueue: [String] = []
     private var darwinObserver: UnsafeMutableRawPointer?
 
     public init() {}
@@ -56,6 +61,7 @@ public final class SystemAudioService: ObservableObject {
         receivedSamples = 0
         transcript = ""
         translated = ""
+        segmenter.reset(); translatedLines = []; subtitleQueue = []
         lastTranslatedSource = ""
         isCapturing = true
         lastSeqChange = Date()
@@ -89,6 +95,10 @@ public final class SystemAudioService: ObservableObject {
         if Date().timeIntervalSince(taskStartedAt) > 50 {
             restartRecognition()
         }
+        let segs = segmenter.tick(now: Date().timeIntervalSince1970)
+        for seg in segs { translateSegment(seg) }
+        transcript = segmenter.displayText
+        segmentDiagnostic = segmenter.diagnostic
         let result = ring.read(fromSeq: readSeq, maxSamples: 16000)
         readSeq = result.nextSeq
         if result.dropped > 0 {
@@ -166,10 +176,12 @@ public final class SystemAudioService: ObservableObject {
                 guard let self = self, let result = result else { return }
                 let text = result.bestTranscription.formattedString
                 if !text.isEmpty {
-                    self.transcript = text
-                    if result.isFinal {
-                        self.translateFinal(text)
-                    }
+                    let segs = self.segmenter.ingest(
+                        text, isFinal: result.isFinal,
+                        now: Date().timeIntervalSince1970)
+                    self.transcript = self.segmenter.displayText
+                    self.segmentDiagnostic = self.segmenter.diagnostic
+                    for seg in segs { self.translateSegment(seg) }
                 }
             }
         }
@@ -183,7 +195,9 @@ public final class SystemAudioService: ObservableObject {
         beginRecognitionTask()
     }
 
-    private func translateFinal(_ text: String) {
+    private func translateSegment(_ seg: SpeechSegment) {
+        let text = seg.text
+        segmentDiagnostic = "斷句：\(seg.reason)，等待 \(String(format: "%.1f", seg.waitedSeconds)) 秒"
         guard let settings = settings, text != lastTranslatedSource else {
             return
         }
@@ -196,9 +210,24 @@ public final class SystemAudioService: ObservableObject {
         let source = sourceLang
         Task { @MainActor in
             do {
-                translated = try await service.translate(
+                let out = try await service.translate(
                     text, sourceLang: source,
-                    targetLang: settings.targetLang)
+                    targetLang: settings.targetLang,
+                    purpose: .subtitle, context: seg.context)
+                // 字幕穩定：最短停留 1.2 秒、最多兩行、語意斷行、
+                // 移除強制句尾句點（逐字稿 transcript 保留完整標點）
+                let wait = SubtitleWrap.minDwellSeconds
+                    - Date().timeIntervalSince(lastSubtitleAt)
+                if wait > 0 {
+                    try? await Task.sleep(
+                        nanoseconds: UInt64(wait * 1_000_000_000))
+                }
+                lastSubtitleAt = Date()
+                translatedLines.append(
+                    SubtitleWrap.wrap(
+                        SubtitlePunctuation.display(out)))
+                translated = translatedLines.suffix(2)
+                    .joined(separator: "\n")
             } catch {
                 translated = "翻譯失敗：\(error.localizedDescription)"
             }
@@ -280,6 +309,9 @@ struct SystemAudioSection: View {
                 Spacer()
             }
             Text(service.statusText)
+            if !service.segmentDiagnostic.isEmpty {
+                Text(service.segmentDiagnostic).font(.caption).foregroundColor(.secondary)
+            }
                 .font(.footnote)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if service.isCapturing || service.receivedSamples > 0 {
@@ -293,7 +325,7 @@ struct SystemAudioSection: View {
             }
             if !service.translated.isEmpty && settings.subtitleVisible {
                 Text("譯文：\(service.translated)")
-                    .font(.headline)
+                    .font(.headline).lineLimit(2)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }

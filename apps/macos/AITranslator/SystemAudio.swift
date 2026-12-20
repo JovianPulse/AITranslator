@@ -15,8 +15,11 @@ public final class SystemAudioRecognizer: NSObject, ObservableObject {
     @Published public var transcript: String = ""
     @Published public var isRunning: Bool = false
     @Published public var statusText: String = "系統音訊字幕未啟動"
-    /// 每段定稿原文回呼（呼叫端翻譯成字幕行）。
-    public var onFinalLine: ((String) -> Void)?
+    /// 每句定稿回呼（原文、前1–2句上下文、斷句原因）。
+    public var onFinalLine: ((String, [String], String) -> Void)?
+    @Published public var segmentDiagnostic: String = ""
+    private var segmenter = SentenceSegmenter()
+    private var tickTask: Task<Void, Never>?
 
     private var stream: SCStream?
     private var recognizer: SFSpeechRecognizer?
@@ -30,6 +33,7 @@ public final class SystemAudioRecognizer: NSObject, ObservableObject {
         self.localeCode = localeCode
         transcript = ""
         lastFinal = ""
+        segmenter.reset()
         let auth = await withCheckedContinuation { cont in
             SFSpeechRecognizer.requestAuthorization { cont.resume(returning: $0) }
         }
@@ -70,6 +74,18 @@ public final class SystemAudioRecognizer: NSObject, ObservableObject {
             self.stream = stream
             beginRecognition()
             isRunning = true
+            tickTask?.cancel()
+            tickTask = Task { @MainActor [weak self] in
+                while let self = self, self.isRunning {
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                    for seg in self.segmenter.tick(
+                        now: Date().timeIntervalSince1970) {
+                        self.emit(seg)
+                    }
+                    self.transcript = self.segmenter.displayText
+                    self.segmentDiagnostic = self.segmenter.diagnostic
+                }
+            }
             statusText = "系統音訊字幕擷取中（ScreenCaptureKit → Apple Speech，本機辨識）"
         } catch {
             statusText = "系統音訊擷取啟動失敗：\(error.localizedDescription)。"
@@ -79,6 +95,10 @@ public final class SystemAudioRecognizer: NSObject, ObservableObject {
     }
 
     public func stop() {
+        tickTask?.cancel(); tickTask = nil
+        for seg in segmenter.flush(now: Date().timeIntervalSince1970) {
+            emit(seg)
+        }
         if let stream {
             Task { try? await stream.stopCapture() }
         }
@@ -93,6 +113,13 @@ public final class SystemAudioRecognizer: NSObject, ObservableObject {
         }
     }
 
+    private func emit(_ seg: SpeechSegment) {
+        guard seg.text != lastFinal else { return }
+        lastFinal = seg.text
+        segmentDiagnostic = "斷句：\(seg.reason)，等待 "
+            + String(format: "%.1f", seg.waitedSeconds) + " 秒"
+        onFinalLine?(seg.text, seg.context, seg.reason)
+    }
     private func beginRecognition() {
         guard let recognizer else { return }
         let req = SFSpeechAudioBufferRecognitionRequest()
@@ -103,15 +130,14 @@ public final class SystemAudioRecognizer: NSObject, ObservableObject {
                 guard let self else { return }
                 if let result {
                     let text = result.bestTranscription.formattedString
-                    self.transcript = text
-                    if result.isFinal {
-                        let line = text.trimmingCharacters(
-                            in: .whitespacesAndNewlines)
-                        if !line.isEmpty, line != self.lastFinal {
-                            self.lastFinal = line
-                            self.onFinalLine?(line)
-                        }
-                        if self.isRunning { self.beginRecognition() }
+                    let segs = self.segmenter.ingest(
+                        text, isFinal: result.isFinal,
+                        now: Date().timeIntervalSince1970)
+                    self.transcript = self.segmenter.displayText
+                    self.segmentDiagnostic = self.segmenter.diagnostic
+                    for seg in segs { self.emit(seg) }
+                    if result.isFinal, self.isRunning {
+                        self.beginRecognition()
                     }
                 }
                 if error != nil, self.isRunning {

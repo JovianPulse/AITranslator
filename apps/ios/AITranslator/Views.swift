@@ -1041,12 +1041,12 @@ struct VideoView: View {
                         if !biliSubs.currentTranslated.isEmpty
                             && biliSubs.currentTranslated
                                 != biliSubs.currentOriginal {
-                            Text(biliSubs.currentTranslated)
+                            Text(SubtitleWrap.wrap(SubtitlePunctuation.display(biliSubs.currentTranslated))).lineLimit(2)
                                 .font(.headline).bold()
                                 .foregroundColor(.white)
                                 .multilineTextAlignment(.center)
                         }
-                        Text(biliSubs.currentOriginal)
+                        Text(SubtitlePunctuation.display(biliSubs.currentOriginal)).lineLimit(2)
                             .font(.subheadline)
                             .foregroundColor(.white.opacity(0.85))
                             .multilineTextAlignment(.center)

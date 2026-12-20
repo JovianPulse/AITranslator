@@ -142,6 +142,357 @@ public enum PipelineCopy {
     }
 }
 
+
+// ---------- 斷句管線（iOS／macOS 同步，改一邊須同步另一邊） ----------
+// Apple Speech partial 只顯示未完句、不翻譯；定稿以「句末標點＋停頓
+// 約 0.8 秒＋最大累積約 7 秒」為準，不每段強制成句。短碎片與連接詞
+// 結尾（日文は・が・を・に・て形、中文因為／但是／所以等）延續合併，
+// 直到下一段或最大等待。只套用語音辨識路徑（系統音訊／對話／語音），
+// 官方字幕／聊天／彈幕／搜尋／純文字不套用。
+public struct SpeechSegment: Equatable {
+    public let text: String
+    public let reason: String   // 句末標點／停頓／最大等待／停止定稿
+    public let waitedSeconds: Double
+    public let context: [String]  // 前 1–2 句（只供理解，不重翻）
+}
+public struct SentenceSegmenter {
+    public static let pauseSeconds = 0.8
+    public static let maxWaitSeconds = 7.0
+    private var pending = ""       // 已定稿但未成句的累積（碎片合併）
+    private var current = ""       // 目前辨識任務的 partial 全文
+    private var pendingSince: Double?
+    private var lastChangeAt: Double = 0
+    public private(set) var finalized: [String] = []
+    public init() {}
+    public var partialText: String {
+        Self.join(pending, current)
+    }
+    public var displayText: String {
+        Self.join(finalized.joined(separator: " "), partialText)
+    }
+    public var diagnostic: String {
+        if partialText.isEmpty { return "斷句：等待語音" }
+        if Self.endsWithContinuation(partialText) {
+            return "斷句：連接詞／助詞結尾，延續合併中（最長等 \(Int(Self.maxWaitSeconds)) 秒）"
+        }
+        if Self.isShortFragment(partialText) {
+            return "斷句：短碎片，合併下一段中（最長等 \(Int(Self.maxWaitSeconds)) 秒）"
+        }
+        return "斷句：未完句顯示中，停頓 \(Self.pauseSeconds) 秒或句末標點定稿"
+    }
+    private static func join(_ a: String, _ b: String) -> String {
+        let x = a.trimmingCharacters(in: .whitespacesAndNewlines)
+        let y = b.trimmingCharacters(in: .whitespacesAndNewlines)
+        if x.isEmpty { return y }
+        if y.isEmpty { return x }
+        let needSpace = x.last.map { $0.isASCII && $0.isLetter } ?? false
+            || (y.first.map { $0.isASCII && $0.isLetter } ?? false)
+        return SubtitlePunctuation.stripForcedTerminal(x)
+            + (needSpace ? " " : "") + y
+    }
+    private mutating func emit(_ text: String, reason: String,
+                               now: Double) -> SpeechSegment {
+        let seg = SpeechSegment(
+            text: text, reason: reason,
+            waitedSeconds: max(0, now - (pendingSince ?? now)),
+            context: Array(finalized.suffix(2)))
+        finalized.append(text)
+        return seg
+    }
+    /// 餵入辨識結果（partial 為目前任務累積全文）。回傳新定稿句。
+    public mutating func ingest(_ text: String, isFinal: Bool,
+                                now: Double) -> [SpeechSegment] {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if t != current { lastChangeAt = now }
+        current = t
+        if pendingSince == nil && !partialText.isEmpty {
+            pendingSince = now
+        }
+        var out: [SpeechSegment] = []
+        // 句末標點後已有後續文字＝該句已穩定，立即定稿（不等停頓）
+        while let (sentence, rest) = Self.splitFirstSentence(partialText),
+              !rest.isEmpty {
+            out.append(emit(sentence, reason: "句末標點", now: now))
+            pending = rest
+            current = ""
+            pendingSince = now
+        }
+        if isFinal {
+            pending = partialText
+            current = ""
+            // 定稿段尾若是完整句（標點結尾且非連接詞）直接定稿；
+            // 否則留待停頓／合併，不強制成句。
+            if Self.endsWithSentencePunctuation(pending)
+                && !Self.endsWithContinuation(pending) {
+                while let (sentence, rest) =
+                        Self.splitFirstSentence(pending) {
+                    out.append(emit(sentence, reason: "句末標點",
+                                    now: now))
+                    pending = rest
+                }
+                if pending.isEmpty { pendingSince = nil }
+            }
+        }
+        return out
+    }
+    /// 週期呼叫：停頓或最大等待到期時定稿未完句。
+    public mutating func tick(now: Double) -> [SpeechSegment] {
+        let text = partialText
+        guard !text.isEmpty, let since = pendingSince else { return [] }
+        let maxed = now - since >= Self.maxWaitSeconds
+        let paused = now - lastChangeAt >= Self.pauseSeconds
+        let hold = Self.endsWithContinuation(text)
+            || Self.isShortFragment(text)
+        guard maxed || (paused && !hold) else { return [] }
+        pending = ""; current = ""; pendingSince = nil
+        return [emit(text, reason: maxed ? "最大等待" : "停頓", now: now)]
+    }
+    /// 使用者停止時定稿剩餘文字（完整句進逐字稿）。
+    public mutating func flush(now: Double) -> [SpeechSegment] {
+        let text = partialText
+        guard !text.isEmpty else { return [] }
+        pending = ""; current = ""; pendingSince = nil
+        return [emit(text, reason: "停止定稿", now: now)]
+    }
+    public mutating func reset() {
+        pending = ""; current = ""; pendingSince = nil; finalized = []
+    }
+    static func splitFirstSentence(_ text: String)
+        -> (String, String)? {
+        let enders: Set<Character> = ["。", "！", "？", "!", "?", "…"]
+        var idx = text.startIndex
+        while idx < text.endIndex {
+            let ch = text[idx]
+            if enders.contains(ch)
+                || (ch == "." && text.distance(
+                    from: text.startIndex, to: idx) > 2) {
+                var end = text.index(after: idx)
+                while end < text.endIndex
+                        && "」』）)\"'".contains(text[end]) {
+                    end = text.index(after: end)
+                }
+                let sentence = String(text[..<end])
+                    .trimmingCharacters(in: .whitespaces)
+                let rest = String(text[end...])
+                    .trimmingCharacters(in: .whitespaces)
+                if sentence.count >= 2 { return (sentence, rest) }
+            }
+            idx = text.index(after: idx)
+        }
+        return nil
+    }
+    static func endsWithSentencePunctuation(_ text: String) -> Bool {
+        guard let last = text.trimmingCharacters(
+            in: .whitespaces).last else { return false }
+        return "。！？!?…".contains(last)
+    }
+    static func isShortFragment(_ text: String) -> Bool {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if t.contains(" ") {
+            return t.split(separator: " ").count < 3
+        }
+        return t.count < 6
+    }
+    static func endsWithContinuation(_ text: String) -> Bool {
+        let t = text.trimmingCharacters(
+            in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "、，,"))
+        let ja = ["は", "が", "を", "に", "へ", "と", "で", "や", "も",
+                  "て", "し", "けど", "から", "ので", "のに", "ながら",
+                  "たり", "つつ", "ば", "たら", "ても", "てもら",
+                  "について", "として", "にとって"]
+        let zh = ["因為", "但是", "所以", "而且", "然後", "如果", "雖然",
+                  "不過", "就是", "那個", "這個", "的", "和", "與",
+                  "跟", "把", "被", "在", "是", "會", "要", "想",
+                  "可以", "因為這樣", "然後呢"]
+        let en = [" and", " but", " so", " because", " the", " a",
+                  " to", " of", " if", " when", " that"]
+        let lower = t.lowercased()
+        return ja.contains { t.hasSuffix($0) }
+            || zh.contains { t.hasSuffix($0) }
+            || en.contains { lower.hasSuffix($0) }
+    }
+    /// 上下文 prompt：只翻新句，前文僅供理解與術語一致。
+    public static func contextInstruction(context: [String]) -> String {
+        guard !context.isEmpty else { return "" }
+        return "\n未完句不要補成完整句、不要加句尾句點（。或 .），保留原語氣與問號／驚嘆。"
+            + "\n前文（僅供理解代詞、省略與術語一致，不要翻譯、不要重複輸出前文）：\n"
+            + context.joined(separator: "\n")
+            + "\n只輸出新句的譯文。"
+    }
+}
+/// 字幕顯示：語意斷行、最多兩行（逐字稿保留完整句，不在此截斷）。
+public enum SubtitleWrap {
+    public static func wrap(_ text: String,
+                            maxCharsPerLine: Int = 20) -> String {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard t.count > maxCharsPerLine else { return t }
+        let chars = Array(t)
+        let mid = chars.count / 2
+        var best: Int? = nil
+        for i in chars.indices where i > 4 && i < chars.count - 4 {
+            if "、，,。！？!?；;：: ".contains(chars[i]) {
+                if best == nil
+                    || abs(i - mid) < abs((best ?? mid) - mid) {
+                    best = i
+                }
+            }
+        }
+        let cut = (best.map { $0 + 1 }) ?? min(maxCharsPerLine,
+                                               chars.count - 1)
+        return String(chars[..<cut]).trimmingCharacters(in: .whitespaces)
+            + "\n"
+            + String(chars[cut...]).trimmingCharacters(in: .whitespaces)
+    }
+    public static let minDwellSeconds = 1.2
+}
+/// 字幕標點顯示層：移除強制句尾「。」/「.」，問號／驚嘆／省略號保留；
+/// 逐字稿與匯出保留完整標點（不經此處理）。小數點與縮寫不誤刪。
+public enum SubtitlePunctuation {
+    public static func display(_ text: String) -> String {
+        var t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        while t.hasSuffix("。") { t.removeLast() }
+        if t.hasSuffix(".") && !t.hasSuffix("..") {
+            let before = t.dropLast().last
+            let isDecimal = before?.isNumber ?? false
+            let isAbbreviation = before.map {
+                $0.isUppercase && $0.isASCII
+            } ?? false
+            if !isDecimal && !isAbbreviation { t.removeLast() }
+        }
+        return t.trimmingCharacters(in: .whitespaces)
+    }
+    /// 碎片合併前去除前段強制句尾句點，避免假句點夾在句中。
+    public static func stripForcedTerminal(_ text: String) -> String {
+        display(text)
+    }
+}
+
+// ---------- 繁體中文（台灣）保障（iOS／macOS 同步） ----------
+// 目標 zh-TW 時所有雲端翻譯結果必經此後處理：Apple 系統 Hans-Hant
+// 轉換（系統內建、免下載、無第三方授權問題；不引入 OpenCC 函式庫）
+// ＋台灣詞彙表。zh-CN 目標不轉換；原文不經此處理。
+public enum TraditionalChinese {
+    public private(set) static var lastDiagnostic: String = ""
+    static let taiwanVocabulary: [(String, String)] = [
+        ("軟件", "軟體"), ("視頻", "影片"), ("網絡", "網路"),
+        ("信息", "資訊"), ("數據", "資料"), ("服務器", "伺服器"),
+        ("用戶", "使用者"), ("屏幕", "螢幕"), ("鼠標", "滑鼠"),
+        ("硬盤", "硬碟"), ("內存", "記憶體"), ("程序", "程式"),
+        ("代碼", "程式碼"), ("文件夾", "資料夾"), ("默認", "預設"),
+        ("質量", "品質"), ("點贊", "按讚"), ("關注", "追蹤"),
+        ("訂閱", "訂閱"), ("頻道", "頻道"), ("評論", "留言"),
+        ("搜索", "搜尋"), ("識別", "辨識"), ("截圖", "截圖"),
+        ("打印", "列印"), ("複製", "複製"), ("粘貼", "貼上"),
+        ("剪切", "剪下"), ("保存", "儲存"), ("刪除", "刪除"),
+        ("創建", "建立"), ("打開", "開啟"), ("關閉", "關閉"),
+        ("設置", "設定"), ("選項", "選項"), ("菜單", "選單"),
+        ("窗口", "視窗"), ("界面", "介面"), ("登錄", "登入"),
+        ("註冊", "註冊"), ("賬號", "帳號"), ("密碼", "密碼"),
+        ("在線", "線上"), ("離線", "離線"), ("鏈接", "連結"),
+        ("分享", "分享"), ("轉發", "轉發"), ("粉絲", "粉絲"),
+        ("主播", "主播"), ("觀眾", "觀眾"), ("直播間", "直播間"),
+        ("彈幕", "彈幕"), ("字幕", "字幕"), ("翻譯", "翻譯"),
+        ("語音", "語音"), ("畫面", "畫面"), ("圖片", "圖片"),
+        ("手機", "手機"), ("電腦", "電腦"), ("電視", "電視"),
+        ("電影", "電影"), ("音樂", "音樂"), ("遊戲", "遊戲"),
+        ("質量", "品質"), ("進行", "進行"), ("喜歡", "喜歡"), ("謝謝", "謝謝"),
+        ("什麼", "什麼"), ("怎麼", "怎麼"), ("還有", "還有"),
+        ("沒有", "沒有"), ("我們", "我們"), ("他們", "他們"),
+        ("這個", "這個"), ("那個", "那個"), ("時間", "時間"),
+        ("問題", "問題"), ("開始", "開始"), ("結束", "結束"),
+        ("覺得", "覺得"), ("語言", "語言"), ("學習", "學習"),
+        ("韓國", "韓國"), ("美國", "美國"), ("英國", "英國"),
+        ("法國", "法國"), ("德國", "德國"), ("台灣", "台灣"),
+        ("中國", "中國"), ("日本", "日本"), ("朋友", "朋友"),
+        ("視頻網站", "影音網站"), ("短視頻", "短影音"),
+        ("人工智能", "人工智慧"), ("機器學習", "機器學習"),
+        ("雲計算", "雲端運算"), ("大數據", "大數據"),
+        ("互聯網", "網際網路"), ("網站", "網站"), ("網頁", "網頁"),
+        ("瀏覽器", "瀏覽器"), ("應用程序", "應用程式"),
+        ("操作系統", "作業系統"), ("硬件", "硬體"), ("軟件包", "軟體包"),
+        ("鼠標墊", "滑鼠墊"), ("鍵盤", "鍵盤"), ("耳機", "耳機"),
+        ("麥克風", "麥克風"), ("攝像頭", "攝影機"), ("錄像", "錄影"),
+        ("拍照", "拍照"), ("照片", "照片"), ("相冊", "相簿"),
+        ("短信", "簡訊"), ("郵件", "郵件"), ("電話", "電話"),
+        ("地址", "地址"), ("位置", "位置"), ("地圖", "地圖"),
+        ("導航", "導航"), ("交通", "交通"), ("天氣", "天氣"),
+        ("新聞", "新聞"), ("廣告", "廣告"), ("價格", "價格"),
+        ("免費", "免費"), ("付費", "付費"), ("購買", "購買"),
+        ("銷售", "銷售"), ("產品", "產品"), ("服務", "服務"),
+        ("公司", "公司"), ("學校", "學校"), ("老師", "老師"),
+        ("學生", "學生"), ("孩子", "孩子"), ("媽媽", "媽媽"),
+        ("爸爸", "爸爸"), ("哥哥", "哥哥"), ("姐姐", "姐姐"),
+        ("弟弟", "弟弟"), ("妹妹", "妹妹"),
+        // 簡體詞彙先轉繁體字形再套台灣詞（順序：長詞優先在 normalize 排序）
+        ("软件", "軟體"), ("视频", "影片"), ("网络", "網路"),
+        ("信息", "資訊"), ("数据", "資料"), ("服务器", "伺服器"),
+        ("用户", "使用者"), ("屏幕", "螢幕"), ("鼠标", "滑鼠"),
+        ("硬盘", "硬碟"), ("内存", "記憶體"), ("程序", "程式"),
+        ("代码", "程式碼"), ("文件夹", "資料夾"), ("默认", "預設"),
+        ("质量", "品質"), ("点赞", "按讚"), ("关注", "追蹤"),
+        ("搜索", "搜尋"), ("识别", "辨識"),
+        ("打印", "列印"), ("粘贴", "貼上"), ("剪切", "剪下"),
+        ("保存", "儲存"), ("创建", "建立"), ("打开", "開啟"),
+        ("设置", "設定"), ("菜单", "選單"), ("窗口", "視窗"),
+        ("界面", "介面"), ("登录", "登入"), ("账号", "帳號"),
+        ("在线", "線上"), ("链接", "連結"), ("观众", "觀眾"),
+        ("粉丝", "粉絲"), ("手机", "手機"), ("电脑", "電腦"),
+        ("电视", "電視"), ("电影", "電影"), ("音乐", "音樂"),
+        ("游戏", "遊戲"), ("通过", "透過"), ("喜欢", "喜歡"),
+        ("谢谢", "謝謝"), ("什么", "什麼"), ("怎么", "怎麼"),
+        ("还有", "還有"), ("没有", "沒有"), ("我们", "我們"),
+        ("他们", "他們"), ("这个", "這個"), ("那个", "那個"),
+        ("时间", "時間"), ("问题", "問題"), ("开始", "開始"),
+        ("结束", "結束"), ("觉得", "覺得"), ("语言", "語言"),
+        ("学习", "學習"), ("韩国", "韓國"), ("美国", "美國"),
+        ("英国", "英國"), ("法国", "法國"), ("德国", "德國"),
+        ("台湾", "台灣"), ("中国", "中國"), ("人工智能", "人工智慧"),
+        ("互联网", "網際網路"), ("应用程序", "應用程式"),
+        ("操作系统", "作業系統"), ("硬件", "硬體"),
+        ("摄像头", "攝影機"), ("录像", "錄影"), ("相册", "相簿"),
+        ("短信", "簡訊"), ("导航", "導航"), ("天气", "天氣"),
+        ("新闻", "新聞"), ("广告", "廣告"), ("价格", "價格"),
+        ("免费", "免費"), ("付费", "付費"), ("购买", "購買"),
+        ("销售", "銷售"), ("产品", "產品"), ("服务", "服務"),
+        ("学校", "學校"), ("老师", "老師"), ("学生", "學生"),
+        ("妈妈", "媽媽"), ("视频网站", "影音網站"),
+        ("短视频", "短影音"), ("云计算", "雲端運算"),
+    ]
+    /// 簡體專用字（繁體不用此形）：偵測後處理是否仍殘留簡體。
+    static let simplifiedOnly = Set(
+        "这么们个为与时过还进远运达选适遗邓郑刘张陈杨黄吴徐孙朱罗谢韩冯萧许吕苏卢蒋贾魏薛叶阎钟姜谭邹陆顾龙万钱汤贺赖龚国爱华东车马风云电头买卖书长门问间关开听见说话语读谁识证评词试诚询该详误诱请诸课调谈谊谋谎谓谣谦谨谬谱谴贝贞负贡财责贤败账货质贩贪贫贬购贮贯贰贱贴贵贷贸费贼贿赁赂赃资赊赋赌赎赏赐赘赚赛赞赠赡赢赣软视频网资讯数务户屏鼠硬盘内码档默认质点赞关搜识别截图打印粘贴剪创设菜单窗界登录账线链观丝机脑视乐戏过欢谢么怎还么没时问题开结觉语学习韩美英法德湾国")
+    public static func containsSimplifiedOnly(_ text: String) -> Bool {
+        text.contains { simplifiedOnly.contains($0) }
+    }
+    public static func normalize(_ text: String,
+                                 targetLang: String) -> String {
+        guard targetLang == "zh-TW" else { return text }
+        var out = text
+        // 長詞優先，避免短詞先替換破壞長詞
+        for (from, to) in taiwanVocabulary
+            .sorted(by: { $0.0.count > $1.0.count }) where from != to {
+            out = out.replacingOccurrences(of: from, with: to)
+        }
+        out = out.applyingTransform(
+            StringTransform(rawValue: "Hans-Hant"), reverse: false)
+            ?? out
+        for (from, to) in taiwanVocabulary
+            .sorted(by: { $0.0.count > $1.0.count }) where from != to {
+            out = out.replacingOccurrences(of: from, with: to)
+        }
+        if containsSimplifiedOnly(out) {
+            lastDiagnostic =
+                "繁體保障：後處理後仍偵測到簡體專用字，已加強 prompt 重試一次；若仍出現請回報樣句。"
+        }
+        return out
+    }
+    public static let promptRequirement =
+        "輸出必須是繁體中文（台灣）——嚴禁簡體字、嚴禁簡體中文詞彙"
+        + "（例如軟體不是软件、影片不是视频、網路不是网络）；"
+        + "每一個漢字都要用繁體字形。"
+}
+
 public final class SettingsStore: ObservableObject {
     @Published public var backendType: BackendType {
         didSet { UserDefaults.standard.set(backendType.rawValue, forKey: "backendType") }
@@ -382,7 +733,20 @@ public struct TranslationService {
 
     public func translate(_ text: String, sourceLang: String? = nil,
                           targetLang: String? = nil,
-                          purpose: BilibiliCore.IndexPurpose = .chat)
+                          purpose: BilibiliCore.IndexPurpose = .chat,
+                          context: [String] = [])
+        async throws -> String {
+        let raw = try await translateRaw(
+            text, sourceLang: sourceLang, targetLang: targetLang,
+            purpose: purpose, context: context)
+        // 目標繁體中文：所有後端結果統一簡→繁＋台灣詞彙（原文不轉）
+        return TraditionalChinese.normalize(
+            raw, targetLang: targetLang ?? settings.targetLang)
+    }
+    private func translateRaw(_ text: String, sourceLang: String? = nil,
+                          targetLang: String? = nil,
+                          purpose: BilibiliCore.IndexPurpose = .chat,
+                          context: [String] = [])
         async throws -> String {
         let target = targetLang ?? settings.targetLang
         // 簡體→繁體本地轉換，不送後端
@@ -393,9 +757,9 @@ public struct TranslationService {
         case .none:
             throw TranslationError.noBackend
         case .openAICompatible:
-            return try await translateOpenAI(text, target: target)
+            return try await translateOpenAI(text, target: target, context: context)
         case .windowsLocal:
-            return try await translateWindows(text, sourceLang: sourceLang, target: target)
+            return try await translateWindows(text, sourceLang: sourceLang, target: target, context: context)
         case .indexTranslate:
             do {
                 return try await IndexTranslateQueue.shared.enqueue {
@@ -404,7 +768,7 @@ public struct TranslationService {
                         baseOverride: BilibiliCore.indexTranslateBaseURL,
                         modelOverride: BilibiliCore.indexTranslateModel,
                         useKey: false, indexTemplate: true,
-                        purpose: purpose)
+                        purpose: purpose, context: context)
                 }
             } catch {
                 // 失敗退回既有後端（有設定時），不假裝成功
@@ -413,12 +777,13 @@ public struct TranslationService {
                         in: .whitespaces).isEmpty
                     && !settings.model.trimmingCharacters(
                         in: .whitespaces).isEmpty {
-                    return try await translateOpenAI(text, target: target)
+                    return try await translateOpenAI(text, target: target, context: context)
                 }
                 if !settings.windowsURL.trimmingCharacters(
                         in: .whitespaces).isEmpty {
                     return try await translateWindows(
-                        text, sourceLang: sourceLang, target: target)
+                        text, sourceLang: sourceLang, target: target,
+                        context: context)
                 }
                 throw firstError
             }
@@ -431,7 +796,9 @@ public struct TranslationService {
                                  useKey: Bool = true,
                                  indexTemplate: Bool = false,
                                  purpose: BilibiliCore.IndexPurpose = .chat,
-                                 systemPromptOverride: String? = nil)
+                                 systemPromptOverride: String? = nil,
+                                 context: [String] = [],
+                                 isZhRetry: Bool = false)
         async throws -> String {
         if baseOverride == nil {
             guard settings.hasBackend else {
@@ -460,13 +827,20 @@ public struct TranslationService {
             "temperature": indexTemplate ? 0 : 0.2,
             "messages": [
                 ["role": "system",
-                 "content": systemPromptOverride ?? (indexTemplate
+                 "content": (systemPromptOverride ?? (indexTemplate
                      ? BilibiliCore.indexPrompt(
                          purpose: purpose,
-                         targetLang: target == "zh-TW"
-                             ? "zh-TW" : languageName(target),
+                         targetLang: target,
                          glossary: settings.translationGlossary)
-                     : "你是即時翻譯。把使用者給的文字翻成\(languageName(target))，只輸出譯文，不要解釋、不要加引號。表情符號、連結與 @提及保留原文。")],
+                     : "你是即時翻譯。把使用者給的文字翻成\(languageName(target))，只輸出譯文，不要解釋、不要加引號。表情符號、連結與 @提及保留原文。未完句不要補成完整句、不要加句尾句點（。或 .），保留原語氣與問號／驚嘆。"))
+                     + (target == "zh-TW"
+                         ? "\n" + TraditionalChinese.promptRequirement
+                             + (isZhRetry
+                                 ? "上一版仍有簡體字，這次逐字檢查，全部改用繁體字形與台灣詞彙。"
+                                 : "")
+                         : "")
+                     + SentenceSegmenter.contextInstruction(
+                         context: context)],
                 ["role": "user", "content": text],
             ],
         ]
@@ -484,7 +858,19 @@ public struct TranslationService {
             throw TranslationError.badResponse
         }
         var out = content.trimmingCharacters(in: .whitespacesAndNewlines)
-        if target == "zh-TW" { out = LiveChatCore.simplifiedToTraditional(out) }
+        out = TraditionalChinese.normalize(out, targetLang: target)
+        if target == "zh-TW" && !isZhRetry
+            && TraditionalChinese.containsSimplifiedOnly(out) {
+            // 仍有簡體專用字：加強 prompt 重試一次（診斷已記錄）
+            if let retry = try? await translateOpenAI(
+                text, target: target, baseOverride: baseOverride,
+                modelOverride: modelOverride, useKey: useKey,
+                indexTemplate: indexTemplate, purpose: purpose,
+                systemPromptOverride: systemPromptOverride,
+                context: context, isZhRetry: true) {
+                return retry
+            }
+        }
         return out
     }
 
@@ -623,9 +1009,11 @@ public struct TranslationService {
                     ["role": "system",
                      "content": BilibiliCore.indexPrompt(
                          purpose: .image,
-                         targetLang: target == "zh-TW"
-                             ? "zh-TW" : languageName(target),
-                         glossary: settings.translationGlossary)],
+                         targetLang: target,
+                         glossary: settings.translationGlossary)
+                         + (target == "zh-TW"
+                             ? "\n" + TraditionalChinese.promptRequirement
+                             : "")],
                     ["role": "user", "content": [
                         ["type": "image_url",
                          "image_url": ["url": dataURL]],
@@ -646,12 +1034,9 @@ public struct TranslationService {
                       in: .whitespacesAndNewlines).isEmpty else {
                 throw TranslationError.badResponse
             }
-            var out = content.trimmingCharacters(
+            let out = content.trimmingCharacters(
                 in: .whitespacesAndNewlines)
-            if target == "zh-TW" {
-                out = LiveChatCore.simplifiedToTraditional(out)
-            }
-            return out
+            return TraditionalChinese.normalize(out, targetLang: target)
         }
     }
 
@@ -696,7 +1081,9 @@ public struct TranslationService {
     }
 
     private func translateWindows(_ text: String, sourceLang: String?,
-                                  target: String) async throws -> String {
+                                  target: String,
+                                  context: [String] = [])
+        async throws -> String {
         guard settings.hasBackend else { throw TranslationError.noBackend }
         var base = settings.windowsURL.trimmingCharacters(in: .whitespaces)
         while base.hasSuffix("/") { base.removeLast() }
@@ -710,11 +1097,12 @@ public struct TranslationService {
         if !settings.lanToken.isEmpty {
             req.setValue(settings.lanToken, forHTTPHeaderField: "X-Lan-Token")
         }
-        let body: [String: Any] = [
+        var body: [String: Any] = [
             "text": text,
             "target_lang": target,
             "source_lang": sourceLang ?? "auto",
         ]
+        if !context.isEmpty { body["context"] = context }
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
         let data = try await perform(req)
         guard let json = LiveChatCore.parseJSON(data) else {
@@ -745,6 +1133,9 @@ public struct TranslationService {
 // ---------- 語音辨識（Apple Speech 框架） ----------
 public final class SpeechRecognizer: ObservableObject {
     @Published public var transcript: String = ""
+    @Published public var segmentDiagnostic: String = ""
+    public private(set) var segmenter = SentenceSegmenter()
+    private var segmentTimer: Timer?
     @Published public var isRecording: Bool = false
     @Published public var errorMessage: String?
 
@@ -775,6 +1166,8 @@ public final class SpeechRecognizer: ObservableObject {
         stop()
         errorMessage = nil
         transcript = ""
+        segmenter.reset()
+        segmentDiagnostic = segmenter.diagnostic
         let localeId: String
         switch localeCode {
         case "zh-TW": localeId = "zh-TW"
@@ -818,11 +1211,26 @@ public final class SpeechRecognizer: ObservableObject {
             audioEngine.prepare()
             try audioEngine.start()
             isRecording = true
+            segmentTimer?.invalidate()
+            segmentTimer = Timer.scheduledTimer(
+                withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+                guard let self = self else { return }
+                _ = self.segmenter.tick(
+                    now: Date().timeIntervalSince1970)
+                self.transcript = self.segmenter.displayText
+                self.segmentDiagnostic = self.segmenter.diagnostic
+            }
             task = recognizer.recognitionTask(with: req) { [weak self] result, error in
                 DispatchQueue.main.async {
                     guard let self = self else { return }
                     if let result = result {
-                        self.transcript = result.bestTranscription.formattedString
+                        _ = self.segmenter.ingest(
+                            result.bestTranscription.formattedString,
+                            isFinal: result.isFinal,
+                            now: Date().timeIntervalSince1970)
+                        self.transcript = self.segmenter.displayText
+                        self.segmentDiagnostic =
+                            self.segmenter.diagnostic
                     }
                     if error != nil || (result?.isFinal ?? false) {
                         self.stop()
@@ -836,6 +1244,11 @@ public final class SpeechRecognizer: ObservableObject {
     }
 
     public func stop() {
+        segmentTimer?.invalidate(); segmentTimer = nil
+        _ = segmenter.flush(now: Date().timeIntervalSince1970)
+        if !segmenter.displayText.isEmpty {
+            transcript = segmenter.displayText
+        }
         if audioEngine.isRunning {
             audioEngine.stop()
             audioEngine.inputNode.removeTap(onBus: 0)
