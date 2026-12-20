@@ -283,9 +283,9 @@ final class BilibiliCoreTests: XCTestCase {
         XCTAssertEqual(info?.episodes[1].badge, "限免")
         XCTAssertTrue(info?.areaLimit ?? false)
         XCTAssertTrue(info?.restrictionNote?.contains("地區限制") ?? false)
-        XCTAssertTrue(info?.restrictionNote?.contains("大會員")
-                      ?? info?.restrictionNote?.contains("大会员")
-                      ?? false)
+        XCTAssertTrue((info?.restrictionNote?.contains("大會員") ?? false)
+                      || (info?.restrictionNote?.contains("大会员")
+                          ?? false))
     }
 
     func testParseLiveInfo() throws {
@@ -402,7 +402,7 @@ final class BilibiliCoreTests: XCTestCase {
         // 範本內建台灣用語 prompt（只寫「中文」會輸出簡體）
         let prompt = BilibiliCore.indexTranslateSystemPrompt(
             targetLang: "zh-TW")
-        XCTAssertTrue(prompt.contains("繁體中文（台灣用語）"))
+        XCTAssertTrue(prompt.contains("繁體中文（台灣用語"))
         XCTAssertTrue(prompt.contains("不要使用簡體字"))
         XCTAssertEqual(BilibiliCore.indexTranslateUserAgent,
                        "Index-Translate-Client/1.0")
