@@ -8312,8 +8312,7 @@ public class MainActivity extends Activity {
                     ui.post(() -> {
                         if (biliRef != ref
                                 || "blocked".equals(biliMode)) return;
-                        biliInfo.setText(biliInfo.getText() + "
-"
+                        biliInfo.setText(biliInfo.getText() + "\n"
                                 + ("need_login".equals(state)
                                         ? "官方字幕：需登入才提供"
                                                 + "（need_login_subtitle），"
