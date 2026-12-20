@@ -313,6 +313,6 @@ public class BilibiliCoreTest {
                 BilibiliCore.verdict(0, "", null).kind);
         // 字幕 prompt 不補句尾句點
         assertTrue(BilibiliCore.indexPrompt("subtitle", "zh-TW", "繁體中文",
-                null, null).contains("不要在句尾加句點"));
+                null, null).contains("不要加句尾句點"));
     }
 }
