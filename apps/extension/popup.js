@@ -32,3 +32,62 @@ $("searchOpen").addEventListener("click",async()=>{const q=$("searchQ").value.tr
 const got=await api.storage.local.get("settings");await api.storage.local.set({settings:Object.assign({},got.settings||{},{searchLiveOnly:liveOnly})});
 if(!q){$("searchNote").textContent="請先輸入關鍵字。";return;}
 window.open(buildSearchUrl($("searchPlatform").value,q,liveOnly),"_blank");});
+
+// v0.6.0 Twitch 搜尋：未登入走免金鑰公開目錄備援（非全站），官方登入後走 Helix 完整搜尋。
+// 未設定時搜尋入口直接給引導（guidance），不假裝有完整搜尋。
+let twitchCursor="";
+function sendMsg(msg){return new Promise((res)=>{const p=api.runtime.sendMessage(msg,res);if(p&&p.catch)p.catch((e)=>res({ok:false,error:String(e)}));});}
+async function refreshTwitchGuidance(){
+  const r=await sendMsg({type:"twitchAuthStatus"});
+  const g=$("searchGuidance");
+  if(r&&r.ok){g.textContent=r.guidance+(r.status.loggedIn?"":" 點下方「後端與雲端設定」→「Twitch 官方登入搜尋」照 5 步登入。");}
+  else g.textContent="Twitch 登入狀態讀取失敗；仍可開平台搜尋頁讀 DOM 結果。";
+}
+function renderTwitchResults(r){
+  const box=$("searchResults");box.innerHTML="";
+  $("searchNext").style.display=(r&&r.nextCursor)?"block":"none";
+  $("searchDirectory").style.display=(r&&r.canDirectory)?"block":"none";
+  if(!r){box.textContent="搜尋無回應。下一步：確認網路後再試，或開平台搜尋頁讀 DOM 結果。";return;}
+  if(r.guidance)$("searchGuidance").textContent=r.guidance;
+  if(!r.ok){box.textContent="搜尋失敗："+(r.error||"未知錯誤");return;}
+  const head=document.createElement("div");
+  head.style.cssText="font-size:13px;background:#eef4ff;border-radius:8px;padding:10px;white-space:pre-wrap";
+  head.textContent="來源："+r.sourceLabel+"\n"+r.note;
+  box.appendChild(head);
+  if(!r.results||!r.results.length){
+    const d=document.createElement("div");d.style.cssText="font-size:13px;padding:10px";
+    d.textContent=r.source==="directory"
+      ?"目錄備援沒找到符合的直播（非全站搜尋，找不到不代表沒開播）。下一步：換關鍵字、取消「只看直播」、開平台搜尋頁讀 DOM，或官方登入走 Helix 完整搜尋。"
+      :"Helix 沒找到符合的頻道。下一步：換關鍵字或取消「只看直播」再搜。";
+    box.appendChild(d);return;
+  }
+  for(const it of r.results){
+    const b=document.createElement("button");
+    b.style.cssText="display:block;width:100%;text-align:left;padding:10px;margin-top:6px;border:1px solid #ccc;border-radius:8px;background:#fff;cursor:pointer;font-size:14px";
+    b.textContent=it.channel+"（"+it.login+"）\n"+it.title+"\n"+it.meta;
+    b.addEventListener("click",async()=>{
+      const got=await api.storage.local.get("settings");
+      await api.storage.local.set({settings:Object.assign({},got.settings||{},{chatEnabled:true})});
+      window.open(it.url,"_blank");
+    });
+    box.appendChild(b);
+  }
+}
+async function runTwitchSearch(forceDirectory,useCursor){
+  const q=$("searchQ").value.trim();const liveOnly=$("searchLive").checked;
+  if($("searchPlatform").value!=="twitch"){
+    $("searchResults").textContent="目錄備援／Helix 只適用 Twitch；YouTube 請用「開啟平台搜尋頁」讀 DOM 結果。";return;
+  }
+  if(!q){$("searchResults").textContent="請先輸入關鍵字。";return;}
+  const got=await api.storage.local.get("settings");
+  await api.storage.local.set({settings:Object.assign({},got.settings||{},{searchLiveOnly:liveOnly})});
+  $("searchResults").textContent="搜尋中…（未登入走公開目錄備援，已登入走 Helix）";
+  const r=await sendMsg({type:"twitchSearch",query:q,liveOnly,forceDirectory:!!forceDirectory,cursor:useCursor?twitchCursor:""});
+  twitchCursor=(r&&r.nextCursor)||"";
+  renderTwitchResults(r);
+}
+$("searchTwitch").addEventListener("click",()=>runTwitchSearch(false,false));
+$("searchNext").addEventListener("click",()=>runTwitchSearch(false,true));
+$("searchDirectory").addEventListener("click",()=>runTwitchSearch(true,false));
+$("searchPlatform").addEventListener("change",refreshTwitchGuidance);
+refreshTwitchGuidance();

@@ -2,12 +2,20 @@
 "use strict";
 const assert = require("assert");
 let listener = null;
-global.chrome = {
-  storage: { local: { get: async () => ({ settings: {
+const store = { settings: {
     backend: "openai", targetLang: "zh-TW", sourceLang: "auto",
     translateEndpoint: "https://example.invalid/v1", translateModel: "m", translateKey: "",
     sttEndpoint: "https://example.invalid/v1", sttModel: "whisper-1", sttKey: ""
-  } }) } },
+  } };
+global.chrome = {
+  storage: { local: {
+    get: async (key) => {
+      if (typeof key === "string") return { [key]: store[key] };
+      return Object.assign({}, store);
+    },
+    set: async (obj) => { Object.assign(store, obj); },
+    remove: async (keys) => { for (const k of [].concat(keys)) delete store[k]; }
+  } },
   runtime: { onMessage: { addListener: (fn) => { listener = fn; } } }
 };
 const m = require("../background.js");
@@ -140,6 +148,145 @@ function send(msg) {
   assert.strictEqual(m.DEFAULTS.chatLangMode,"skip-target");
   assert.deepStrictEqual(m.DEFAULTS.chatLangs,["ja","en","ko"]);
   assert.strictEqual(m.normalizeSettings({chatLangMode:"bogus"}).chatLangMode,"skip-target");
+
+  // v0.6.0 Twitch 公開目錄解析（fixture 對齊 Android SearchCore 形狀）
+  const dirResp = { data: { streams: { edges: [
+    { node: { title: "晚安歌回", viewersCount: 100, broadcaster: { login: "alice", displayName: "Alice" }, game: { displayName: "Music" } } },
+    { node: { title: "FPS 排位", viewersCount: 500, broadcaster: { login: "bob", displayName: "Bob" }, game: { displayName: "Valorant" } } },
+    { node: { title: "重複", viewersCount: 1, broadcaster: { login: "alice", displayName: "Alice" }, game: { displayName: "Music" } } }
+  ] } } };
+  assert.strictEqual(m.parseTwitchDirectory(dirResp, "").length, 2); // 去重
+  assert.strictEqual(m.parseTwitchDirectory(dirResp, "歌回")[0].login, "alice"); // 目錄過濾
+  assert.strictEqual(m.parseTwitchDirectory(dirResp, "不存在的關鍵字").length, 0);
+  const gameResp = { data: { game: { displayName: "Music", streams: { edges: [
+    { node: { title: "鋼琴", viewersCount: 50, broadcaster: { login: "carol", displayName: "Carol" }, game: { displayName: "Music" } } } ] } } } };
+  assert.strictEqual(m.parseTwitchDirectory(gameResp, "", "精確分類")[0].login, "carol");
+  const userLive = { data: { user: { login: "kspksp", displayName: "KSPKSP",
+    stream: { title: "瓦爾海姆", viewersCount: 3186, game: { displayName: "Just Chatting" } } } } };
+  assert.strictEqual(m.parseTwitchUser(userLive, true)[0].live, true);
+  const userOff = { data: { user: { login: "twitch", displayName: "Twitch", stream: null } } };
+  assert.strictEqual(m.parseTwitchUser(userOff, true).length, 0); // 只看直播濾掉未開播
+  assert.strictEqual(m.parseTwitchUser(userOff, false)[0].meta.includes("未開播"), true);
+  assert.strictEqual(m.twitchGqlBlocked({ errors: [{ message: "failed integrity check",
+    extensions: { code: "IntegrityCheckFailed" } }] }), true);
+  assert.strictEqual(m.twitchGqlBlocked(dirResp), false);
+  // Helix 解析＋分頁
+  const helix = m.parseTwitchHelix({ data: [
+    { broadcaster_login: "alice", display_name: "Alice", title: "歌回", is_live: true, game_name: "Music" },
+    { broadcaster_login: "dave", display_name: "Dave", title: "", is_live: false, game_name: "" } ],
+    pagination: { cursor: "CURSOR1" } }, true);
+  assert.strictEqual(helix.results.length, 1);
+  assert.strictEqual(helix.nextCursor, "CURSOR1");
+  assert.strictEqual(helix.results[0].url, "https://www.twitch.tv/alice");
+  // 合併優先序去重
+  const merged = m.mergeTwitchResults([[{ login: "a" }], [{ login: "b" }, { login: "a" }]], 30);
+  assert.deepStrictEqual(merged.map((x) => x.login), ["a", "b"]);
+  // device code body／遮罩／錯誤分類／引導
+  assert.ok(m.twitchDeviceBody("cid123").includes("scopes=user%3Awrite%3Achat"));
+  assert.ok(m.twitchDeviceTokenBody("cid", "dc").includes("grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code"));
+  assert.strictEqual(m.maskSecret(""), "（未設定）");
+  assert.ok(!m.maskSecret("abcdefghijklmnop").includes("defghijklm"));
+  assert.ok(/Client ID 無效/.test(m.classifyTwitchError(400, '{"message":"invalid client"}')));
+  assert.ok(/尚未授權/.test(m.classifyTwitchError(400, "authorization_pending")));
+  assert.ok(/重新官方登入/.test(m.classifyTwitchError(401, "invalid token")));
+  assert.ok(/非全站/.test(m.twitchSearchGuidance({ hasClientId: false, loggedIn: false })));
+  assert.ok(/尚未登入/.test(m.twitchSearchGuidance({ hasClientId: true, loggedIn: false })));
+  assert.ok(/Helix/.test(m.twitchSearchGuidance({ hasClientId: true, loggedIn: true, login: "me" })));
+  assert.strictEqual(m.TWITCH_LOGIN_STEPS.length, 5);
+  // 匯出不含 Twitch token／Client ID 可匯出（公開識別碼）
+  const expT = m.sanitizeExport({ twitchClientId: "cidpublic", twitchAccessToken: "SECRETTOK",
+    twitchAuth: { accessToken: "SECRETTOK" } });
+  assert.ok(!JSON.stringify(expT).includes("SECRETTOK"));
+  assert.strictEqual(expT.settings.twitchClientId, "cidpublic");
+  // 目錄搜尋整合（mock fetch：精確頻道＋分類＋熱門＋四語言目錄）
+  delete store.twitchAuth; store.settings = Object.assign({}, store.settings, { twitchClientId: "" });
+  let gqlCalls = 0;
+  global.fetch = async (url, opts) => {
+    assert.ok(String(url).includes("gql.twitch.tv"));
+    assert.strictEqual(opts.headers["Client-ID"], m.TWITCH_PUBLIC_CLIENT_ID);
+    gqlCalls += 1;
+    const body = JSON.parse(opts.body);
+    let data;
+    if (body.query.includes("user(login")) data = userLive.data;
+    else if (body.query.includes("game(name")) data = { game: null };
+    else data = dirResp.data;
+    return { ok: true, status: 200, text: async () => JSON.stringify({ data }) };
+  };
+  let sr = await send({ type: "twitchSearch", query: "kspksp", liveOnly: true });
+  assert.strictEqual(sr.ok, true);
+  assert.strictEqual(sr.source, "directory");
+  assert.ok(/非全站/.test(sr.sourceLabel));
+  assert.strictEqual(sr.results[0].login, "kspksp"); // 精確頻道優先
+  assert.ok(gqlCalls >= 6); // 精確頻道+分類+熱門+中日英韓
+  assert.ok(/5 步|官方登入/.test(sr.guidance)); // 未設定給引導
+  // device 登入全流程（mock）：start→pending→done→Helix 搜尋→登出清除
+  const cid = "a".repeat(30);
+  let pollCount = 0;
+  global.fetch = async (url, opts) => {
+    const u = String(url);
+    if (u.includes("/oauth2/device")) {
+      assert.ok(opts.body.includes("client_id=" + cid));
+      return { ok: true, status: 200, text: async () => JSON.stringify({
+        device_code: "DEVCODE", user_code: "ABCD-EFGH", interval: 1, expires_in: 1800,
+        verification_uri: "https://www.twitch.tv/activate" }) };
+    }
+    if (u.includes("/oauth2/token")) {
+      pollCount += 1;
+      if (pollCount === 1) return { ok: false, status: 400,
+        text: async () => JSON.stringify({ status: 400, message: "authorization_pending" }) };
+      return { ok: true, status: 200, text: async () => JSON.stringify({
+        access_token: "ACCESSTOK123456", refresh_token: "REFRESHTOK123456",
+        expires_in: 3600, scope: ["user:write:chat"] }) };
+    }
+    if (u.includes("/helix/users")) {
+      assert.strictEqual(opts.headers.Authorization, "Bearer ACCESSTOK123456");
+      assert.strictEqual(opts.headers["Client-Id"], cid);
+      return { ok: true, status: 200, text: async () => JSON.stringify({
+        data: [{ id: "42", login: "me", display_name: "Me" }] }) };
+    }
+    if (u.includes("/helix/search/channels")) {
+      assert.ok(u.includes("live_only=true"));
+      return { ok: true, status: 200, text: async () => JSON.stringify({
+        data: [{ broadcaster_login: "alice", display_name: "Alice", title: "歌回",
+                 is_live: true, game_name: "Music" }], pagination: {} }) };
+    }
+    if (u.includes("/oauth2/revoke")) return { ok: true, status: 200, text: async () => "" };
+    throw new Error("unexpected fetch " + u);
+  };
+  let dr = await send({ type: "twitchDeviceStart", clientId: cid });
+  assert.strictEqual(dr.ok, true); assert.strictEqual(dr.userCode, "ABCD-EFGH");
+  assert.strictEqual(store.settings.twitchClientId, cid);
+  dr = await send({ type: "twitchDevicePoll" });
+  assert.strictEqual(dr.state, "pending");
+  dr = await send({ type: "twitchDevicePoll" });
+  assert.strictEqual(dr.state, "done");
+  assert.strictEqual(dr.status.loggedIn, true);
+  assert.strictEqual(dr.status.login, "me");
+  assert.ok(!JSON.stringify(dr.status).includes("ACCESSTOK123456")); // 狀態只給遮罩
+  assert.strictEqual(store.twitchAuth.accessToken, "ACCESSTOK123456"); // token 只存本機獨立鍵
+  assert.ok(!("twitchDevicePending" in store));
+  sr = await send({ type: "twitchSearch", query: "alice", liveOnly: true });
+  assert.strictEqual(sr.source, "helix");
+  assert.strictEqual(sr.results[0].login, "alice");
+  // 匯出不含已登入 token
+  const exp2 = await send({ type: "exportSettings" });
+  assert.ok(!JSON.stringify(exp2.payload).includes("ACCESSTOK123456"));
+  assert.ok(!JSON.stringify(exp2.payload).includes("REFRESHTOK123456"));
+  // getSettings 不外洩 token
+  const gs = await send({ type: "getSettings" });
+  assert.ok(!JSON.stringify(gs).includes("ACCESSTOK123456"));
+  // 登出：撤銷＋清除，搜尋回到目錄備援
+  dr = await send({ type: "twitchLogout" });
+  assert.strictEqual(dr.ok, true); assert.strictEqual(dr.revoked, true);
+  assert.ok(!("twitchAuth" in store));
+  const st2 = await send({ type: "twitchAuthStatus" });
+  assert.strictEqual(st2.status.loggedIn, false);
+  assert.strictEqual(st2.status.hasClientId, true); // Client ID 保留
+  // 無效 Client ID 明講引導
+  dr = await send({ type: "twitchDeviceStart", clientId: "bad" });
+  assert.strictEqual(dr.ok, false);
+  assert.ok(/Client ID/.test(dr.error));
+
   console.log("extension background tests OK");
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });

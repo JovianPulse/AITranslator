@@ -3,7 +3,7 @@ const api = (typeof browser !== "undefined") ? browser : chrome;
 const $ = (id) => document.getElementById(id);
 const FIELDS = ["mode","backend","fallbackOrder","providerPreset",
   "sttEndpoint","sttModel","sttKey","translateEndpoint","translateModel","translateKey",
-  "visionEndpoint","visionModel","visionKey","localUrl","localToken","targetLang","sourceLang","chatLangMode"];
+  "visionEndpoint","visionModel","visionKey","localUrl","localToken","targetLang","sourceLang","chatLangMode","twitchClientId"];
 const NUM_FIELDS = ["translateTimeoutSec","sttTimeoutSec","retryCount","temperature","fontSize","bgOpacity"];
 const DEFAULTS = {mode:"auto",backend:"none",fallbackOrder:"primary-first",providerPreset:"openai",
   sttEndpoint:"https://api.openai.com/v1",sttModel:"whisper-1",sttKey:"",
@@ -11,7 +11,7 @@ const DEFAULTS = {mode:"auto",backend:"none",fallbackOrder:"primary-first",provi
   visionEndpoint:"",visionModel:"",visionKey:"",
   localUrl:"http://192.168.1.10:8772",localToken:"",targetLang:"zh-TW",sourceLang:"auto",
   bilingual:true,fontSize:20,bgOpacity:0.65,enabled:true,chatLangMode:"skip-target",chatLangs:["ja","en","ko"],
-  translateTimeoutSec:10,sttTimeoutSec:30,retryCount:0,temperature:0.2,streamEnabled:false};
+  translateTimeoutSec:10,sttTimeoutSec:30,retryCount:0,temperature:0.2,streamEnabled:false,twitchClientId:""};
 let presets = {};
 function send(msg){return new Promise((res)=>{const p=api.runtime.sendMessage(msg,res);if(p&&p.catch)p.catch((e)=>res({ok:false,error:String(e)}));});}
 function readForm(){
@@ -178,10 +178,60 @@ $("resetBtn").addEventListener("click",async()=>{
   const cur=got.settings||{};
   const next=Object.assign({},DEFAULTS,{
     sttKey:cur.sttKey||"",translateKey:cur.translateKey||"",
-    visionKey:cur.visionKey||"",localToken:cur.localToken||""});
+    visionKey:cur.visionKey||"",localToken:cur.localToken||"",twitchClientId:cur.twitchClientId||""});
   await api.storage.local.set({settings:next});
   fillForm(next);
   $("saveState").textContent="✓ 已恢復預設並立即生效（金鑰保留）。";
   refreshStatus();
 });
+// v0.6.0 Twitch 官方登入（device code）：設定頁輪詢，授權完成自動完成；登出撤銷並清除 token。
+let twitchPollTimer=null;
+async function refreshTwitchStatus(){
+  const r=await send({type:"twitchAuthStatus"});
+  const el=$("twitchStatus");
+  if(!r||!r.ok){el.textContent="Twitch 登入狀態讀取失敗，請重新整理設定頁。";return;}
+  const st=r.status;
+  el.textContent=(st.loggedIn
+    ?"已官方登入"+(st.login?"："+st.login+(st.displayName&&st.displayName!==st.login?"（"+st.displayName+"）":""):"")
+      +"｜token "+st.tokenMasked+(st.expired?"（已過期，搜尋時自動更新，失敗請重新登入）":"")
+      +"｜搜尋走 Helix 完整搜尋。"
+    :(st.hasClientId?"已填 Client ID（"+st.clientIdMasked+"）但尚未登入；搜尋走免金鑰公開目錄備援（非全站）。"
+                    :"尚未設定 Client ID；搜尋走免金鑰公開目錄備援（非全站），照上方 5 步登入可走 Helix 完整搜尋。"))
+    +"\n"+r.guidance;
+  $("twitchLogin").textContent=st.loggedIn?"重新官方登入（device code）":"官方登入（device code）";
+  $("twitchLogout").disabled=!st.loggedIn;
+}
+function stopTwitchPoll(){if(twitchPollTimer){clearTimeout(twitchPollTimer);twitchPollTimer=null;}}
+async function pollTwitchLogin(){
+  const r=await send({type:"twitchDevicePoll"});
+  const box=$("twitchLoginBox");
+  if(r&&r.state==="pending"){
+    box.textContent=(box.dataset.head||"")+"\n等待授權中…（"+(r.note||"")+"）";
+    twitchPollTimer=setTimeout(pollTwitchLogin,Math.max(1,r.interval||5)*1000);
+    return;
+  }
+  stopTwitchPoll();
+  if(r&&r.state==="done"){box.textContent=r.note;}
+  else{box.textContent="登入未完成："+((r&&r.error)||"無回應")+"\n下一步：確認 Client ID 正確後重新按「官方登入」。";}
+  refreshTwitchStatus();
+}
+$("twitchLogin").addEventListener("click",async()=>{
+  stopTwitchPoll();
+  await saveNow("儲存");
+  const box=$("twitchLoginBox");box.style.display="block";box.textContent="取得登入代碼中…";
+  const r=await send({type:"twitchDeviceStart",clientId:$("twitchClientId").value.trim()});
+  if(!r||!r.ok){box.textContent="登入啟動失敗："+((r&&r.error)||"無回應");refreshTwitchStatus();return;}
+  box.dataset.head="請開 "+r.verificationUri+" 輸入代碼："+r.userCode+"\n"+r.note;
+  box.textContent=box.dataset.head+"\n等待授權中…不要關閉設定頁。";
+  window.open(r.verificationUri,"_blank");
+  twitchPollTimer=setTimeout(pollTwitchLogin,Math.max(1,r.interval||5)*1000);
+});
+$("twitchLogout").addEventListener("click",async()=>{
+  stopTwitchPoll();
+  const r=await send({type:"twitchLogout"});
+  const box=$("twitchLoginBox");box.style.display="block";
+  box.textContent=(r&&r.note)||"登出失敗："+((r&&r.error)||"無回應");
+  refreshTwitchStatus();
+});
 load();
+refreshTwitchStatus();

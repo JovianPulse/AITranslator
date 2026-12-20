@@ -15,7 +15,12 @@
 <label>平台<select id="searchPlatform"><option value="youtube">YouTube</option><option value="twitch">Twitch</option></select></label>
 <label>關鍵字<input id="searchQ" type="text" placeholder="頻道／主題關鍵字" style="width:100%;padding:10px;font-size:15px;box-sizing:border-box"></label>
 <label><input type="checkbox" id="searchLive" checked> 只看直播（預設開）</label>
-<button id="searchOpen" class="big">開啟平台搜尋頁</button>
-<div id="searchNote" style="background:#f4f4f4;border-radius:8px;padding:10px;font-size:13px;margin-top:10px">免金鑰路徑：開啟平台自己的搜尋頁（YouTube 帶直播篩選參數；Twitch 無公開篩選參數，請在搜尋頁點「直播」分頁）。到搜尋頁後點「聊」→「搜尋直播」→「讀本頁搜尋結果」，點結果開頁並自動開聊天翻譯（含存檔重播）。不是全平台彙整搜尋，結果以平台搜尋頁為準。</div></section>
+<button id="searchTwitch" class="big">搜尋 Twitch（目錄備援／Helix）</button>
+<button id="searchOpen" class="big" style="background:#555;margin-top:8px">開啟平台搜尋頁（讀 DOM 結果）</button>
+<div id="searchNote" style="background:#f4f4f4;border-radius:8px;padding:10px;font-size:13px;margin-top:10px">搜尋三路、來源明講：①頁面 DOM（主路徑）：開啟平台自己的搜尋頁（YouTube 帶直播篩選參數；Twitch 請在搜尋頁點「直播」分頁），再點「聊」→「搜尋直播」→「讀本頁搜尋結果」。②Twitch 免金鑰公開目錄備援：精確頻道／分類＋熱門與中・日・英・韓目錄過濾，非全站搜尋。③Twitch 官方登入後走 Helix 完整搜尋（設定頁照 5 步自建 Client ID 登入）。</div>
+<div id="searchGuidance" style="background:#fef7e0;border-radius:8px;padding:10px;font-size:13px;margin-top:8px"></div>
+<div id="searchResults" style="margin-top:8px"></div>
+<button id="searchNext" style="display:none;width:100%;padding:10px;border-radius:8px;border:1px solid #ccc;background:#fff;cursor:pointer">下一頁（Helix）</button>
+<button id="searchDirectory" style="display:none;width:100%;padding:10px;margin-top:8px;border-radius:8px;border:1px solid #ccc;background:#fff;cursor:pointer">改用免金鑰公開目錄備援搜尋</button></section>
 <div class="row" style="margin-top:10px"><button id="openOptions">⚙ 後端與雲端設定</button></div>
 <script src="popup.js"></script></body></html>

@@ -34,11 +34,14 @@
       "all_frames": true
     }
   ],
-  "description": "愛翻譯（AI 翻譯）：YouTube／Twitch 即時翻譯字幕與聊天室（直播／存檔重播）、發言填框、免金鑰搜尋入口、文字與圖片翻譯、語音／對話翻譯。需自備雲端或 Windows 本地後端，插件本身不含模型、不能連 Muse。",
+  "description": "愛翻譯（AI 翻譯）：YouTube／Twitch 即時翻譯字幕與聊天室（直播／存檔重播）、發言填框、搜尋（頁面 DOM＋Twitch 免金鑰公開目錄備援＋官方登入 Helix 完整搜尋）、文字與圖片翻譯、語音／對話翻譯。需自備雲端或 Windows 本地後端，插件本身不含模型、不能連 Muse。",
   "host_permissions": [
     "*://*.youtube.com/*",
     "*://*.twitch.tv/*",
-    "*://irc-ws.chat.twitch.tv/*"
+    "*://irc-ws.chat.twitch.tv/*",
+    "https://gql.twitch.tv/*",
+    "https://api.twitch.tv/*",
+    "https://id.twitch.tv/*"
   ],
   "manifest_version": 3,
   "name": "愛翻譯（AI 翻譯）",
@@ -50,5 +53,5 @@
   "permissions": [
     "storage"
   ],
-  "version": "0.5.0"
+  "version": "0.6.0"
 }

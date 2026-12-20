@@ -622,12 +622,14 @@
       '<button type="button" id="ailt-height">面板高度</button>' +
       '<label><input type="checkbox" id="ailt-overlay"> 全螢幕疊加</label>' +
       '<label>透明度 <input type="range" id="ailt-opacity" min="0.35" max="1" step="0.05"></label></div>' +
-      '<details id="ailt-search-box"><summary>搜尋直播（免金鑰）</summary>' +
+      '<details id="ailt-search-box"><summary>搜尋直播（DOM／Twitch 目錄備援／Helix）</summary>' +
       '<div class="ailt-row"><input id="ailt-search-q" type="text" placeholder="關鍵字（頻道／主題）">' +
       '<label><input type="checkbox" id="ailt-search-live" checked> 只看直播</label></div>' +
       '<div class="ailt-row"><button type="button" id="ailt-search-open">開啟平台搜尋頁</button>' +
       '<button type="button" id="ailt-search-read">讀本頁搜尋結果</button></div>' +
-      '<div class="ailt-note">免金鑰路徑：開啟平台自己的搜尋頁（YouTube 帶直播篩選參數；Twitch 無公開篩選參數，請在搜尋頁點「直播」分頁），再用「讀本頁搜尋結果」讀該頁 DOM 列出結果，點結果開頁並自動開聊天翻譯（含存檔重播）。不是全平台彙整，結果以平台搜尋頁為準。</div>' +
+      '<div class="ailt-row"><button type="button" id="ailt-search-twitch">Twitch 目錄備援／Helix 搜尋</button>' +
+      '<button type="button" id="ailt-search-next" style="display:none">下一頁（Helix）</button></div>' +
+      '<div class="ailt-note">搜尋三路、來源明講：①頁面 DOM（主路徑）：開啟平台自己的搜尋頁（YouTube 帶直播篩選參數；Twitch 請點「直播」分頁），再用「讀本頁搜尋結果」讀該頁 DOM，點結果開頁並自動開聊天翻譯（含存檔重播）。②Twitch 免金鑰公開目錄備援：精確頻道／分類＋熱門與中・日・英・韓目錄過濾，非全站搜尋。③Twitch 官方登入後走 Helix 完整搜尋（插件設定頁照 5 步自建 Client ID 登入；未設定時下方會給引導）。</div>' +
       '<div id="ailt-search-results"></div></details>' +
       '<details id="ailt-compose-box"><summary>發言翻譯（填入頁面聊天框）</summary>' +
       '<textarea id="ailt-compose" rows="2" placeholder="輸入中文，譯成直播語言後預覽確認再送出"></textarea>' +
@@ -722,6 +724,8 @@
       searchResultsEl.textContent = "已開啟平台搜尋頁；在該頁點「聊」→「搜尋直播」→「讀本頁搜尋結果」，點結果即可開頁並自動開聊天翻譯。";
     });
     $("#ailt-search-read").addEventListener("click", readSearchResults);
+    $("#ailt-search-twitch").addEventListener("click", () => runTwitchSearch(false, false));
+    $("#ailt-search-next").addEventListener("click", () => runTwitchSearch(false, true));
     // 發言
     const invalidatePreview = () => {
       previewText = ""; previewEl.textContent = "";
@@ -801,6 +805,60 @@
       if (r.stage === "sent") { composeEl.value = ""; previewText = ""; previewEl.textContent = ""; sendBtn.disabled = fillBtn.disabled = true; }
     } else {
       composeNote.textContent = (r && r.error) || "找不到聊天輸入框：請確認已登入且聊天欄已開啟，或用「複製譯文」手動貼上。";
+    }
+  }
+
+  let twitchCursor = "";
+  async function runTwitchSearch(forceDirectory, useCursor) {
+    const q = panel.querySelector("#ailt-search-q").value.trim();
+    const liveOnly = panel.querySelector("#ailt-search-live").checked;
+    send({ type: "setChatPrefs", searchLiveOnly: liveOnly });
+    if (platform !== "twitch") {
+      searchResultsEl.textContent = "目錄備援／Helix 只適用 Twitch；YouTube 請用「開啟平台搜尋頁」→「讀本頁搜尋結果」。";
+      return;
+    }
+    if (!q) { searchResultsEl.textContent = "請先輸入關鍵字。"; return; }
+    searchResultsEl.textContent = "搜尋中…（未登入走公開目錄備援，已登入走 Helix）";
+    const r = await send({ type: "twitchSearch", query: q, liveOnly,
+                           forceDirectory: !!forceDirectory, cursor: useCursor ? twitchCursor : "" });
+    twitchCursor = (r && r.nextCursor) || "";
+    const nextBtn = panel.querySelector("#ailt-search-next");
+    if (nextBtn) nextBtn.style.display = twitchCursor ? "" : "none";
+    searchResultsEl.innerHTML = "";
+    if (!r || !r.ok) {
+      const d = document.createElement("div");
+      d.textContent = "搜尋失敗：" + ((r && r.error) || "插件背景無回應") +
+        (r && r.guidance ? "\n" + r.guidance : "");
+      searchResultsEl.appendChild(d);
+      if (r && r.canDirectory) {
+        const b = document.createElement("button");
+        b.type = "button"; b.className = "ailt-search-item";
+        b.textContent = "改用免金鑰公開目錄備援搜尋（非全站）";
+        b.addEventListener("click", () => runTwitchSearch(true, false));
+        searchResultsEl.appendChild(b);
+      }
+      return;
+    }
+    const head = document.createElement("div");
+    head.textContent = "來源：" + r.sourceLabel + "。" + r.note + (r.guidance ? " " + r.guidance : "");
+    searchResultsEl.appendChild(head);
+    if (!r.results || !r.results.length) {
+      const d = document.createElement("div");
+      d.textContent = r.source === "directory"
+        ? "目錄備援沒找到符合的直播（非全站搜尋，找不到不代表沒開播）。下一步：換關鍵字、取消「只看直播」、用「讀本頁搜尋結果」，或到插件設定頁官方登入走 Helix。"
+        : "Helix 沒找到符合的頻道。下一步：換關鍵字或取消「只看直播」再搜。";
+      searchResultsEl.appendChild(d);
+      return;
+    }
+    for (const it of r.results) {
+      const b = document.createElement("button");
+      b.type = "button"; b.className = "ailt-search-item";
+      b.textContent = it.channel + "（" + it.login + "）" + it.title + "｜" + it.meta;
+      b.addEventListener("click", async () => {
+        await send({ type: "setChatPrefs", chatEnabled: true });
+        location.href = it.url;
+      });
+      searchResultsEl.appendChild(b);
     }
   }
 

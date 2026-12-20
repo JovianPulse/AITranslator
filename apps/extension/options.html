@@ -71,8 +71,18 @@
 <label>字體大小（px）</label><input id="fontSize" type="number" min="12" max="40">
 <label>背景不透明度（0–1）</label><input id="bgOpacity" type="number" min="0" max="1" step="0.05">
 </details>
+<fieldset id="twitch"><legend>Twitch 官方登入搜尋（Helix 完整搜尋）</legend>
+<p class="note">搜尋三路：①頁面 DOM（主路徑，開平台搜尋頁讀結果）②免金鑰公開目錄備援（精確頻道／分類＋熱門與中・日・英・韓目錄過濾，<b>非全站搜尋</b>；免金鑰 searchFor 已被 Twitch integrity check 擋下，插件不偽造、不繞過）③官方登入後走 Helix 完整搜尋（只看直播＋下一頁）。未設定官方登入時，搜尋入口會直接給引導並走目錄備援，不假裝完整搜尋。</p>
+<p class="note"><b>官方登入 5 步</b>：1. 開 <a href="https://dev.twitch.tv/console/apps" target="_blank" rel="noopener">dev.twitch.tv/console/apps</a>，用你的 Twitch 帳號登入，按「註冊您的應用程式」。2. 名稱自取（例如愛翻譯搜尋）；OAuth 重新導向 URL 表單必填時填 <code>http://localhost</code>（device code 登入實際不用它）；類別選 Application Integration。3. 建立後複製 <b>Client ID</b>；不要複製／填入 Client Secret，插件不需要。4. 貼到下方欄位，按「官方登入（device code）」，再開 <a href="https://www.twitch.tv/activate" target="_blank" rel="noopener">twitch.tv/activate</a> 輸入畫面代碼授權（權限只 <code>user:write:chat</code>，與 Android 版共用語意）。5. 授權完成回插件搜尋 Twitch，即走 Helix 完整搜尋。</p>
+<label>你的 Twitch Client ID（自建應用程式；不內建共用 ID）</label><input id="twitchClientId" type="password" autocomplete="off" placeholder="貼上 Client ID（不是 Client Secret）">
+<div id="twitchStatus" class="note" style="white-space:pre-wrap;margin-top:10px">Twitch 登入狀態讀取中…</div>
+<button id="twitchLogin" type="button" class="primary">官方登入（device code）</button>
+<button id="twitchLogout" type="button">登出（撤銷並清除 token）</button>
+<div id="twitchLoginBox" class="warn" style="display:none;margin-top:10px;white-space:pre-wrap"></div>
+<p class="note">token 只存這台裝置的插件儲存空間、遮罩顯示、<b>不含在設定匯出</b>；登出會向 Twitch 撤銷並清除本機 token（Client ID 保留）。發言仍借你已登入頁面的聊天框填入送出（預覽確認後），此登入主要供 Helix 搜尋。</p>
+</fieldset>
 <details><summary>設定匯出／匯入／恢復預設</summary>
-<p class="note">匯出不含金鑰與區網 token；匯入不會覆寫目前金鑰。恢復預設保留金鑰（要清除金鑰請手動清空欄位）。</p>
+<p class="note">匯出不含金鑰、區網 token 與 Twitch token；匯入不會覆寫目前金鑰與 Twitch token。恢復預設保留金鑰與 Twitch 登入（要登出請用上方登出按鈕）。</p>
 <button id="exportBtn" type="button">匯出設定（不含金鑰）</button>
 <button id="importBtn" type="button">匯入設定</button>
 <input id="importFile" type="file" accept="application/json,.json" style="display:none">

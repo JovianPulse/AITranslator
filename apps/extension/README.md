@@ -7,6 +7,18 @@
 1. 頁面既有字幕軌（讀取播放器字幕文字）→ 翻譯顯示。請先在播放器開啟 CC。
 2. 無字幕軌且模式為「自動」→ 用 `video.captureStream()` 擷取播放音訊，每約 5 秒切塊送後端辨識再翻譯。擷取失敗（DRM／瀏覽器限制）會顯示原因，不產生假字幕。
 
+## Twitch 搜尋＋官方登入（v0.6.0，同步 Android v1.6.15 語意）
+
+搜尋三路、來源永遠明講、不假裝：
+
+1. **頁面 DOM（主路徑，既有）**：開啟平台自己的搜尋頁，再用面板「讀本頁搜尋結果」讀該頁 DOM，點結果開頁並自動開聊天翻譯（含存檔重播）。
+2. **Twitch 免金鑰公開目錄備援（v0.6.0 新增）**：popup「搜尋」分頁「搜尋 Twitch」或聊天面板「Twitch 目錄備援／Helix 搜尋」。精確頻道（關鍵字剛好是頻道 login）＋精確分類（關鍵字剛好是分類名）＋熱門與中・日・英・韓目錄首頁關鍵字過濾。**非全站搜尋**，只涵蓋目錄首頁，找不到不代表沒開播；結果標示來源與標籤（精確頻道／精確分類／熱門目錄／ZH・JA・EN・KO 目錄）。免金鑰 `searchFor` 已被 Twitch integrity check 擋下（實測 `failed integrity check`），插件不偽造 integrity、不冒充登入、不繞過；目錄查詢只讀公開資料。
+3. **Twitch 官方登入 Helix 完整搜尋（v0.6.0 新增）**：設定頁「Twitch 官方登入搜尋」照 5 步自建 Client ID（dev.twitch.tv/console/apps 建立應用程式，複製 Client ID、**不需也不填 Client Secret**、不內建共用 ID）→ device code 登入（開 twitch.tv/activate 輸入代碼，scope 只 `user:write:chat`，與 Android 版共用語意）→ 搜尋走官方 Helix `search/channels`（只看直播預設開、下一頁 cursor）。token 只存本機插件儲存、遮罩顯示、不含在設定匯出；登出向 Twitch 撤銷並清除本機 token（Client ID 保留）。Helix 失敗明講原因並提供改用目錄備援，不 silently 換來源。
+
+未設定／未登入時，popup 與面板搜尋入口直接顯示引導（目前走目錄備援、如何登入），不讓使用者猜。發言仍借已登入頁面聊天框填入送出（預覽確認後），此登入主要供 Helix 搜尋。
+
+> v0.6.0（2026-12-20）Twitch 搜尋同步 Android v1.6.15：免金鑰公開目錄備援（精確頻道／分類＋熱門與中・日・英・韓目錄過濾，明講非全站）＋官方登入 Helix 完整搜尋（自建 Client ID 引導 5 步、device code、token 遮罩儲存不匯出、登出撤銷清除、只看直播＋下一頁）；搜尋入口未設定給引導。沙盒真連線驗證：公開目錄精確頻道／分類／熱門／四語言目錄 HTTP 200 並以插件程式碼實跑命中直播，`searchFor` integrity 被擋確認不繞過，假 Client ID device 登入被 Twitch 拒絕（400 invalid client）、Helix 未授權 401；fixture 測試（目錄／Helix 解析、device 全流程 mock、token 不匯出、登出清除）全過。真實 Client ID 登入授權、Helix 真搜尋、真頁面 DOM（搜尋頁／聊天面板）未在真瀏覽器驗證，待使用者實測。XPI 未簽章（見安裝說明）。
+
 ## 聊天室翻譯（v0.5.0）
 
 v0.5.0 新增（同步 Android v1.6.12/v1.6.13 方向，插件以頁面 DOM 為主）：
@@ -110,4 +122,4 @@ Release 附 `AITranslator-extension-v<版號>.zip`（Chrome 系桌面開發者�
 - 雲端設定：供應商範本、辨識／翻譯／視覺 OCR 分開模型、`/models` 清單或手填、備援順序／逾時／重試／溫度／串流、分項連線測試、費用隱私提示；金鑰遮罩只存插件、匯出不含金鑰。
 - 本地設定：推薦理由、Windows 本地／Ollama 位址測試、已設定後端狀態；變更自動儲存立即生效。
 
-待實測：v0.5.0 三狀態／重播跟隨與 seek、發言填框送出、搜尋頁結果讀取、全螢幕疊加真頁面；v0.4.0 聊天翻譯真頁面（Edge／Firefox 開 YouTube／Twitch 直播、聊天欄開啟、會員限定提示、全螢幕、手機 Firefox、DOM 改版後選擇器）、桌面 Edge 載入、popup 三入口、文字／圖片／語音對話、手機 Firefox（AMO 簽章/自訂集合）實際安裝、真實字幕軌擷取與 `captureStream` 音訊、真實後端（自備金鑰或本地版區網）延遲與品質、v0.3.1 範本套用／模型清單／分項測試／匯出匯入／自動儲存即時生效、各供應商（OpenRouter／Ollama／LM Studio）真實連線與串流相容性。以上未真機驗證前不宣稱已可用。
+待實測：v0.6.0 真實 Client ID device code 授權與 Helix 真搜尋／下一頁、目錄備援真瀏覽器搜尋、token 過期自動更新與登出撤銷；v0.5.0 三狀態／重播跟隨與 seek、發言填框送出、搜尋頁結果讀取、全螢幕疊加真頁面；v0.4.0 聊天翻譯真頁面（Edge／Firefox 開 YouTube／Twitch 直播、聊天欄開啟、會員限定提示、全螢幕、手機 Firefox、DOM 改版後選擇器）、桌面 Edge 載入、popup 三入口、文字／圖片／語音對話、手機 Firefox（AMO 簽章/自訂集合）實際安裝、真實字幕軌擷取與 `captureStream` 音訊、真實後端（自備金鑰或本地版區網）延遲與品質、v0.3.1 範本套用／模型清單／分項測試／匯出匯入／自動儲存即時生效、各供應商（OpenRouter／Ollama／LM Studio）真實連線與串流相容性。以上未真機驗證前不宣稱已可用。

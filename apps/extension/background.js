@@ -42,7 +42,8 @@ const DEFAULTS = {
   chatOverlay: true,       // 全螢幕半透明聊天疊加
   chatOverlayOpacity: 0.82,
   chatSendLang: "ja",      // 發言譯成語言（直播語言，使用者可改）
-  searchLiveOnly: true     // 搜尋入口只看直播（預設開）
+  searchLiveOnly: true,    // 搜尋入口只看直播（預設開）
+  twitchClientId: ""       // 使用者自建 Twitch Client ID（公開識別碼；token 另存 twitchAuth、不匯出）
 };
 
 
@@ -63,7 +64,8 @@ const PROVIDER_PRESETS = {
   custom: { label: "自訂 OpenAI 相容端點", endpoint: "", sttModel: "", translateModel: "", visionModel: "",
     needsKey: true, note: "自填位址/模型/金鑰；費用與隱私依該服務政策。" }
 };
-const SECRET_FIELDS = ["sttKey", "translateKey", "visionKey", "localToken"];
+const SECRET_FIELDS = ["sttKey", "translateKey", "visionKey", "localToken",
+  "twitchAccessToken", "twitchRefreshToken", "twitchAuth", "twitchDevicePending"];
 function clampNum(v, lo, hi, dflt) { const n = Number(v); return isNaN(n) ? dflt : Math.min(hi, Math.max(lo, n)); }
 function normalizeSettings(s) {
   const out = Object.assign({}, DEFAULTS, s || {});
@@ -84,6 +86,7 @@ function normalizeSettings(s) {
   out.chatOverlayOpacity = clampNum(out.chatOverlayOpacity, 0.35, 1, 0.82);
   if (typeof out.chatSendLang !== "string" || !out.chatSendLang) out.chatSendLang = "ja";
   out.searchLiveOnly = out.searchLiveOnly !== false;
+  out.twitchClientId = typeof out.twitchClientId === "string" ? out.twitchClientId.trim() : "";
   return out;
 }
 function sanitizeExport(s) {
@@ -523,6 +526,404 @@ async function ocrImage(s, dataUrl) {
   return out.trim();
 }
 
+
+// ---------- v0.6.0 Twitch 搜尋＋官方登入（同步 Android v1.6.15 語意） ----------
+// 搜尋三路，來源永遠明講、不假裝：
+// 1) 頁面 DOM（主路徑，既有）：開平台搜尋頁後讀本頁結果（chat.js）。
+// 2) 免金鑰公開目錄備援：精確頻道 user(login)／精確分類 game(name)／
+//    熱門與中・日・英・韓目錄首頁關鍵字過濾。非全站搜尋，只涵蓋目錄首頁。
+//    免金鑰 searchFor 已被 Twitch integrity check 擋下（實測），不偽造
+//    integrity、不冒充登入、不繞過；目錄查詢只用公開網頁 Client ID 讀公開資料。
+// 3) 官方登入 Helix 完整搜尋：使用者自建 Client ID＋device code 登入
+//    （scope 只 user:write:chat，與 Android 共用語意；不需 Client Secret、
+//    不內建共用 Client ID），token 只存本機插件儲存、遮罩顯示、不匯出，
+//    登出撤銷並清除。Helix search/channels 支援 live_only 與分頁 cursor。
+const TWITCH_PUBLIC_CLIENT_ID = "kimne78kx3ncx6brgo4mv6wki5h1ko"; // twitch.tv 公開網頁用戶端 ID，只讀公開目錄
+const TWITCH_SCOPE = "user:write:chat";
+const TWITCH_GQL_URL = "https://gql.twitch.tv/gql";
+const TWITCH_HELIX_URL = "https://api.twitch.tv/helix";
+const TWITCH_ID_URL = "https://id.twitch.tv/oauth2";
+const TWITCH_DIRECTORY_LANGS = ["ZH", "JA", "EN", "KO"];
+const TWITCH_LOGIN_STEPS = [
+  "1. 開 dev.twitch.tv/console/apps，用你的 Twitch 帳號登入，按「註冊您的應用程式」。",
+  "2. 名稱自取（例如愛翻譯搜尋）；OAuth 重新導向 URL 表單必填時填 http://localhost（device code 登入實際不用它）；類別選 Application Integration。",
+  "3. 建立後複製 Client ID。不要複製／填入 Client Secret，插件不需要、也不會要你填。",
+  "4. 把 Client ID 貼到插件設定頁「Twitch 官方登入搜尋」，按「官方登入（device code）」，再開 twitch.tv/activate 輸入畫面代碼授權（權限只 user:write:chat）。",
+  "5. 授權完成回插件搜尋 Twitch，即走官方 Helix 完整搜尋（只看直播＋下一頁）。未登入仍可用免金鑰公開目錄備援與平台搜尋頁 DOM。"
+];
+function maskSecret(secret) {
+  const s = String(secret || "");
+  if (!s) return "（未設定）";
+  if (s.length <= 6) return "••••••";
+  return s.slice(0, 3) + "••••" + s.slice(-2);
+}
+function twitchResult(login, channel, title, live, viewers, game, tag) {
+  const meta = [live ? "🔴直播中" : "未開播"];
+  if (live && viewers >= 0) meta.push(viewers + " 人正在收看");
+  if (game) meta.push(game);
+  if (tag) meta.push(tag);
+  return { login, channel: channel || login, title: title || channel || login,
+           live: !!live, viewers: (typeof viewers === "number" ? viewers : -1),
+           game: game || "", meta: meta.join("・"),
+           url: "https://www.twitch.tv/" + login };
+}
+function twitchGqlBlocked(resp) {
+  const errors = resp && resp.errors;
+  if (!Array.isArray(errors)) return false;
+  return errors.some((e) => /integrity/i.test((e && e.message) || "") ||
+    /integrity/i.test(((e && e.extensions) || {}).code || ""));
+}
+// 公開目錄 streams／分類 streams 解析；filterKw 非空只留含關鍵字者（目錄過濾，非全站）。
+function parseTwitchDirectory(resp, filterKw, tag) {
+  const data = resp && resp.data;
+  let holder = data && data.streams;
+  if (!holder && data && data.game) holder = data.game.streams;
+  const edges = holder && holder.edges;
+  if (!Array.isArray(edges)) return [];
+  const kw = String(filterKw || "").trim().toLowerCase();
+  const seen = new Set(); const out = [];
+  for (const edge of edges) {
+    const node = edge && edge.node;
+    const bc = node && node.broadcaster;
+    const login = bc && bc.login;
+    if (!login || seen.has(login)) continue;
+    const channel = bc.displayName || login;
+    const title = node.title || "";
+    const game = (node.game && node.game.displayName) || "";
+    if (kw && !(title + " " + channel + " " + login + " " + game).toLowerCase().includes(kw)) continue;
+    seen.add(login);
+    out.push(twitchResult(login, channel, title, true,
+      typeof node.viewersCount === "number" ? node.viewersCount : -1, game, tag || "目錄"));
+  }
+  return out;
+}
+function parseTwitchUser(resp, liveOnly) {
+  const user = resp && resp.data && resp.data.user;
+  if (!user || !user.login) return [];
+  const stream = user.stream || null;
+  if (liveOnly && !stream) return [];
+  return [twitchResult(user.login, user.displayName || user.login,
+    stream ? stream.title : "", !!stream,
+    stream && typeof stream.viewersCount === "number" ? stream.viewersCount : -1,
+    stream && stream.game ? stream.game.displayName : "", "精確頻道")];
+}
+function parseTwitchHelix(resp, liveOnly) {
+  const out = [];
+  const data = resp && resp.data;
+  if (Array.isArray(data)) {
+    for (const item of data) {
+      if (!item || !item.broadcaster_login) continue;
+      const live = !!item.is_live;
+      if (liveOnly && !live) continue;
+      out.push(twitchResult(item.broadcaster_login, item.display_name || item.broadcaster_login,
+        item.title || "", live, -1, item.game_name || "", "Helix"));
+    }
+  }
+  const cursor = resp && resp.pagination && resp.pagination.cursor;
+  return { results: out, nextCursor: cursor || "" };
+}
+// 合併多組結果：依組別優先序去重（精確頻道→精確分類→目錄），組內照原序。
+function mergeTwitchResults(groups, cap) {
+  const seen = new Set(); const out = [];
+  for (const group of groups || []) {
+    for (const r of group || []) {
+      if (!r || !r.login || seen.has(r.login)) continue;
+      seen.add(r.login); out.push(r);
+      if (out.length >= (cap || 30)) return out;
+    }
+  }
+  return out;
+}
+function twitchDeviceBody(clientId) {
+  return "client_id=" + encodeURIComponent(clientId) + "&scopes=" + encodeURIComponent(TWITCH_SCOPE);
+}
+function twitchDeviceTokenBody(clientId, deviceCode) {
+  return "client_id=" + encodeURIComponent(clientId) +
+    "&device_code=" + encodeURIComponent(deviceCode) +
+    "&grant_type=" + encodeURIComponent("urn:ietf:params:oauth:grant-type:device_code");
+}
+function twitchRefreshBody(clientId, refreshToken) {
+  return "client_id=" + encodeURIComponent(clientId) +
+    "&refresh_token=" + encodeURIComponent(refreshToken) +
+    "&grant_type=refresh_token";
+}
+function classifyTwitchError(httpCode, body) {
+  const b = String(body || "");
+  const low = b.toLowerCase();
+  if (low.includes("authorization_pending")) return "尚未授權：請在 twitch.tv/activate 輸入代碼完成授權，插件會自動繼續。";
+  if (low.includes("slow_down")) return "Twitch 要求放慢輪詢，插件已自動拉長間隔。";
+  if (low.includes("expired_token") || low.includes("device code") && low.includes("expired"))
+    return "登入代碼已過期。下一步：重新按「官方登入」取得新代碼。";
+  if (low.includes("access_denied") || low.includes("authorization_denied"))
+    return "授權被拒絕或取消。下一步：重新按「官方登入」並在 activate 頁按授權。";
+  if (low.includes("invalid client") || low.includes("invalid_client"))
+    return "Client ID 無效（HTTP " + httpCode + "）。下一步：到 dev.twitch.tv/console/apps 確認複製的是 Client ID（不是 Client Secret），重新貼上。";
+  if (httpCode === 401 || low.includes("invalid token") || low.includes("invalid_grant"))
+    return "Twitch 登入已失效（HTTP " + httpCode + "）。下一步：到設定頁重新官方登入；或先用免金鑰公開目錄備援搜尋。";
+  if (httpCode === 429 || low.includes("rate limit"))
+    return "Twitch 速率限制（HTTP 429）。下一步：稍等一分鐘再搜尋。";
+  if (httpCode >= 500) return "Twitch 伺服器錯誤（HTTP " + httpCode + "）。下一步：稍後再試，或開平台搜尋頁用 DOM 結果。";
+  return "Twitch 請求失敗（HTTP " + httpCode + "）" + (b ? "：" + b.slice(0, 160) : "") +
+    "。下一步：確認網路與 Client ID 後再試，或用免金鑰目錄備援。";
+}
+// 未設定／未登入時的搜尋入口引導（搜尋入口直接給，不讓使用者猜）。
+function twitchSearchGuidance(status) {
+  const st = status || {};
+  if (st.loggedIn) return "已官方登入" + (st.login ? "（" + st.login + "）" : "") +
+    "：搜尋走官方 Helix 完整搜尋。登出在設定頁，登出會撤銷並清除 token。";
+  if (st.hasClientId) return "已填 Client ID 但尚未登入：目前搜尋走免金鑰公開目錄備援（非全站）。" +
+    "到設定頁按「官方登入（device code）」授權後，即可走 Helix 完整搜尋。";
+  return "尚未設定官方登入：目前搜尋走免金鑰公開目錄備援（精確頻道／分類＋目錄過濾，非全站搜尋），" +
+    "也可開平台搜尋頁讀 DOM 結果。想要完整搜尋，照設定頁 5 步自建 Client ID 並官方登入。";
+}
+
+async function fetchRawJson(url, opts, timeoutMs, label) {
+  const ctrl = new AbortController();
+  const limit = timeoutMs || 15000;
+  const t = setTimeout(() => ctrl.abort(), limit);
+  try {
+    const r = await fetch(url, Object.assign({}, opts, { signal: ctrl.signal }));
+    const text = await r.text();
+    let data = null;
+    try { data = JSON.parse(text); } catch (e) { /* 非 JSON */ }
+    return { status: r.status, ok: r.ok, data, text };
+  } catch (e) {
+    if (e && e.name === "AbortError") {
+      const err = new Error((label || "Twitch 請求") + "逾時（" + Math.round(limit / 1000) + " 秒）。下一步：確認網路後再試。");
+      err.timeout = true; throw err;
+    }
+    throw new Error((label || "Twitch 請求") + "連不上：" + String(e && e.message || e) +
+      "。下一步：確認網路；插件需存取 gql.twitch.tv／api.twitch.tv／id.twitch.tv。");
+  } finally { clearTimeout(t); }
+}
+async function twitchGql(query, variables) {
+  const r = await fetchRawJson(TWITCH_GQL_URL, {
+    method: "POST",
+    headers: { "Client-ID": TWITCH_PUBLIC_CLIENT_ID, "Content-Type": "application/json" },
+    body: JSON.stringify({ query, variables: variables || {} })
+  }, 15000, "Twitch 公開目錄");
+  if (!r.ok) throw new Error(classifyTwitchError(r.status, r.text));
+  if (twitchGqlBlocked(r.data))
+    throw new Error("Twitch 公開目錄查詢被 integrity check 擋下，插件不會偽造或繞過。下一步：改用官方登入 Helix 搜尋，或開平台搜尋頁讀 DOM 結果。");
+  if (r.data && Array.isArray(r.data.errors) && r.data.errors.length && !r.data.data)
+    throw new Error("Twitch 公開目錄查詢失敗：" + String(r.data.errors[0].message || "").slice(0, 160) +
+      "。下一步：改用官方登入 Helix 搜尋，或開平台搜尋頁讀 DOM 結果。");
+  return r.data;
+}
+const TW_STREAM_FIELDS = "title viewersCount broadcaster{login displayName} game{displayName}";
+async function twitchDirectorySearch(query, liveOnly) {
+  const q = String(query || "").trim();
+  if (!q) throw new Error("請先輸入關鍵字。");
+  const jobs = [];
+  const labels = [];
+  if (/^[A-Za-z0-9_]{3,25}$/.test(q)) {
+    labels.push("精確頻道");
+    jobs.push(twitchGql("query($login:String!){user(login:$login){login displayName stream{title viewersCount game{displayName}}}}",
+      { login: q.toLowerCase() }).then((d) => parseTwitchUser(d, liveOnly)));
+  }
+  labels.push("精確分類");
+  jobs.push(twitchGql("query($name:String!){game(name:$name){displayName streams(first:20){edges{node{" + TW_STREAM_FIELDS + "}}}}}",
+    { name: q }).then((d) => parseTwitchDirectory(d, "", "精確分類")
+      .sort((a, b) => b.viewers - a.viewers)));
+  labels.push("熱門目錄");
+  jobs.push(twitchGql("{streams(first:30){edges{node{" + TW_STREAM_FIELDS + "}}}}")
+    .then((d) => parseTwitchDirectory(d, q, "熱門目錄")));
+  for (const lang of TWITCH_DIRECTORY_LANGS) {
+    labels.push(lang + " 目錄");
+    jobs.push(twitchGql("query($lang:[Language!]){streams(first:30,options:{broadcasterLanguages:$lang}){edges{node{" + TW_STREAM_FIELDS + "}}}}",
+      { lang: [lang] }).then((d) => parseTwitchDirectory(d, q, lang + " 目錄")));
+  }
+  const settled = await Promise.allSettled(jobs);
+  const groups = []; const warnings = [];
+  settled.forEach((r, i) => {
+    if (r.status === "fulfilled") groups.push(r.value);
+    else warnings.push(labels[i] + "：" + String(r.reason && r.reason.message || r.reason));
+  });
+  if (!groups.length)
+    throw new Error("免金鑰公開目錄備援全部失敗。" + warnings.join("；") +
+      " 下一步：官方登入走 Helix 完整搜尋，或開平台搜尋頁讀 DOM 結果。");
+  // 目錄組（熱門＋各語言）合併後依收看人數排序；精確頻道／分類維持優先。
+  const exactCount = /^[A-Za-z0-9_]{3,25}$/.test(q) ? 2 : 1;
+  const exact = groups.slice(0, exactCount);
+  const directory = mergeTwitchResults(groups.slice(exactCount), 60)
+    .sort((a, b) => b.viewers - a.viewers);
+  const results = mergeTwitchResults([...exact, directory], 30);
+  return { source: "directory",
+    sourceLabel: "免金鑰公開目錄備援（非全站搜尋）",
+    note: "來源：精確頻道／精確分類＋熱門與中・日・英・韓目錄首頁關鍵字過濾，只涵蓋目錄首頁、不是全站搜尋；" +
+      "找不到不代表沒開播。完整搜尋請官方登入走 Helix，或開平台搜尋頁讀 DOM 結果。" +
+      (warnings.length ? "（部分目錄查詢失敗：" + warnings.join("；") + "）" : ""),
+    results, nextCursor: "" };
+}
+
+// token 與 pending device code 存在 settings 以外的獨立鍵，匯出設定永遠不含。
+async function getTwitchAuth() {
+  const got = await api.storage.local.get("twitchAuth");
+  return (got && got.twitchAuth) || null;
+}
+async function saveTwitchAuth(auth) { await api.storage.local.set({ twitchAuth: auth }); }
+async function clearTwitchAuth() {
+  if (api.storage.local.remove) await api.storage.local.remove(["twitchAuth", "twitchDevicePending"]);
+  else await api.storage.local.set({ twitchAuth: null, twitchDevicePending: null });
+}
+async function twitchAuthStatus(s) {
+  const auth = await getTwitchAuth();
+  const clientId = String((s && s.twitchClientId) || "").trim();
+  return { hasClientId: !!clientId, clientIdMasked: maskSecret(clientId),
+    loggedIn: !!(auth && auth.accessToken),
+    login: (auth && auth.login) || "", displayName: (auth && auth.displayName) || "",
+    tokenMasked: maskSecret(auth && auth.accessToken),
+    expiresAt: (auth && auth.expiresAt) || 0,
+    expired: !!(auth && auth.accessToken && auth.expiresAt && auth.expiresAt < Date.now()),
+    scope: TWITCH_SCOPE, steps: TWITCH_LOGIN_STEPS };
+}
+async function twitchHelixGet(s, auth, path) {
+  return fetchRawJson(TWITCH_HELIX_URL + path, {
+    headers: { "Client-Id": String(s.twitchClientId || "").trim(),
+               "Authorization": "Bearer " + auth.accessToken }
+  }, 15000, "Twitch Helix");
+}
+async function twitchRefreshAuth(s, auth) {
+  if (!auth || !auth.refreshToken) return null;
+  const r = await fetchRawJson(TWITCH_ID_URL + "/token", {
+    method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: twitchRefreshBody(String(s.twitchClientId || "").trim(), auth.refreshToken)
+  }, 15000, "Twitch 登入更新");
+  if (!r.ok || !r.data || !r.data.access_token) return null;
+  const next = Object.assign({}, auth, {
+    accessToken: r.data.access_token,
+    refreshToken: r.data.refresh_token || auth.refreshToken,
+    expiresAt: Date.now() + (Number(r.data.expires_in) || 3600) * 1000 });
+  await saveTwitchAuth(next);
+  return next;
+}
+async function twitchHelixSearch(s, query, liveOnly, cursor) {
+  let auth = await getTwitchAuth();
+  if (!auth || !auth.accessToken) throw new Error("尚未官方登入 Twitch。下一步：到設定頁照 5 步登入，或用免金鑰目錄備援。");
+  if (auth.expiresAt && auth.expiresAt < Date.now()) {
+    const refreshed = await twitchRefreshAuth(s, auth);
+    if (refreshed) auth = refreshed;
+  }
+  const params = new URLSearchParams({ query: String(query || "").trim(),
+    live_only: liveOnly ? "true" : "false", first: "20" });
+  if (cursor) params.set("after", cursor);
+  let r = await twitchHelixGet(s, auth, "/search/channels?" + params.toString());
+  if (r.status === 401) {
+    const refreshed = await twitchRefreshAuth(s, auth);
+    if (refreshed) { auth = refreshed; r = await twitchHelixGet(s, auth, "/search/channels?" + params.toString()); }
+  }
+  if (!r.ok) throw new Error(classifyTwitchError(r.status, r.text));
+  const parsed = parseTwitchHelix(r.data, liveOnly);
+  return { source: "helix", sourceLabel: "官方 Helix 完整搜尋（已登入）",
+    note: "來源：Twitch 官方 Helix search/channels" + (liveOnly ? "（只看直播）" : "") +
+      "，用你自建 Client ID 的登入 token。" + (parsed.nextCursor ? "可按「下一頁」繼續。" : ""),
+    results: parsed.results, nextCursor: parsed.nextCursor };
+}
+async function twitchSearch(s, msg) {
+  const query = String((msg && msg.query) || "").trim();
+  if (!query) throw new Error("請先輸入關鍵字。");
+  const liveOnly = !msg || msg.liveOnly !== false;
+  const status = await twitchAuthStatus(s);
+  const guidance = twitchSearchGuidance(status);
+  if (!msg.forceDirectory && status.hasClientId && status.loggedIn) {
+    try {
+      const r = await twitchHelixSearch(s, query, liveOnly, msg.cursor || "");
+      return Object.assign({ ok: true, guidance, status }, r);
+    } catch (e) {
+      // Helix 失敗明講並給目錄備援選項，不 silently 換來源假裝完整搜尋。
+      return { ok: false, error: String(e && e.message || e), canDirectory: true,
+               guidance, status, results: [], nextCursor: "" };
+    }
+  }
+  const r = await twitchDirectorySearch(query, liveOnly);
+  return Object.assign({ ok: true, guidance, status }, r);
+}
+async function twitchDeviceStart(s, clientIdInput) {
+  const clientId = String(clientIdInput || (s && s.twitchClientId) || "").trim();
+  if (!/^[A-Za-z0-9]{20,40}$/.test(clientId))
+    throw new Error("Client ID 格式不對（應為 20–40 碼英數字）。下一步：照設定頁 5 步到 dev.twitch.tv/console/apps 建立應用程式，複製 Client ID 貼上（不要填 Client Secret）。");
+  // 保存 Client ID 到 settings（公開識別碼，非秘密；token 另存且不匯出）。
+  const cur = await api.storage.local.get("settings");
+  await api.storage.local.set({ settings: normalizeSettings(
+    Object.assign({}, cur.settings || {}, { twitchClientId: clientId })) });
+  const r = await fetchRawJson(TWITCH_ID_URL + "/device", {
+    method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: twitchDeviceBody(clientId)
+  }, 15000, "Twitch 官方登入");
+  if (!r.ok || !r.data || !r.data.device_code)
+    throw new Error(classifyTwitchError(r.status, r.text));
+  const pending = { deviceCode: r.data.device_code, clientId,
+    interval: Math.max(1, Number(r.data.interval) || 5),
+    expiresAt: Date.now() + (Number(r.data.expires_in) || 1800) * 1000 };
+  await api.storage.local.set({ twitchDevicePending: pending });
+  return { ok: true, state: "pending", userCode: r.data.user_code || "",
+    verificationUri: r.data.verification_uri_complete || r.data.verification_uri || "https://www.twitch.tv/activate",
+    interval: pending.interval, expiresIn: Number(r.data.expires_in) || 1800,
+    note: "開 twitch.tv/activate 輸入代碼 " + (r.data.user_code || "") +
+      " 授權（權限只 " + TWITCH_SCOPE + "）；授權完成插件自動完成登入，不要關閉設定頁。" };
+}
+async function twitchDevicePoll(s) {
+  const got = await api.storage.local.get("twitchDevicePending");
+  const pending = got && got.twitchDevicePending;
+  if (!pending || !pending.deviceCode)
+    return { ok: true, state: "none", error: "沒有進行中的登入。下一步：按「官方登入」取得代碼。" };
+  if (pending.expiresAt && pending.expiresAt < Date.now()) {
+    await clearTwitchAuth();
+    return { ok: false, state: "expired", error: "登入代碼已過期。下一步：重新按「官方登入」取得新代碼。" };
+  }
+  const r = await fetchRawJson(TWITCH_ID_URL + "/token", {
+    method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: twitchDeviceTokenBody(pending.clientId, pending.deviceCode)
+  }, 15000, "Twitch 官方登入");
+  if (!r.ok) {
+    const msg = String((r.data && r.data.message) || r.text || "");
+    if (/authorization_pending/i.test(msg))
+      return { ok: true, state: "pending", interval: pending.interval, note: classifyTwitchError(r.status, msg) };
+    if (/slow_down/i.test(msg)) {
+      pending.interval = Math.min(30, (pending.interval || 5) + 5);
+      await api.storage.local.set({ twitchDevicePending: pending });
+      return { ok: true, state: "pending", interval: pending.interval, note: classifyTwitchError(r.status, msg) };
+    }
+    if (api.storage.local.remove) await api.storage.local.remove("twitchDevicePending");
+    return { ok: false, state: "error", error: classifyTwitchError(r.status, msg) };
+  }
+  const auth = { accessToken: r.data.access_token, refreshToken: r.data.refresh_token || "",
+    expiresAt: Date.now() + (Number(r.data.expires_in) || 3600) * 1000,
+    scope: Array.isArray(r.data.scope) ? r.data.scope.join(" ") : TWITCH_SCOPE,
+    login: "", displayName: "", userId: "" };
+  // 取登入身分顯示（失敗不擋登入，搜尋仍可用）。
+  try {
+    const me = await twitchHelixGet({ twitchClientId: pending.clientId }, auth, "/users");
+    const u = me.ok && me.data && Array.isArray(me.data.data) && me.data.data[0];
+    if (u) { auth.login = u.login || ""; auth.displayName = u.display_name || ""; auth.userId = u.id || ""; }
+  } catch (e) { /* 身分查詢失敗不擋登入 */ }
+  await saveTwitchAuth(auth);
+  if (api.storage.local.remove) await api.storage.local.remove("twitchDevicePending");
+  const status = await twitchAuthStatus(Object.assign({}, s, { twitchClientId: pending.clientId }));
+  return { ok: true, state: "done", status,
+    note: "官方登入完成" + (auth.login ? "（" + auth.login + "）" : "") +
+      "，token 只存本機、遮罩顯示、不匯出。現在搜尋 Twitch 走 Helix 完整搜尋。" };
+}
+async function twitchLogout(s) {
+  const auth = await getTwitchAuth();
+  let revoked = false;
+  if (auth && auth.accessToken && s && s.twitchClientId) {
+    try {
+      const r = await fetchRawJson(TWITCH_ID_URL + "/revoke", {
+        method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: "client_id=" + encodeURIComponent(String(s.twitchClientId).trim()) +
+          "&token=" + encodeURIComponent(auth.accessToken)
+      }, 10000, "Twitch 登出");
+      revoked = r.ok;
+    } catch (e) { revoked = false; }
+  }
+  await clearTwitchAuth();
+  return { ok: true, revoked,
+    note: "已登出並清除本機 token" + (revoked ? "，並已向 Twitch 撤銷授權" : "（撤銷請求未成功，token 已在本機清除）") +
+      "。Client ID 保留在設定，搜尋回到免金鑰公開目錄備援。" };
+}
+
+
 api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   (async () => {
     try {
@@ -603,6 +1004,17 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         DIAG.last_latency_ms = Date.now() - t0;
         DIAG.last_latency_s = Math.round((Date.now() - t0) / 100) / 10;
         sendResponse({ ok: true, text, translated, ms: Date.now() - t0, backend: usedBackend, diagnostics: diagSnapshot() });
+      } else if (msg.type === "twitchSearch") {
+        sendResponse(await twitchSearch(s, msg));
+      } else if (msg.type === "twitchAuthStatus") {
+        const status = await twitchAuthStatus(s);
+        sendResponse({ ok: true, status, guidance: twitchSearchGuidance(status) });
+      } else if (msg.type === "twitchDeviceStart") {
+        sendResponse(await twitchDeviceStart(s, msg.clientId));
+      } else if (msg.type === "twitchDevicePoll") {
+        sendResponse(await twitchDevicePoll(s));
+      } else if (msg.type === "twitchLogout") {
+        sendResponse(await twitchLogout(s));
       } else if (msg.type === "testConnection") {
         const merged = Object.assign({}, s, msg.settings || {});
         sendResponse(Object.assign({ ok: true }, await testConnection(merged, msg.only)));
@@ -617,5 +1029,5 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { toTraditional, maybeTraditional, DIAG, diagSnapshot, fetchJson, TRANSLATE_TIMEOUT_MS, STT_TIMEOUT_MS, recommendPath, backendOrder, backendReadyFor, DEFAULTS, PROVIDER_PRESETS, normalizeSettings, sanitizeExport, mergeImport, backendStatus, parseStreamText, listModels, testConnection, parseBatchJson, translateBatch };
+  module.exports = { toTraditional, maybeTraditional, DIAG, diagSnapshot, fetchJson, TRANSLATE_TIMEOUT_MS, STT_TIMEOUT_MS, recommendPath, backendOrder, backendReadyFor, DEFAULTS, PROVIDER_PRESETS, normalizeSettings, sanitizeExport, mergeImport, backendStatus, parseStreamText, listModels, testConnection, parseBatchJson, translateBatch, TWITCH_PUBLIC_CLIENT_ID, TWITCH_SCOPE, TWITCH_LOGIN_STEPS, maskSecret, twitchGqlBlocked, parseTwitchDirectory, parseTwitchUser, parseTwitchHelix, mergeTwitchResults, twitchDeviceBody, twitchDeviceTokenBody, twitchRefreshBody, classifyTwitchError, twitchSearchGuidance, twitchDirectorySearch, twitchSearch, twitchAuthStatus, twitchDeviceStart, twitchDevicePoll, twitchLogout };
 }
