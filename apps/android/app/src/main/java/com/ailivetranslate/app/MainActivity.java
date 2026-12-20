@@ -2206,6 +2206,7 @@ public class MainActivity extends Activity {
             lp.setMarginEnd(dp(8)); lp.topMargin = dp(8); b.setLayoutParams(lp); urlTools.addView(b);
         }
         root.addView(urlTools); videoOnlyViews.add(urlTools);
+        buildSearchUi(root); // v1.6.13 免金鑰搜尋（影片入口專屬）
         readyInfo = infoText(); readyInfo.setTextColor(C_TEXT); readyInfo.setTextSize(14);
         root.addView(readyInfo); videoOnlyViews.add(readyInfo);
         recInfo = infoText(); recInfo.setTextColor(C_TEXT); recInfo.setTextSize(14);
@@ -3127,6 +3128,127 @@ public class MainActivity extends Activity {
     // 一起放大，字幕保證可見、內部音訊擷取不受影響）；播放器內建全螢幕
     // 按鈕走 onShowCustomView，接手 custom view 後把 subtitle 與退出按鈕
     // 移到其上方，避免字幕被全螢幕畫面蓋掉。
+    // ---------- v1.6.13 全螢幕聊天疊加 ----------
+    private void setOverlayFontSize(float f) {
+        float size = Math.max(11f, Math.min(18f, f));
+        prefs.edit().putFloat("chatOverlayFontSize", size).apply();
+        renderOverlayChat();
+        toast("全螢幕聊天疊加字體：" + (int) size);
+    }
+
+    private boolean overlayEnabled() {
+        return prefs.getBoolean("chatOverlayEnabled", true)
+                && chatKind != LiveChat.KIND_NONE
+                && chatKind != LiveChat.KIND_UNKNOWN;
+    }
+
+    // 疊加層內容：最近 8 則，作者＋譯文（只看譯文沿用；無譯文顯示原文）。
+    // 純 TextView 不可點、不攔截觸控，不擋播放器控制。
+    private void renderOverlayChat() {
+        if (overlayChatView == null) return;
+        ui.post(() -> {
+            if (overlayChatView == null) return;
+            java.util.List<ChatRow> rows;
+            synchronized (chatRecentRows) { rows = new ArrayList<>(chatRecentRows); }
+            if (!overlayEnabled() || rows.isEmpty()) {
+                overlayChatView.setVisibility(View.GONE);
+                return;
+            }
+            int[] alphas = {90, 150, 210};
+            overlayChatView.setBackground(rounded(
+                    Color.argb(alphas[prefIdx("chatOverlayAlphaIdx", 1, 3)], 5, 10, 24),
+                    12, 0, 0));
+            overlayChatView.setTextSize(prefs.getFloat("chatOverlayFontSize", 13f));
+            boolean onlyTr = chatOnlyTrBox != null && chatOnlyTrBox.isChecked();
+            SpannableStringBuilder sb = new SpannableStringBuilder();
+            int from = Math.max(0, rows.size() - 8);
+            for (int i = from; i < rows.size(); i++) {
+                ChatRow row = rows.get(i);
+                if (sb.length() > 0) sb.append("\n");
+                int headStart = sb.length();
+                if (!row.msg.badge.isEmpty())
+                    sb.append("⭐[").append(row.msg.badge).append("] ");
+                sb.append(row.msg.author.isEmpty() ? "（匿名）" : row.msg.author)
+                        .append("：");
+                sb.setSpan(new StyleSpan(Typeface.BOLD), headStart, sb.length(),
+                        Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+                sb.setSpan(new ForegroundColorSpan(
+                        row.msg.priority ? 0xFFFBBF24 : 0xFF7DD3FC),
+                        headStart, sb.length(), Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+                if (row.translated != null) {
+                    int trStart = sb.length();
+                    sb.append(row.translated);
+                    sb.setSpan(new ForegroundColorSpan(0xFFA7F3D0),
+                            trStart, sb.length(), Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    if (!onlyTr) {
+                        int origStart = sb.length();
+                        sb.append("（").append(row.msg.text).append("）");
+                        sb.setSpan(new RelativeSizeSpan(0.85f), origStart, sb.length(),
+                                Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+                        sb.setSpan(new ForegroundColorSpan(C_MUTED),
+                                origStart, sb.length(),
+                                Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    }
+                } else {
+                    sb.append(row.msg.text);
+                }
+            }
+            overlayChatView.setText(sb);
+            overlayChatView.setVisibility(View.VISIBLE);
+        });
+    }
+
+    // 進入全螢幕時掛上疊加層（右側，避開退出按鈕），字幕縮到左側不重疊。
+    private void attachOverlayChat() {
+        if (fullscreenContainer == null || !overlayEnabled()) return;
+        if (overlayChatView == null) {
+            overlayChatView = new TextView(this);
+            overlayChatView.setTextColor(Color.WHITE);
+            overlayChatView.setLineSpacing(0, 1.25f);
+            overlayChatView.setPadding(dp(10), dp(8), dp(10), dp(8));
+            overlayChatView.setMaxLines(14);
+            overlayChatView.setEllipsize(android.text.TextUtils.TruncateAt.START);
+            overlayChatView.setClickable(false);
+            overlayChatView.setFocusable(false);
+            overlayChatView.setOnTouchListener((v, e) -> false);
+        }
+        if (overlayChatView.getParent() != null)
+            ((ViewGroup) overlayChatView.getParent()).removeView(overlayChatView);
+        int screenW = getResources().getDisplayMetrics().widthPixels;
+        int screenH = getResources().getDisplayMetrics().heightPixels;
+        int landscapeW = Math.max(screenW, screenH);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                (int) (landscapeW * 0.40f), ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.gravity = Gravity.TOP | Gravity.END;
+        lp.setMargins(0, dp(60), dp(10), 0);
+        fullscreenContainer.addView(overlayChatView, lp);
+        // 字幕改左側寬度，與右側聊天疊加不重疊
+        if (subtitle != null && subtitle.getLayoutParams()
+                instanceof FrameLayout.LayoutParams) {
+            FrameLayout.LayoutParams sp =
+                    (FrameLayout.LayoutParams) subtitle.getLayoutParams();
+            sp.width = (int) (landscapeW * 0.56f);
+            sp.gravity = (subtitleTop ? Gravity.TOP : Gravity.BOTTOM) | Gravity.START;
+            sp.setMargins(dp(10), subtitleTop ? dp(60) : 0, 0,
+                    subtitleTop ? 0 : dp(10));
+            subtitle.setLayoutParams(sp);
+        }
+        if (fullscreenBtn != null) fullscreenBtn.bringToFront();
+        renderOverlayChat();
+    }
+
+    private void detachOverlayChat() {
+        if (overlayChatView != null && overlayChatView.getParent() != null)
+            ((ViewGroup) overlayChatView.getParent()).removeView(overlayChatView);
+        if (subtitle != null && subtitle.getLayoutParams()
+                instanceof FrameLayout.LayoutParams) {
+            FrameLayout.LayoutParams sp =
+                    (FrameLayout.LayoutParams) subtitle.getLayoutParams();
+            sp.width = ViewGroup.LayoutParams.MATCH_PARENT;
+            subtitle.setLayoutParams(sp);
+        }
+    }
+
     private void enterFullscreen(View cv, WebChromeClient.CustomViewCallback cb) {
         if (isFullscreen) { if (cb != null) cb.onCustomViewHidden(); return; }
         isFullscreen = true;
@@ -3171,6 +3293,7 @@ public class MainActivity extends Activity {
                 }, 300);
             }
         }
+        attachOverlayChat();
         fullscreenBtn.setText("✕ 退出全螢幕");
         applyImmersive(true);
     }
@@ -3178,6 +3301,7 @@ public class MainActivity extends Activity {
     private void exitFullscreen(boolean notifyCallback) {
         if (!isFullscreen) return;
         isFullscreen = false;
+        detachOverlayChat();
         WebChromeClient.CustomViewCallback cb = customCallback;
         customCallback = null;
         if (customView != null) {
@@ -3265,6 +3389,521 @@ public class MainActivity extends Activity {
         return super.onKeyDown(keyCode, event);
     }
 
+    // ---------- v1.6.13 免金鑰搜尋（YouTube＋Twitch） ----------
+    // 自寫最小 Innertube search 解析（SearchCore），不碰 GPL/NewPipeExtractor。
+    // YouTube：搜尋結果頁 ytInitialData＋continuation 下一頁；只看直播預設開
+    // （sp=EgJAAQ== 真連線驗證 20/20 直播）。Twitch：已設定 Client ID＋登入
+    // 走官方 Helix；未設定嘗試免金鑰 GraphQL searchFor，被 integrity check
+    // 擋下就明講並給平台搜尋/設定引導備援，不假裝結果。官方 API 金鑰選填
+    // 備援（YouTube Data API key 填搜尋進階設定，遮罩保存）。
+    private LinearLayout searchSection, searchBody, searchResultsList, searchHistoryRow;
+    private EditText searchInput, fYtApiKey;
+    private Spinner searchPlatformSpinner, searchSortSpinner;
+    private CheckBox searchLiveOnlyBox;
+    private TextView searchStatus;
+    private Button searchNextBtn, searchCollapseBtn;
+    private static final String[] SEARCH_PLATFORMS = {"YouTube", "Twitch"};
+    private static final String[] SEARCH_SORTS = {"排序：相關性", "排序：收看/觀看人數", "排序：最新（直播優先）"};
+    private final ArrayList<SearchCore.Result> searchResults = new ArrayList<>();
+    private String searchContinuation = null, searchKeyword = "";
+    private String searchYtKey = "", searchYtVer = "";
+    private boolean searchUsingDataApi = false;
+    private volatile int searchGen = 0;
+
+    private void buildSearchUi(LinearLayout root) {
+        searchSection = new LinearLayout(this);
+        searchSection.setOrientation(LinearLayout.VERTICAL);
+        searchSection.setBackground(rounded(C_CARD, 14, C_STROKE, 1));
+        searchSection.setPadding(dp(12), dp(10), dp(12), dp(10));
+        LinearLayout.LayoutParams secLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        secLp.topMargin = dp(12);
+        searchSection.setLayoutParams(secLp);
+
+        LinearLayout head = new LinearLayout(this);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = new TextView(this);
+        title.setText("🔍 搜尋直播（免金鑰）");
+        title.setTextSize(15); title.setTextColor(C_TEXT);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        searchCollapseBtn = btn(prefs.getBoolean("searchCollapsed", false) ? "展開" : "收合");
+        searchCollapseBtn.setMinWidth(0); searchCollapseBtn.setMinHeight(dp(48));
+        searchCollapseBtn.setPadding(dp(10), dp(6), dp(10), dp(6));
+        searchCollapseBtn.setOnClickListener(v -> {
+            boolean collapsed = searchBody.getVisibility() == View.VISIBLE;
+            prefs.edit().putBoolean("searchCollapsed", collapsed).apply();
+            searchBody.setVisibility(collapsed ? View.GONE : View.VISIBLE);
+            searchCollapseBtn.setText(collapsed ? "展開" : "收合");
+        });
+        head.addView(title); head.addView(searchCollapseBtn);
+        searchSection.addView(head);
+
+        searchBody = new LinearLayout(this);
+        searchBody.setOrientation(LinearLayout.VERTICAL);
+        searchBody.setVisibility(prefs.getBoolean("searchCollapsed", false)
+                ? View.GONE : View.VISIBLE);
+        searchSection.addView(searchBody);
+
+        LinearLayout kwRow = new LinearLayout(this);
+        kwRow.setGravity(Gravity.CENTER_VERTICAL);
+        searchInput = field("輸入關鍵字，例：新聞直播、歌回、VALORANT", false);
+        searchInput.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
+        searchInput.setOnEditorActionListener((v, actionId, event) -> {
+            if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH) {
+                doSearch(searchInput.getText().toString(), false);
+                return true;
+            }
+            return false;
+        });
+        LinearLayout.LayoutParams kwLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        kwLp.setMarginEnd(dp(8)); kwLp.topMargin = dp(8);
+        searchInput.setLayoutParams(kwLp);
+        Button searchBtn = btn("搜尋");
+        stylePrimary(searchBtn);
+        searchBtn.setMinWidth(dp(76));
+        LinearLayout.LayoutParams sbLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        sbLp.topMargin = dp(8); searchBtn.setLayoutParams(sbLp);
+        searchBtn.setOnClickListener(v ->
+                doSearch(searchInput.getText().toString(), false));
+        kwRow.addView(searchInput); kwRow.addView(searchBtn);
+        searchBody.addView(kwRow);
+
+        LinearLayout ctrlRow = new LinearLayout(this);
+        ctrlRow.setGravity(Gravity.CENTER_VERTICAL);
+        searchPlatformSpinner = spinner(SEARCH_PLATFORMS);
+        searchPlatformSpinner.setSelection(prefIdx("searchPlatformIdx", 0, 2));
+        searchPlatformSpinner.setOnItemSelectedListener(
+                new AdapterView.OnItemSelectedListener() {
+                    @Override public void onItemSelected(AdapterView<?> p, View v,
+                                                         int pos, long id) {
+                        if (!uiReady || loadingSettings) return;
+                        prefs.edit().putInt("searchPlatformIdx", pos).apply();
+                    }
+                    @Override public void onNothingSelected(AdapterView<?> p) {}
+                });
+        LinearLayout.LayoutParams platLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f);
+        platLp.setMarginEnd(dp(8)); platLp.topMargin = dp(6);
+        searchPlatformSpinner.setLayoutParams(platLp);
+        searchLiveOnlyBox = new CheckBox(this);
+        searchLiveOnlyBox.setText("只看直播");
+        searchLiveOnlyBox.setTextColor(C_TEXT); searchLiveOnlyBox.setTextSize(14);
+        searchLiveOnlyBox.setButtonTintList(ColorStateList.valueOf(C_ACCENT));
+        searchLiveOnlyBox.setMinHeight(dp(52));
+        searchLiveOnlyBox.setChecked(prefs.getBoolean("searchLiveOnly", true));
+        searchLiveOnlyBox.setOnCheckedChangeListener((b, c) ->
+                prefs.edit().putBoolean("searchLiveOnly", c).apply());
+        searchLiveOnlyBox.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        ctrlRow.addView(searchPlatformSpinner); ctrlRow.addView(searchLiveOnlyBox);
+        searchBody.addView(ctrlRow);
+
+        LinearLayout sortRow = new LinearLayout(this);
+        sortRow.setGravity(Gravity.CENTER_VERTICAL);
+        searchSortSpinner = spinner(SEARCH_SORTS);
+        searchSortSpinner.setSelection(prefIdx("searchSortIdx", 0, SEARCH_SORTS.length));
+        searchSortSpinner.setOnItemSelectedListener(
+                new AdapterView.OnItemSelectedListener() {
+                    @Override public void onItemSelected(AdapterView<?> p, View v,
+                                                         int pos, long id) {
+                        if (!uiReady || loadingSettings) return;
+                        prefs.edit().putInt("searchSortIdx", pos).apply();
+                        renderSearchResults();
+                    }
+                    @Override public void onNothingSelected(AdapterView<?> p) {}
+                });
+        LinearLayout.LayoutParams sortLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f);
+        sortLp.setMarginEnd(dp(8)); sortLp.topMargin = dp(6);
+        searchSortSpinner.setLayoutParams(sortLp);
+        Button platformBtn = btn("開平台搜尋");
+        platformBtn.setMinWidth(0);
+        platformBtn.setOnClickListener(v -> openPlatformSearch());
+        LinearLayout.LayoutParams platBtnLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        platBtnLp.topMargin = dp(6); platformBtn.setLayoutParams(platBtnLp);
+        sortRow.addView(searchSortSpinner); sortRow.addView(platformBtn);
+        searchBody.addView(sortRow);
+
+        searchHistoryRow = new LinearLayout(this);
+        searchHistoryRow.setOrientation(LinearLayout.VERTICAL);
+        searchBody.addView(searchHistoryRow);
+        renderSearchHistory();
+
+        searchStatus = infoText(); searchStatus.setTextColor(C_TEXT);
+        searchStatus.setText("免金鑰搜尋：輸入關鍵字按搜尋，點結果直接播放並連聊天。"
+                + "只看直播預設開。");
+        searchBody.addView(searchStatus);
+
+        searchResultsList = new LinearLayout(this);
+        searchResultsList.setOrientation(LinearLayout.VERTICAL);
+        searchBody.addView(searchResultsList);
+
+        searchNextBtn = btn("下一頁");
+        searchNextBtn.setVisibility(View.GONE);
+        searchNextBtn.setOnClickListener(v -> doSearch(searchKeyword, true));
+        LinearLayout.LayoutParams nextLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        nextLp.topMargin = dp(8); searchNextBtn.setLayoutParams(nextLp);
+        searchBody.addView(searchNextBtn);
+
+        Button advBtn = btn("搜尋進階設定（官方 API 金鑰備援）▾");
+        LinearLayout advBox = new LinearLayout(this);
+        advBox.setOrientation(LinearLayout.VERTICAL);
+        advBox.setVisibility(View.GONE);
+        advBtn.setOnClickListener(v -> {
+            boolean show = advBox.getVisibility() != View.VISIBLE;
+            advBox.setVisibility(show ? View.VISIBLE : View.GONE);
+            advBtn.setText(show ? "搜尋進階設定（官方 API 金鑰備援）▴"
+                    : "搜尋進階設定（官方 API 金鑰備援）▾");
+        });
+        LinearLayout.LayoutParams advLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        advLp.topMargin = dp(8); advBtn.setLayoutParams(advLp);
+        searchBody.addView(advBtn);
+        TextView advHint = infoText();
+        advHint.setText("YouTube 免金鑰搜尋失效/被擋時，可填自己的 YouTube Data API "
+                + "金鑰作備援（選填，遮罩保存、不進匯出）。Twitch 官方搜尋用"
+                + "聊天發言引導設定的 Client ID＋登入，不用另外填。");
+        advBox.addView(advHint);
+        fYtApiKey = field("YouTube Data API 金鑰（選填備援，遮罩）", true);
+        String savedKey = secureGet("ytApiKey");
+        if (savedKey != null) fYtApiKey.setText(savedKey);
+        advBox.addView(fYtApiKey);
+        Button saveKey = btn("儲存 API 金鑰");
+        saveKey.setOnClickListener(v -> {
+            String k = fYtApiKey.getText().toString().trim();
+            if (k.isEmpty()) prefs.edit().remove("secure_ytApiKey").apply();
+            else securePut("ytApiKey", k);
+            toast(k.isEmpty() ? "已清除 API 金鑰（維持免金鑰搜尋）" : "已儲存 API 金鑰備援");
+        });
+        Button clearHistory = btn("清除搜尋歷史");
+        clearHistory.setOnClickListener(v -> {
+            prefs.edit().remove("searchHistory").apply();
+            renderSearchHistory();
+            toast("已清除搜尋歷史");
+        });
+        for (Button b : new Button[]{saveKey, clearHistory}) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.topMargin = dp(8); b.setLayoutParams(lp);
+            advBox.addView(b);
+        }
+        searchBody.addView(advBox);
+
+        root.addView(searchSection);
+        videoOnlyViews.add(searchSection);
+    }
+
+    private java.util.List<String> searchHistory() {
+        java.util.List<String> out = new ArrayList<>();
+        try {
+            JSONArray arr = new JSONArray(prefs.getString("searchHistory", "[]"));
+            for (int i = 0; i < arr.length(); i++) out.add(arr.optString(i, ""));
+        } catch (Exception ignored) {}
+        return out;
+    }
+
+    private void renderSearchHistory() {
+        if (searchHistoryRow == null) return;
+        searchHistoryRow.removeAllViews();
+        java.util.List<String> history = searchHistory();
+        if (history.isEmpty()) return;
+        TextView label = infoText();
+        label.setText("搜尋歷史（點按重搜）：");
+        searchHistoryRow.addView(label);
+        LinearLayout row = null;
+        for (int i = 0; i < history.size(); i++) {
+            if (i % 3 == 0) {
+                row = new LinearLayout(this);
+                searchHistoryRow.addView(row);
+            }
+            final String kw = history.get(i);
+            Button chip = btn(kw);
+            chip.setMinWidth(0); chip.setMinHeight(dp(48));
+            chip.setPadding(dp(8), dp(6), dp(8), dp(6));
+            chip.setOnClickListener(v -> {
+                if (searchInput != null) searchInput.setText(kw);
+                doSearch(kw, false);
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            lp.setMarginEnd(dp(8)); lp.topMargin = dp(4);
+            chip.setLayoutParams(lp);
+            row.addView(chip);
+        }
+    }
+
+    private void openPlatformSearch() {
+        String kw = searchInput == null ? ""
+                : searchInput.getText().toString().trim();
+        boolean twitch = searchPlatformSpinner != null
+                && searchPlatformSpinner.getSelectedItemPosition() == 1;
+        try {
+            String enc = URLEncoder.encode(kw, "UTF-8");
+            openUrl(twitch ? "https://www.twitch.tv/search?term=" + enc
+                    : "https://www.youtube.com/results?search_query=" + enc);
+        } catch (Exception e) {
+            toast("無法開啟平台搜尋：" + e.getMessage());
+        }
+    }
+
+    private void doSearch(String keyword, boolean append) {
+        String kw = keyword == null ? "" : keyword.trim();
+        if (kw.isEmpty()) { toast("先輸入搜尋關鍵字"); return; }
+        boolean twitch = searchPlatformSpinner != null
+                && searchPlatformSpinner.getSelectedItemPosition() == 1;
+        boolean liveOnly = searchLiveOnlyBox == null || searchLiveOnlyBox.isChecked();
+        int sortIdx = searchSortSpinner == null ? 0
+                : searchSortSpinner.getSelectedItemPosition();
+        if (!append) {
+            searchKeyword = kw;
+            searchContinuation = null;
+            searchUsingDataApi = false;
+            synchronized (searchResults) { searchResults.clear(); }
+            java.util.List<String> merged =
+                    SearchCore.mergeHistory(searchHistory(), kw);
+            JSONArray arr = new JSONArray();
+            for (String h : merged) arr.put(h);
+            prefs.edit().putString("searchHistory", arr.toString()).apply();
+            renderSearchHistory();
+            renderSearchResults();
+        }
+        final int gen = ++searchGen;
+        final String continuation = append ? searchContinuation : null;
+        searchStatus.setText("搜尋中（" + (twitch ? "Twitch" : "YouTube")
+                + (liveOnly ? "・只看直播" : "") + "）：「" + kw + "」…");
+        if (searchNextBtn != null) searchNextBtn.setEnabled(false);
+        new Thread(() -> {
+            try {
+                Object[] out = twitch
+                        ? searchTwitch(kw, liveOnly, continuation)
+                        : searchYouTube(kw, liveOnly, sortIdx, continuation);
+                SearchCore.Page page = (SearchCore.Page) out[0];
+                String source = (String) out[1];
+                if (gen != searchGen) return;
+                synchronized (searchResults) {
+                    LinkedHashSet<String> seen = new LinkedHashSet<>();
+                    for (SearchCore.Result r : searchResults)
+                        seen.add(r.platform + ":" + r.id);
+                    for (SearchCore.Result r : page.results)
+                        if (seen.add(r.platform + ":" + r.id)) searchResults.add(r);
+                }
+                searchContinuation = page.continuation;
+                final String fsource = source;
+                ui.post(() -> {
+                    if (gen != searchGen) return;
+                    renderSearchResults();
+                    int total;
+                    synchronized (searchResults) { total = searchResults.size(); }
+                    searchStatus.setText(total == 0
+                            ? "沒有找到" + (liveOnly ? "直播" : "") + "結果：「" + kw
+                                    + "」。下一步：換關鍵字"
+                                    + (liveOnly ? "、關閉「只看直播」" : "")
+                                    + "，或按「開平台搜尋」。"
+                            : "找到 " + total + " 個結果（" + fsource + "），點結果直接播放並連聊天。");
+                    if (searchNextBtn != null) {
+                        searchNextBtn.setEnabled(true);
+                        searchNextBtn.setVisibility(searchContinuation != null
+                                ? View.VISIBLE : View.GONE);
+                    }
+                });
+            } catch (Exception e) {
+                if (gen != searchGen) return;
+                final String msg = e.getMessage() == null
+                        ? e.getClass().getSimpleName() : e.getMessage();
+                ui.post(() -> {
+                    if (gen != searchGen) return;
+                    searchStatus.setText("搜尋失敗/被擋：" + msg
+                            + "。這不代表沒有結果。下一步：按「開平台搜尋」，"
+                            + (twitch
+                                    ? "或完成 Twitch 登入設定後用官方搜尋"
+                                            + "（發言框旁逐步引導）。"
+                                    : "或在搜尋進階設定填 YouTube Data API "
+                                            + "金鑰備援後重搜。"));
+                    if (searchNextBtn != null) {
+                        searchNextBtn.setEnabled(true);
+                        searchNextBtn.setVisibility(View.GONE);
+                    }
+                });
+            }
+        }, "search").start();
+    }
+
+    // 回傳 [SearchCore.Page, 來源說明]
+    private Object[] searchYouTube(String kw, boolean liveOnly, int sortIdx,
+                                   String continuation) throws Exception {
+        String apiKey = secureGet("ytApiKey");
+        if (continuation != null && searchUsingDataApi) {
+            return new Object[]{searchYouTubeDataApi(kw, liveOnly, sortIdx,
+                    continuation, apiKey), "官方 Data API（金鑰備援）"};
+        }
+        try {
+            if (continuation != null) {
+                JSONObject ctx = new JSONObject().put("client", new JSONObject()
+                        .put("clientName", "WEB").put("clientVersion", searchYtVer)
+                        .put("hl", "zh-TW").put("gl", "TW"));
+                JSONObject req = new JSONObject().put("context", ctx)
+                        .put("continuation", continuation);
+                String[] r = chatHttp("https://www.youtube.com/youtubei/v1/search?key="
+                        + searchYtKey, "POST", req);
+                if (!"200".equals(r[0]))
+                    throw new Exception("Innertube search HTTP " + r[0]);
+                SearchCore.Page page = SearchCore.parseYouTube(new JSONObject(r[1]));
+                if (page.results.isEmpty())
+                    throw new Exception("下一頁沒有解析到結果（格式可能已變）");
+                return new Object[]{page, "免金鑰 Innertube"};
+            }
+            String sp = SearchCore.youtubeSp(liveOnly, sortIdx);
+            String url = "https://www.youtube.com/results?search_query="
+                    + URLEncoder.encode(kw, "UTF-8")
+                    + (sp == null ? "" : "&sp=" + URLEncoder.encode(sp, "UTF-8"));
+            String[] r = chatHttp(url, "GET", null);
+            if (!"200".equals(r[0]))
+                throw new Exception("搜尋頁 HTTP " + r[0]
+                        + ("429".equals(r[0]) ? "（YouTube 要求放慢請求，稍後再試）" : ""));
+            String key = regexGroup(r[1], "\"INNERTUBE_API_KEY\":\"([^\"]+)\"");
+            String ver = regexGroup(r[1], "\"INNERTUBE_CLIENT_VERSION\":\"([^\"]+)\"");
+            JSONObject initial = extractYtInitialData(r[1]);
+            if (initial == null)
+                throw new Exception("搜尋頁解析失敗（可能被 consent/機器人檢查擋下）");
+            if (key != null) searchYtKey = key;
+            searchYtVer = ver == null ? "2.20240101.00.00" : ver;
+            SearchCore.Page page = SearchCore.parseYouTube(initial);
+            if (liveOnly) {
+                // 伺服器已用直播篩選，再保險只留直播徽章結果
+                java.util.Iterator<SearchCore.Result> it = page.results.iterator();
+                while (it.hasNext()) if (!it.next().live) it.remove();
+            }
+            return new Object[]{page, "免金鑰 Innertube"};
+        } catch (Exception e) {
+            if (apiKey != null && !apiKey.isEmpty() && continuation == null) {
+                searchUsingDataApi = true;
+                return new Object[]{searchYouTubeDataApi(kw, liveOnly, sortIdx,
+                        null, apiKey), "官方 Data API（金鑰備援，免金鑰失敗："
+                        + e.getMessage() + "）"};
+            }
+            throw e;
+        }
+    }
+
+    private SearchCore.Page searchYouTubeDataApi(String kw, boolean liveOnly,
+                                                 int sortIdx, String pageToken,
+                                                 String apiKey) throws Exception {
+        if (apiKey == null || apiKey.isEmpty())
+            throw new Exception("尚未填 YouTube Data API 金鑰備援");
+        String order = sortIdx == 1 ? "viewCount" : sortIdx == 2 ? "date" : "relevance";
+        String url = "https://www.googleapis.com/youtube/v3/search"
+                + "?part=snippet&type=video&maxResults=20"
+                + "&q=" + URLEncoder.encode(kw, "UTF-8")
+                + (liveOnly ? "&eventType=live" : "")
+                + "&order=" + order
+                + (pageToken == null ? "" : "&pageToken="
+                        + URLEncoder.encode(pageToken, "UTF-8"))
+                + "&key=" + URLEncoder.encode(apiKey, "UTF-8");
+        String[] r = httpJson(url, "GET", null, null, null);
+        if (!"200".equals(r[0]))
+            throw new Exception("Data API HTTP " + r[0]
+                    + "（金鑰/配額可能有問題）");
+        return SearchCore.parseYouTubeDataApi(new JSONObject(r[1]));
+    }
+
+    private Object[] searchTwitch(String kw, boolean liveOnly,
+                                  String cursor) throws Exception {
+        // 已設定 Client ID＋登入：官方 Helix 搜尋（可分頁）
+        if (chatAuthConfigured("twitch") && chatAuthLoggedIn("twitch")) {
+            String token = validAccessToken("twitch");
+            if (token != null) {
+                String url = "https://api.twitch.tv/helix/search/channels"
+                        + "?query=" + URLEncoder.encode(kw, "UTF-8")
+                        + "&live_only=" + liveOnly + "&first=20"
+                        + (cursor == null ? "" : "&after="
+                                + URLEncoder.encode(cursor, "UTF-8"));
+                String[] r = httpJson(url, "GET", null, token,
+                        prefs.getString("twitchClientId", ""));
+                if (!"200".equals(r[0]))
+                    throw new Exception("Twitch 官方搜尋 HTTP " + r[0]
+                            + "（登入可能過期，請重新登入）");
+                return new Object[]{SearchCore.parseTwitchHelix(new JSONObject(r[1]), liveOnly), "官方 Helix（你的 Client ID 登入）"};
+            }
+        }
+        if (cursor != null)
+            throw new Exception("免金鑰 Twitch 搜尋不支援下一頁，"
+                    + "完成登入設定後可用官方搜尋分頁");
+        // 免金鑰嘗試：公開 GraphQL searchFor。Client-Id 為 Twitch 網頁
+        // 公開識別（非使用者憑證、只讀搜尋、不用於登入發言）；
+        // 被 integrity check 擋下就明講，不假裝無結果。
+        JSONObject variables = new JSONObject().put("query", kw);
+        JSONObject body = new JSONObject()
+                .put("query", "query Search($query:String!){searchFor(userQuery:$query,"
+                        + "platform:\"web\"){channels{items{id login displayName "
+                        + "stream{id viewersCount title game{displayName}}}}}}")
+                .put("variables", variables);
+        HttpURLConnection c = open("https://gql.twitch.tv/gql", "POST", 20000);
+        c.setRequestProperty("Client-Id", "kimne78kx3ncx6brgo4mv6wki5h1ko");
+        c.setRequestProperty("Content-Type", "application/json");
+        c.setRequestProperty("User-Agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                        + "(KHTML, like Gecko) Chrome/131.0 Safari/537.36");
+        try (OutputStream os = c.getOutputStream()) {
+            os.write(body.toString().getBytes(StandardCharsets.UTF_8));
+        }
+        String[] r = readHttp(c);
+        if (!"200".equals(r[0]))
+            throw new Exception("Twitch 免金鑰搜尋 HTTP " + r[0]);
+        JSONObject resp = new JSONObject(r[1]);
+        if (SearchCore.twitchGqlBlocked(resp))
+            throw new Exception("Twitch 擋下免金鑰搜尋（integrity check）");
+        return new Object[]{SearchCore.parseTwitchGql(resp, liveOnly), "免金鑰 GraphQL"};
+    }
+
+    private void renderSearchResults() {
+        if (searchResultsList == null) return;
+        searchResultsList.removeAllViews();
+        java.util.List<SearchCore.Result> copy;
+        synchronized (searchResults) { copy = new ArrayList<>(searchResults); }
+        int sortIdx = searchSortSpinner == null ? 0
+                : searchSortSpinner.getSelectedItemPosition();
+        SearchCore.sortResults(copy, sortIdx);
+        for (SearchCore.Result r : copy) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.VERTICAL);
+            row.setBackground(rounded(C_CARD, 12, C_STROKE, 1));
+            row.setPadding(dp(12), dp(10), dp(12), dp(10));
+            row.setMinimumHeight(dp(56));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.topMargin = dp(8); row.setLayoutParams(lp);
+            TextView title = new TextView(this);
+            title.setText(r.title);
+            title.setTextSize(15); title.setTextColor(C_TEXT);
+            title.setTypeface(Typeface.DEFAULT_BOLD);
+            title.setMaxLines(2);
+            title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            TextView meta = new TextView(this);
+            meta.setText((r.meta.isEmpty() ? "" : r.meta + "・")
+                    + r.channel + "（點按播放並連聊天）");
+            meta.setTextSize(12); meta.setTextColor(C_MUTED);
+            meta.setPadding(0, dp(4), 0, 0);
+            row.addView(title); row.addView(meta);
+            final SearchCore.Result fr = r;
+            row.setOnClickListener(v -> {
+                String url = fr.url();
+                if (urlInput != null) urlInput.setText(url);
+                playUrl(url);
+                toast("已載入：" + fr.title);
+                if (mainScroll != null && stage != null)
+                    mainScroll.postDelayed(() -> mainScroll.smoothScrollTo(
+                            0, Math.max(0, stage.getTop() - dp(16))), 300);
+            });
+            searchResultsList.addView(row);
+        }
+    }
+
     // ---------- v1.6.9 公開直播聊天室翻譯（YouTube＋Twitch） ----------
     // 公開聊天免登入免金鑰：YouTube 自寫最小 Innertube（/next 取 continuation
     // 後輪詢 get_live_chat），Twitch 匿名 IRC 唯讀（justinfan）。不引入
@@ -3297,6 +3936,9 @@ public class MainActivity extends Activity {
     private boolean replayFollowMode = true;
     private int replayShownCount = 0, replayPagesLoaded = 0;
     private long replayPlayerMs = -1, replayLastPlayerMs = -1;
+    // v1.6.13 全螢幕聊天疊加
+    private TextView overlayChatView;
+    private final ArrayList<ChatRow> chatRecentRows = new ArrayList<>();
     private boolean replayPlayerKnown = false;
     private String chatYtId = null;      // 目前聊天來源的 YouTube id
     private String playingYtId = null;   // 播放器實際載入的 YouTube id
@@ -3458,6 +4100,7 @@ public class MainActivity extends Activity {
                 Object tag = chatList.getChildAt(i).getTag();
                 if (tag instanceof ChatRow) renderChatRow((ChatRow) tag);
             }
+            renderOverlayChat();
         });
         for (View v : new View[]{chatPauseBtn, chatBackLatestBtn, chatOnlyTrBox}) {
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -3534,6 +4177,44 @@ public class MainActivity extends Activity {
         hLp.topMargin = dp(6); chatHeightBtn.setLayoutParams(hLp);
         chatAdvanced.addView(chatHeightBtn);
         refreshChatHeightBtn();
+        CheckBox overlayBox = new CheckBox(this);
+        overlayBox.setText("全螢幕聊天疊加（橫向半透明，不擋播放器控制）");
+        overlayBox.setTextColor(C_TEXT); overlayBox.setTextSize(14);
+        overlayBox.setButtonTintList(ColorStateList.valueOf(C_ACCENT));
+        overlayBox.setMinHeight(dp(52));
+        overlayBox.setChecked(prefs.getBoolean("chatOverlayEnabled", true));
+        overlayBox.setOnCheckedChangeListener((b, c) -> {
+            prefs.edit().putBoolean("chatOverlayEnabled", c).apply();
+            renderOverlayChat();
+        });
+        chatAdvanced.addView(overlayBox);
+        LinearLayout overlayRow = new LinearLayout(this);
+        overlayRow.setGravity(Gravity.CENTER_VERTICAL);
+        Button overlayAlphaBtn = btn("");
+        Runnable refreshAlpha = () -> {
+            String[] names = {"淡", "中", "深"};
+            overlayAlphaBtn.setText("疊加透明度：" + names[prefIdx("chatOverlayAlphaIdx", 1, 3)]);
+        };
+        refreshAlpha.run();
+        overlayAlphaBtn.setOnClickListener(v -> {
+            int idx = (prefIdx("chatOverlayAlphaIdx", 1, 3) + 1) % 3;
+            prefs.edit().putInt("chatOverlayAlphaIdx", idx).apply();
+            refreshAlpha.run(); renderOverlayChat();
+        });
+        Button overlayFontMinus = btn("疊加字 A-");
+        Button overlayFontPlus = btn("疊加字 A+");
+        overlayFontMinus.setOnClickListener(v -> setOverlayFontSize(
+                prefs.getFloat("chatOverlayFontSize", 13f) - 1));
+        overlayFontPlus.setOnClickListener(v -> setOverlayFontSize(
+                prefs.getFloat("chatOverlayFontSize", 13f) + 1));
+        for (Button b : new Button[]{overlayAlphaBtn, overlayFontMinus, overlayFontPlus}) {
+            b.setMinWidth(0);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            lp.setMarginEnd(dp(8)); lp.topMargin = dp(4); b.setLayoutParams(lp);
+            overlayRow.addView(b);
+        }
+        chatAdvanced.addView(overlayRow);
         TextView advHint = infoText(); advHint.setTextSize(12);
         advHint.setText("預設智慧翻譯：已是目標語言只顯示原文，其他語系才翻；"
                 + "純表情／連結／數字與重複刷屏不送翻譯（合併 ×N）。"
@@ -3636,8 +4317,8 @@ public class MainActivity extends Activity {
         TextView hint = infoText(); hint.setTextSize(12);
         hint.setText("發言三條路：①免登入複製貼上（上方複製按鈕，未設定時主要方式）"
                 + "②自建 Client ID 登入直接發言（進階，逐步引導）"
-                + "③電腦插件頁面發言。全螢幕時聊天面板不在畫面內"
-                + "（字幕會跟著放大），退出全螢幕看聊天。");
+                + "③電腦插件頁面發言。全螢幕時聊天以半透明疊加層顯示在右側"
+                + "（可在聊天顯示設定開關/調透明度與字體），字幕在左下不重疊。");
         chatBody.addView(hint);
 
         root.addView(chatSection);
@@ -3722,6 +4403,11 @@ public class MainActivity extends Activity {
                 chatAuthStatus.setVisibility(none ? View.GONE : View.VISIBLE);
             refreshChatPauseBtn();
             refreshReplayModeBtns();
+            // 全螢幕中聊天才連上時，補掛疊加層
+            if (isFullscreen && overlayEnabled()
+                    && (overlayChatView == null
+                            || overlayChatView.getParent() == null))
+                attachOverlayChat();
             updateChatPanelHeight();
             refreshChatAuthStatus();
         });
@@ -3844,6 +4530,8 @@ public class MainActivity extends Activity {
     // 只剩大片空白黑框）。保留翻譯快取。
     private void clearChatDisplay() {
         chatSeenIds.clear(); chatRepeatRows.clear();
+        synchronized (chatRecentRows) { chatRecentRows.clear(); }
+        renderOverlayChat();
         synchronized (chatPending) { chatPending.clear(); }
         chatFollowingScroll = true; chatNewWhileAway = 0;
         ui.post(() -> {
@@ -5689,6 +6377,10 @@ public class MainActivity extends Activity {
             }
         });
         row.view = tv;
+        synchronized (chatRecentRows) {
+            chatRecentRows.add(row);
+            while (chatRecentRows.size() > 30) chatRecentRows.remove(0);
+        }
         chatList.addView(tv);
         int cap = chatKind == LiveChat.KIND_REPLAY && !replayFollowMode ? 300 : 100;
         while (chatRowCount() > cap) {
@@ -5699,6 +6391,7 @@ public class MainActivity extends Activity {
             }
         }
         renderChatRow(row);
+        renderOverlayChat();
         updateChatPanelHeight();
         if (chatFollowingScroll && chatScroll != null) {
             chatScroll.post(() -> chatScroll.fullScroll(View.FOCUS_DOWN));
@@ -6032,7 +6725,7 @@ public class MainActivity extends Activity {
                 it.next(); it.remove();
             }
         }
-        ui.post(() -> renderChatRow(row));
+        ui.post(() -> { renderChatRow(row); renderOverlayChat(); });
         chatRefreshStatus();
     }
 
@@ -6040,7 +6733,7 @@ public class MainActivity extends Activity {
         row.translating = false;
         row.failed = true;
         row.note = note + "，點這則訊息重試";
-        ui.post(() -> renderChatRow(row));
+        ui.post(() -> { renderChatRow(row); renderOverlayChat(); });
         chatRefreshStatus();
     }
 

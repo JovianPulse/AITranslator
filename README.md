@@ -7,7 +7,7 @@
 
 | 版本 | 目錄 | 狀態 |
 |---|---|---|
-| Android App | `apps/android/` | v1.6.12：聊天重播（已結束直播/首播存檔跟隨播放進度或全部載入瀏覽）＋聊天介面改善＋字幕預覽重疊修正＋發言三條路（免登入複製貼上為主要方式、自建 Client ID 登入逐步引導精靈）；v1.6.11：分 ABI 四包（arm64-v8a 一般手機／armeabi-v7a 舊 32 位元／x86_64・x86 模擬器，取代 v1.6.10 通用單包 98,551,358 bytes）＋修 YouTube 聊天讀不到（貼連結自動連、分享格式、雙路徑重試、狀態診斷）＋登入發聊天訊息（Google/Twitch 官方 OAuth，自建 Client ID）；v1.6.10：通用版 APK；v1.6.9：YouTube＋Twitch 公開直播聊天室翻譯（免登入免金鑰，見下方專節）；v1.6.8：對話／語音／畫面・截圖・文字翻譯不用直播連結（進入不顯示連結欄位／播放器／貼連結步驟，語音啟動不再被「先貼上直播連結」擋下）；v1.6.7：本地/雲端模型設定優化（供應商範本、辨識/翻譯/OCR 分開模型、GET /models 清單、逾時/重試/溫度/串流、備援順序、分項連線測試、用量估算、設定匯出入不含金鑰、恢復預設）＋四大功能入口（影片即時翻譯→對話翻譯→語音翻譯→畫面・截圖・文字翻譯 OCR）＋直觀三步流程（貼連結→開始翻譯→看字幕）、推薦模型一鍵下載、進階設定收合；三模式（內部音訊／麥克風／本地後端串流）＋CPU ONNX 辨識（SenseVoice 預設・Moonshine Base JA・Streaming Zipformer 八語）＋ML Kit 翻譯＋硬體檢測建議 |
+| Android App | `apps/android/` | v1.6.13：App 免金鑰搜尋（YouTube＋Twitch、只看直播預設開、排序/下一頁/歷史、點結果播放連聊天）＋全螢幕聊天疊加；v1.6.12：聊天重播（已結束直播/首播存檔跟隨播放進度或全部載入瀏覽）＋聊天介面改善＋字幕預覽重疊修正＋發言三條路（免登入複製貼上為主要方式、自建 Client ID 登入逐步引導精靈）；v1.6.11：分 ABI 四包（arm64-v8a 一般手機／armeabi-v7a 舊 32 位元／x86_64・x86 模擬器，取代 v1.6.10 通用單包 98,551,358 bytes）＋修 YouTube 聊天讀不到（貼連結自動連、分享格式、雙路徑重試、狀態診斷）＋登入發聊天訊息（Google/Twitch 官方 OAuth，自建 Client ID）；v1.6.10：通用版 APK；v1.6.9：YouTube＋Twitch 公開直播聊天室翻譯（免登入免金鑰，見下方專節）；v1.6.8：對話／語音／畫面・截圖・文字翻譯不用直播連結（進入不顯示連結欄位／播放器／貼連結步驟，語音啟動不再被「先貼上直播連結」擋下）；v1.6.7：本地/雲端模型設定優化（供應商範本、辨識/翻譯/OCR 分開模型、GET /models 清單、逾時/重試/溫度/串流、備援順序、分項連線測試、用量估算、設定匯出入不含金鑰、恢復預設）＋四大功能入口（影片即時翻譯→對話翻譯→語音翻譯→畫面・截圖・文字翻譯 OCR）＋直觀三步流程（貼連結→開始翻譯→看字幕）、推薦模型一鍵下載、進階設定收合；三模式（內部音訊／麥克風／本地後端串流）＋CPU ONNX 辨識（SenseVoice 預設・Moonshine Base JA・Streaming Zipformer 八語）＋ML Kit 翻譯＋硬體檢測建議 |
 | Windows 本地版 | `apps/windows/` | v1.6.0：YouTube＋Twitch 公開直播聊天室翻譯；v1.5.0 四入口、本地/雲端模型設定、yt-dlp/ffmpeg 抓串流 |
 | 瀏覽器插件 | `apps/extension/` | v0.4.0：YouTube＋Twitch 公開直播聊天室翻譯；頁面字幕/captureStream 切塊送後端；本地/雲端模型設定優化（XPI 未簽章） |
 | Muse 空間版 | `apps/space/` | 待上傳：規格與匯出（沙盒無法擷取嵌入播放器音訊） |
@@ -22,6 +22,42 @@
 ```bash
 cd apps/android && ./gradlew assembleRelease
 ```
+
+## Android 免金鑰搜尋與全螢幕聊天疊加（v1.6.13）
+
+- **免金鑰搜尋**（影片入口「🔍 搜尋直播（免金鑰）」，可收合）：
+  YouTube＋Twitch 關鍵字搜尋，自寫最小 Innertube search 解析
+  （`SearchCore`，不碰 GPL/NewPipeExtractor）。只看直播預設開
+  （YouTube `sp=EgJAAQ==` 直播篩選）、排序（相關性／收看・觀看人數／
+  最新直播優先）、下一頁（Innertube continuation）、搜尋歷史
+  （最近 10 筆點按重搜、可清除），點結果直接載入播放並連聊天
+  （直播連即時聊天、存檔連聊天重播）。
+  - YouTube 備援：搜尋進階設定可填自己的 YouTube Data API 金鑰
+    （選填、遮罩保存、不進匯出），免金鑰失效/被擋時自動改官方 API；
+    也可按「開平台搜尋」跳 YouTube 搜尋頁。
+  - Twitch：已完成登入設定（自建 Client ID＋登入）走官方 Helix
+    `search/channels`（live_only＋分頁）；未設定嘗試免金鑰 GraphQL
+    `searchFor`，被 integrity check 擋下會明講「Twitch 擋下免金鑰
+    搜尋」不假裝無結果，並給開平台搜尋/完成登入設定備援。
+  - 失效/被擋一律白話明講原因與下一步，不產生假結果。
+- **全螢幕聊天疊加**：橫向全螢幕右側半透明聊天疊加層（最近 8 則，
+  作者＋譯文，只看譯文沿用），聊天顯示設定可開關、調透明度
+  （淡/中/深）與字體大小；疊加層不可點不攔截觸控、不擋播放器控制，
+  字幕縮到左側 56% 寬與聊天疊加不重疊，退出全螢幕還原。
+
+真連線驗證（2026-12-20 沙盒以 App 相同 headers 請求）：
+YouTube 搜尋「新聞 直播」只看直播 20/20 直播徽章、下一頁
+Innertube continuation 再取得 20 則；「lofi music」只看直播 20/20、
+未篩選 19 則含 5 直播。Twitch 免金鑰 GraphQL 在沙盒被
+integrity check 擋下（`IntegrityCheckFailed`），已依設計明講並備援，
+解析以 fixture 單元測試覆蓋；Helix 官方搜尋需使用者 Client ID＋登入
+真機驗證。全螢幕疊加手感（觸控/遮擋/字體）待紅米實測。
+
+分 ABI 四包：一般手機 **arm64-v8a**、舊 32 位元 **armeabi-v7a**、
+模擬器 **x86_64**（舊 x86）。資產
+`AITranslator-android-v1.6.13-<abi>.apk`，versionCode
+331／332／333／334。debug 簽章測試版（prerelease，簽章不急、
+正式 keystore 延後），安裝前先解除安裝舊版，設定與模型會重設。
 
 ## Android 聊天重播、介面改善與發言三條路（v1.6.12）
 
@@ -253,7 +289,7 @@ v1.6.10 已解包驗證）。32 位元（armeabi-v7a/x86）與 x86_64
 
 ```
 AITranslator/
-  apps/android/      # Android App（v1.6.12）
+  apps/android/      # Android App（v1.6.13）
   apps/windows/      # Windows 本地版（待補上）
   apps/extension/    # 瀏覽器插件（待補上）
   apps/space/        # Muse 空間版規格/匯出（待補上）
