@@ -1185,7 +1185,9 @@ public struct SearchService {
     public func searchTwitch(keyword: String, liveOnly: Bool,
                              cursor: String?)
         async throws -> (page: SearchPage, source: String) {
-        // 已設定 Client ID＋登入：官方 Helix 搜尋（可分頁）
+        // 已設定 Client ID＋登入：官方 Helix search/channels 完整搜尋
+        // （可分頁；與發言共用同一登入 token，scope 只 user:write:chat，
+        // 搜尋不需額外 scope）
         if auth.isConfigured("twitch") && auth.isLoggedIn("twitch"),
            let token = try? await auth.validAccessToken("twitch") {
             var url = "https://api.twitch.tv/helix/search/channels"
@@ -1209,27 +1211,68 @@ public struct SearchService {
         }
         if cursor != nil {
             throw TranslationError.network(
-                "免金鑰 Twitch 搜尋不支援下一頁，完成登入設定後可用官方搜尋分頁")
+                "免金鑰 Twitch 目錄搜尋不支援下一頁，"
+                + "完成登入設定後可用官方搜尋分頁")
         }
-        // 免金鑰嘗試：公開 GraphQL searchFor。Client-Id 為 Twitch 網頁
-        // 公開識別（非使用者憑證、只讀搜尋、不用於登入發言，與 Android 版
-        // 相同）；被 integrity check 擋下就明講，不假裝無結果。
-        let body: [String: Any] = [
-            "query": "query Search($query:String!){searchFor(userQuery:$query,platform:\"web\"){channels{items{id login displayName stream{id viewersCount title game{displayName}}}}}}",
-            "variables": ["query": keyword],
-        ]
+        // 免金鑰備援（v0.2.2 同步 Android v1.6.15）：searchFor 已被
+        // integrity check 擋下（真連線實測 IntegrityCheckFailed），
+        // 不偽造 integrity、不冒充登入，改公開目錄 GraphQL：精確頻道
+        // user(login)＋精確分類 game(name) 直播＋熱門／中文／日文／
+        // 英文／韓文目錄首頁（各 30）關鍵字過濾。非全站搜尋，來源
+        // 說明明講、零結果誠實；完整搜尋請完成官方登入走上方 Helix。
+        // Client-Id 為 Twitch 網頁公開識別（非使用者憑證、只讀公開
+        // 目錄、不用於登入發言，與 Android 版相同）。
+        var found: [String: SearchResultItem] = [:]
+        var order: [String] = []
+        func add(_ page: SearchPage) {
+            for r in page.results where found[r.id] == nil {
+                found[r.id] = r
+                order.append(r.id)
+            }
+        }
+        let loginKw = keyword.lowercased()
+        if loginKw.range(of: "^[a-z0-9_]{3,25}$",
+                         options: .regularExpression) != nil {
+            let resp = try await twitchGql(
+                "query($login:String!){user(login:$login)"
+                + "{login displayName stream{title viewersCount "
+                + "game{displayName}}}}",
+                variables: ["login": loginKw])
+            add(SearchCore.parseTwitchUser(resp, liveOnly: liveOnly))
+        }
+        let gameResp = try await twitchGql(
+            "query($name:String!){game(name:$name)"
+            + "{streams(first:30){edges{node{title viewersCount "
+            + "broadcaster{login displayName} game{displayName}}}}}}",
+            variables: ["name": keyword])
+        add(SearchCore.parseTwitchDirectory(gameResp, filterKw: nil))
+        for lang in ["", "ZH", "JA", "EN", "KO"] {
+            let q = "query{streams(first:30"
+                + (lang.isEmpty
+                    ? "" : ",options:{languages:[" + lang + "]}")
+                + "){edges{node{title viewersCount "
+                + "broadcaster{login displayName} game{displayName}}}}}"
+            let resp = try await twitchGql(q, variables: nil)
+            add(SearchCore.parseTwitchDirectory(resp, filterKw: keyword))
+        }
+        var page = SearchPage()
+        page.results = order.compactMap { found[$0] }
+        return (page,
+                "免金鑰公開目錄（非全站搜尋；完整搜尋請完成 Twitch 官方登入）")
+    }
+
+    private func twitchGql(_ query: String,
+                           variables: [String: Any]?)
+        async throws -> [String: Any]? {
+        var body: [String: Any] = ["query": query]
+        if let variables = variables { body["variables"] = variables }
         let r = try await ChatHTTP.request(
             "https://gql.twitch.tv/gql", method: "POST", jsonBody: body,
             extraHeaders: ["Client-Id": "kimne78kx3ncx6brgo4mv6wki5h1ko"])
         guard r.code == 200 else {
-            throw TranslationError.network("Twitch 免金鑰搜尋 HTTP \(r.code)")
+            throw TranslationError.network("Twitch 公開目錄 HTTP \(r.code)")
         }
-        let resp = LiveChatCore.parseJSON(Data(r.text.utf8))
-        if SearchCore.twitchGqlBlocked(resp) {
-            throw TranslationError.network("Twitch 擋下免金鑰搜尋（integrity check）")
-        }
-        return (SearchCore.parseTwitchGql(resp, liveOnly: liveOnly),
-                "免金鑰 GraphQL")
+        return LiveChatCore.parseJSON(Data(r.text.utf8))
     }
 
     public static func platformSearchURL(platformIdx: Int,
@@ -1278,7 +1321,7 @@ public final class ChatAuthService: ObservableObject {
 
     public func logout(_ platform: String) {
         KeychainStore.save("", account: "token-\(platform)")
-        statusText = "\(platform == "google" ? "Google" : "Twitch") 已登出。"
+        statusText = "\(platform == "google" ? "Google" : "Twitch") 已登出，保存的登入 token 已清除。"
         objectWillChange.send()
     }
 
@@ -1481,7 +1524,7 @@ public final class ChatAuthService: ObservableObject {
             if r.code == 200,
                let o = LiveChatCore.parseJSON(Data(r.text.utf8)) {
                 let login = (o["login"] as? String) ?? ""
-                return (true, "✓ 連線成功：Twitch 登入有效（帳號 \(login)），可送聊天訊息。")
+                return (true, "✓ 連線成功：Twitch 登入有效（帳號 \(login)），可送聊天訊息，搜尋共用此登入走官方完整搜尋。")
             }
             return (false, "測試失敗（HTTP \(r.code)）：登入可能已過期，請重新登入。")
         } catch {
