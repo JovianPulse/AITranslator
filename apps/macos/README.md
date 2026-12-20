@@ -1,0 +1,48 @@
+# 愛翻譯 macOS 版 v0.1.0
+
+原生 SwiftUI macOS app（macOS 13+，universal binary arm64 + x86_64），
+第六版。核心邏輯複製自 `apps/ios`（BilibiliCore／ChatCore／
+SearchAuthCore／BilibiliService／Services，同步方式見各檔頭註解），
+介面與系統整合為 macOS 原生（側邊欄、選單列常駐、ScreenCaptureKit）。
+
+## 功能
+
+- 四入口：影片 → 對話 → 語音 → 畫面/截圖/文字（順序與其他版一致）
+- 影片：YouTube／Twitch／Bilibili 連結播放（WKWebView 官方嵌入，
+  BV／av／b23／多 P／番劇 ep・ss／直播房間，含分享文字）、字幕隱藏、
+  播放器優先版面
+- 系統音訊字幕：ScreenCaptureKit 擷取系統播放音訊 → Apple Speech
+  本機辨識 → 翻譯疊加（需「螢幕錄製」權限；DRM 可能靜音，不繞過）
+- 搜尋：YouTube 免金鑰 Innertube、Twitch 公開目錄＋官方登入 Helix、
+  Bilibili WBI（影片／直播／番劇）；搜尋結果翻譯、關鍵字翻簡中／日／英
+- 聊天／彈幕翻譯（YouTube 三狀態、Twitch、Bilibili 彈幕唯讀）、
+  雙軌精修、發言草稿三語氣預覽不自動送出
+- Index-Translate 一鍵範本（免申請、免金鑰、非預設、不改語音辨識）
+- 對話／語音翻譯（麥克風＋Apple Speech＋朗讀）
+- 畫面／截圖／文字（Vision 本機 OCR、全螢幕擷取、Index 圖文直翻）
+- 設定：OpenAI 相容／Windows 本地版區網／Index-Translate 後端，
+  金鑰存 Keychain、遮罩、不進匯出
+
+## 邊界
+
+- 不能直接連 Muse（Muse 沒有給 App 用的公開 API）
+- Bilibili 官方字幕軌匿名多半需主站登入，不要求貼 Cookie；
+  會員／地區／付費限制不繞過
+- 播放器全螢幕由系統接管時無法疊加翻譯字幕
+- ad-hoc 簽章、未公證：首次開啟需右鍵「打開」或系統設定允許；
+  更新後螢幕錄製／麥克風權限可能需重新授權
+
+## 建置與部署
+
+- 本機：安裝 XcodeGen 後在 `apps/macos` 執行 `xcodegen generate`，
+  用 Xcode 開 `AITranslator.xcodeproj`（.xcodeproj 不進 repo）
+- CI：`.github/workflows/macos.yml`（macos-15 runner）跑單元測試、
+  archive universal、ad-hoc 簽章、lipo 架構檢查、打包 DMG＋app.zip；
+  push main 產 artifact，push `macos-v*` tag 發 prerelease
+- 正式簽章／公證步驟見 `docs/SIGNING.md`
+
+## 驗證狀態
+
+CI 建置＋單元測試（複製自 iOS 的核心測試）驗證；未真機實測
+（開發者無 Mac），播放／系統音訊／麥克風／截圖 OCR／Gatekeeper
+流程待 Mac 使用者驗證。

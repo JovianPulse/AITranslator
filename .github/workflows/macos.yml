@@ -1,0 +1,136 @@
+name: macOS
+on:
+  push:
+    # branches 必須明寫：只寫 tags 時 main push 不會觸發。
+    branches: ["main"]
+    paths: ["apps/macos/**", ".github/workflows/macos.yml"]
+    tags: ["macos-v*"]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: apps/macos
+    steps:
+      - uses: actions/checkout@v4
+      - name: Show Xcode version
+        run: xcodebuild -version && uname -m
+      - name: Version check (tag must match MARKETING_VERSION)
+        run: |
+          VER=$(grep -o 'MARKETING_VERSION: "[^"]*"' project.yml | head -1 | cut -d'"' -f2)
+          echo "VER=$VER" >> "$GITHUB_ENV"
+          echo "MARKETING_VERSION=$VER"
+          if [[ "$GITHUB_REF" == refs/tags/macos-v* ]]; then
+            TAGVER="${GITHUB_REF#refs/tags/macos-v}"
+            if [ "$TAGVER" != "$VER" ]; then
+              echo "::error::tag macos-v$TAGVER 與 project.yml MARKETING_VERSION $VER 不一致"
+              exit 1
+            fi
+          fi
+      - name: Install XcodeGen and generate project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+          ls -la
+      - name: Unit tests (macOS destination)
+        run: |
+          set -o pipefail
+          xcodebuild test \
+            -project AITranslator.xcodeproj \
+            -scheme AITranslator \
+            -destination "platform=macOS" \
+            -derivedDataPath build/test \
+            CODE_SIGN_IDENTITY="-" \
+            2>&1 | tee build-test.log
+          grep -E "Executed [0-9]+ tests" build-test.log | tail -1 >> "$GITHUB_STEP_SUMMARY" || true
+      - name: Surface build errors
+        if: failure()
+        run: |
+          grep -E "error:|XCTAssert|Test Case .* failed|BUILD FAILED|TEST FAILED" build-test.log | head -80 || true
+          tail -40 build-test.log || true
+      - name: Archive universal app (ad-hoc signed)
+        run: |
+          set -o pipefail
+          xcodebuild archive \
+            -project AITranslator.xcodeproj \
+            -scheme AITranslator \
+            -destination "generic/platform=macOS" \
+            -archivePath build/AITranslator.xcarchive \
+            ARCHS="arm64 x86_64" \
+            ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGN_IDENTITY="-" \
+            CODE_SIGN_STYLE=Manual \
+            DEVELOPMENT_TEAM="" \
+            2>&1 | tee build-archive.log
+          APP="build/AITranslator.xcarchive/Products/Applications/AITranslator.app"
+          ls -la "$APP/Contents/MacOS"
+          # ad-hoc 簽章（arm64 執行檔至少需 ad-hoc 才能執行；未公證）
+          codesign --force --deep --sign - \
+            --entitlements AITranslator/AITranslator.entitlements \
+            --options runtime "$APP"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          echo "APP=$APP" >> "$GITHUB_ENV"
+      - name: Verify universal binary and Info.plist
+        run: |
+          BIN="$APP/Contents/MacOS/AITranslator"
+          lipo -info "$BIN" | tee lipo.txt
+          grep -q "arm64" lipo.txt && grep -q "x86_64" lipo.txt || {
+            echo "::error::不是 universal binary（缺 arm64 或 x86_64）"; exit 1; }
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :NSMicrophoneUsageDescription" "$APP/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :NSSpeechRecognitionUsageDescription" "$APP/Contents/Info.plist"
+          {
+            echo "## macOS v${VER}（ad-hoc 簽章、未公證）"
+            echo "- universal binary：$(cat lipo.txt)"
+            echo "- 未真機實測（開發者無 Mac），僅 CI 建置＋單元測試。"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Package DMG and app zip
+        run: |
+          rm -rf staging
+          mkdir staging
+          cp -R "$APP" staging/
+          ln -s /Applications staging/Applications
+          hdiutil create -volname "愛翻譯" -srcfolder staging \
+            -format UDZO "AITranslator-macos-v${VER}-universal.dmg"
+          hdiutil verify "AITranslator-macos-v${VER}-universal.dmg"
+          ditto -c -k --keepParent "$APP" \
+            "AITranslator-macos-v${VER}-universal.app.zip"
+          ls -lh AITranslator-macos-v${VER}-universal.*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AITranslator-macos
+          path: |
+            apps/macos/AITranslator-macos-v*-universal.dmg
+            apps/macos/AITranslator-macos-v*-universal.app.zip
+      - name: Release on tag
+        if: startsWith(github.ref, 'refs/tags/macos-v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            apps/macos/AITranslator-macos-v*-universal.dmg
+            apps/macos/AITranslator-macos-v*-universal.app.zip
+          prerelease: true
+          body: |
+            愛翻譯 macOS ${{ github.ref_name }}（原生 SwiftUI，bundle id com.ailivetranslate.mac，macOS 13+，universal binary arm64 + x86_64，四入口：影片 → 對話 → 語音 → 畫面/截圖/文字，目標語言預設繁體中文）。
+
+            ## 安裝方式
+            1. 下載 DMG，開啟後把「愛翻譯」拖進 Applications。
+            2. 本版為 **ad-hoc 簽章、未經 Apple 公證**（公證需 Apple Developer 帳號）：首次開啟若被 Gatekeeper 攔下，請在 Finder 對 App 按右鍵 →「打開」→ 再按「打開」；或到「系統設定 → 隱私權與安全性」允許開啟。
+            3. 系統音訊字幕需「螢幕錄製」權限、語音／對話需麥克風與語音辨識權限；ad-hoc 簽章每次建置身分不同，更新後權限可能需重新授權。
+
+            ## 功能（v0.1.0 首版）
+            - 影片：YouTube／Twitch／Bilibili 連結播放（WKWebView 官方嵌入，BV／av／b23／多 P／番劇 ep・ss／直播房間，含分享文字）、字幕隱藏開關、播放器優先版面、選單列常駐字幕開關。
+            - 系統音訊字幕：ScreenCaptureKit 擷取系統播放音訊 → Apple Speech 本機辨識 → 翻譯疊加（需螢幕錄製權限；DRM 內容可能靜音，不繞過）。
+            - 搜尋：YouTube 免金鑰 Innertube、Twitch 公開目錄＋官方登入 Helix、Bilibili WBI（影片／直播／番劇），排序／下一頁／歷史，點結果播放；搜尋結果翻譯＋原文切換、關鍵字翻簡中／日／英。
+            - 聊天／彈幕翻譯：YouTube 直播／重播／無聊天室三狀態、Twitch 聊天、Bilibili 直播彈幕唯讀接入；雙軌精修（快速先顯示、Index 批次只替換對應句）；發言草稿三語氣預覽、不自動送出。
+            - Index-Translate 一鍵範本：免申請、免金鑰、非預設、不改語音辨識；文字／圖片送 Bilibili，免費額度／限流無保證，失敗退回既有後端。
+            - 對話／語音翻譯（麥克風＋Apple Speech＋朗讀）、畫面／截圖／文字（Vision 本機 OCR、全螢幕擷取、Index 圖文直翻）。
+            - 設定：OpenAI 相容／Windows 本地版區網／Index-Translate 後端，金鑰存 Keychain、遮罩、不進匯出；自建 Client ID 登入發言。
+            - 邊界：macOS 版不能直接連 Muse；Bilibili 官方字幕軌匿名多半需主站登入（不要求貼 Cookie）；會員／地區／付費限制不繞過；播放器全螢幕由系統接管時無法疊加翻譯字幕。
+
+            ## 驗證狀態
+            CI（macos-15 runner）單元測試＋universal 架構檢查（lipo）＋ad-hoc 簽章驗證＋DMG verify 通過。**未真機實測**（開發者無 Mac）：播放／搜尋／聊天、ScreenCaptureKit 系統音訊、麥克風、截圖 OCR、Gatekeeper 開啟流程待 Mac 使用者驗證。

@@ -1,0 +1,68 @@
+# 愛翻譯 macOS v0.1.0 — XcodeGen 專案定義。
+# CI（macos runner）以 `xcodegen generate` 產生 AITranslator.xcodeproj
+# 後建置 universal binary（arm64 + x86_64）、ad-hoc 簽章、打包
+# .app.zip 與 .dmg；未公證（notarization 需 Apple Developer 帳號，
+# 見 docs/SIGNING.md）。核心邏輯複製自 apps/ios（同步方式見各檔頭）。
+name: AITranslator
+options:
+  bundleIdPrefix: com.ailivetranslate
+  deploymentTarget:
+    macOS: "13.0"
+  createIntermediateGroups: true
+targets:
+  AITranslator:
+    type: application
+    platform: macOS
+    sources:
+      - AITranslator
+    info:
+      path: AITranslator/Info.plist
+      properties:
+        CFBundleDisplayName: 愛翻譯
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSMinimumSystemVersion: "13.0"
+        NSMicrophoneUsageDescription: 愛翻譯需要麥克風做語音／對話翻譯的語音辨識。
+        NSSpeechRecognitionUsageDescription: 愛翻譯使用 Apple 語音辨識把語音轉成文字再翻譯。
+        NSLocalNetworkUsageDescription: 愛翻譯連你電腦上的 Windows 本地版區網端點做翻譯。
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+    entitlements:
+      path: AITranslator/AITranslator.entitlements
+      properties:
+        com.apple.security.device.audio-input: true
+        com.apple.security.network.client: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.ailivetranslate.mac
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.0"
+        ARCHS: "arm64 x86_64"
+        ONLY_ACTIVE_ARCH: "NO"
+        ENABLE_HARDENED_RUNTIME: "YES"
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: "-"
+  AITranslatorTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - AITranslatorTests
+    dependencies:
+      - target: AITranslator
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.ailivetranslate.mac.tests
+        SWIFT_VERSION: "5.0"
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/AITranslator.app/Contents/MacOS/AITranslator"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+schemes:
+  AITranslator:
+    build:
+      targets:
+        AITranslator: all
+        AITranslatorTests: [test]
+    test:
+      targets:
+        - AITranslatorTests

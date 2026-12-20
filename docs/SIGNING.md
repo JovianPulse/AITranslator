@@ -1,4 +1,6 @@
-# Android 簽章設定（正式版）
+# 簽章設定（Android 正式版／iOS／macOS）
+
+## Android
 
 GitHub Actions 的 runner 每次都是全新環境，沒有固定 keystore 時只能用
 debug 簽章，簽章與先前安裝版不同就無法覆蓋安裝。正式版必須用同一把
@@ -55,3 +57,30 @@ ML Kit 模型可能需重新設定與下載。之後每一版都用同一把 key
 
 Actions 建置後會用 `apksigner verify --print-certs` 輸出證書 SHA-256
 指紋到 log（指紋可公開），可用來確認每版簽章一致。
+
+## iOS 簽章
+
+目前未簽章（unsigned IPA 不能裝真 iPhone）。正式路徑：Apple Developer
+Program（US$99/年）→ Xcode 簽章或 TestFlight；免費 Personal Team
+簽章 7 天到期。App Groups／Broadcast Extension 需對應 provisioning。
+
+## macOS 簽章與公證
+
+目前 CI 以 ad-hoc 簽章（`codesign --sign -`）打包 universal
+（arm64 + x86_64）DMG，**未經 Apple 公證**：
+
+- 首次開啟被 Gatekeeper 攔下時，Finder 對 App 右鍵 →「打開」→
+  再按「打開」；或「系統設定 → 隱私權與安全性」允許開啟。
+- ad-hoc 簽章每次建置身分不同，更新後「螢幕錄製」「麥克風」等
+  TCC 權限可能需重新授權。
+
+正式發佈步驟（需 Apple Developer Program 帳號）：
+
+1. 在 Apple Developer 建立 Developer ID Application 憑證，匯出
+   .p12 存入 GitHub Secrets（憑證與密碼不進 repo、不貼聊天）。
+2. CI archive 後以 Developer ID 簽章並啟用 Hardened Runtime
+   （專案已開啟 `ENABLE_HARDENED_RUNTIME`）。
+3. 以 `xcrun notarytool submit --wait` 送公證（需 App Store Connect
+   API key 或 app 專用密碼，存 Secrets），通過後
+   `xcrun stapler staple` 釘入 DMG／App。
+4. 公證後 Gatekeeper 不再攔截，權限身分穩定。
