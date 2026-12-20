@@ -13,8 +13,9 @@ import java.util.Locale;
 // v1.6.13 App 免金鑰搜尋（自寫最小 Innertube search 解析）。
 // 不引入 NewPipeExtractor 或任何 GPL 程式碼；只解析公開搜尋結果頁
 // ytInitialData 的 videoRenderer 與 Innertube search continuation。
-// Twitch 免金鑰走公開 GraphQL searchFor（可能被 integrity check 擋下，
-// 呼叫端明講並提供官方 Client ID 登入搜尋與平台搜尋備援，不假裝結果）。
+// Twitch 免金鑰：searchFor 已被 integrity check 擋下（真機+沙盒實測），
+// 改公開目錄 GraphQL（精確頻道/分類/熱門與各語言目錄首頁過濾，
+// 非全站搜尋、呼叫端明講）；完整搜尋走官方 Helix（自建 Client ID 登入）。
 // 純邏輯（org.json 以外無 Android 相依），可用 JVM 單元測試 fixture 驗證。
 public final class SearchCore {
     private SearchCore() {}
@@ -255,6 +256,83 @@ public final class SearchCore {
             if (r.title.isEmpty()) r.title = r.channel;
             page.results.add(r);
         }
+        return page;
+    }
+
+
+    // v1.6.15 Twitch 公開目錄解析（免金鑰備援）：streams/game streams
+    // edges{node{title viewersCount broadcaster{login displayName}
+    // game{displayName}}}。filterKw 非空時只留標題/頻道/login/分類
+    // 含關鍵字者（目錄首頁過濾，非全站搜尋）。
+    public static Page parseTwitchDirectory(JSONObject resp, String filterKw) {
+        Page page = new Page();
+        JSONObject data = resp == null ? null : resp.optJSONObject("data");
+        JSONObject holder = data == null ? null : data.optJSONObject("streams");
+        if (holder == null && data != null) {
+            JSONObject game = data.optJSONObject("game");
+            holder = game == null ? null : game.optJSONObject("streams");
+        }
+        JSONArray edges = holder == null ? null : holder.optJSONArray("edges");
+        if (edges == null) return page;
+        String kw = filterKw == null ? "" : filterKw.trim().toLowerCase(Locale.ROOT);
+        LinkedHashSet<String> seen = new LinkedHashSet<>();
+        for (int i = 0; i < edges.length(); i++) {
+            JSONObject edge = edges.optJSONObject(i);
+            JSONObject node = edge == null ? null : edge.optJSONObject("node");
+            if (node == null) continue;
+            JSONObject bc = node.optJSONObject("broadcaster");
+            String login = bc == null ? "" : bc.optString("login", "");
+            if (login.isEmpty() || !seen.add(login)) continue;
+            String channel = bc.optString("displayName", login);
+            String title = node.optString("title", "");
+            JSONObject game = node.optJSONObject("game");
+            String gameName = game == null ? "" : game.optString("displayName", "");
+            if (!kw.isEmpty()) {
+                String hay = (title + " " + channel + " " + login + " " + gameName)
+                        .toLowerCase(Locale.ROOT);
+                if (!hay.contains(kw)) continue;
+            }
+            Result r = new Result();
+            r.platform = "twitch"; r.id = login; r.channel = channel;
+            r.title = title.isEmpty() ? channel : title;
+            r.live = true;
+            r.viewers = node.optLong("viewersCount", -1);
+            StringBuilder meta = new StringBuilder("🔴直播中");
+            if (r.viewers >= 0) appendMeta(meta, r.viewers + " 人正在收看");
+            if (!gameName.isEmpty()) appendMeta(meta, gameName);
+            r.meta = meta.toString();
+            page.results.add(r);
+        }
+        return page;
+    }
+
+    // 精確頻道查詢 user(login:)：關鍵字剛好是頻道 login 時命中。
+    public static Page parseTwitchUser(JSONObject resp, boolean liveOnly) {
+        Page page = new Page();
+        JSONObject data = resp == null ? null : resp.optJSONObject("data");
+        JSONObject user = data == null ? null : data.optJSONObject("user");
+        if (user == null) return page;
+        String login = user.optString("login", "");
+        if (login.isEmpty()) return page;
+        JSONObject stream = user.optJSONObject("stream");
+        boolean live = stream != null;
+        if (liveOnly && !live) return page;
+        Result r = new Result();
+        r.platform = "twitch"; r.id = login;
+        r.channel = user.optString("displayName", login);
+        r.live = live;
+        if (live) {
+            r.title = stream.optString("title", "");
+            r.viewers = stream.optLong("viewersCount", -1);
+            JSONObject game = stream.optJSONObject("game");
+            String gameName = game == null ? "" : game.optString("displayName", "");
+            StringBuilder meta = new StringBuilder("🔴直播中");
+            if (r.viewers >= 0) appendMeta(meta, r.viewers + " 人正在收看");
+            if (!gameName.isEmpty()) appendMeta(meta, gameName);
+            r.meta = meta.toString();
+        } else { r.title = r.channel; r.meta = "未開播"; }
+        if (r.title.isEmpty()) r.title = r.channel;
+        page.results.add(r);
         return page;
     }
 
