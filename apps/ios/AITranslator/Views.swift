@@ -4,7 +4,11 @@ import Vision
 import PhotosUI
 import UIKit
 
-// 愛翻譯 iOS 原型 v0.2.2 — 繁體中文介面，四入口順序：
+// 愛翻譯 iOS 原型 v0.3.0 — 繁體中文介面，四入口順序：
+// v0.3.0 新增 ReplayKit 系統音訊骨架（Broadcast Extension 擷取
+// .audioApp→App Group ring buffer→Apple Speech 辨識→既有翻譯後端；
+// 使用者手動系統面板啟動、錄製指示、DRM/通話靜音明講；真機廣播
+// 流程需簽章＋iPhone，未驗證）。
 // v0.2.2 同步 Android v1.6.15：Twitch 搜尋兩層（未登入免金鑰公開
 // 目錄備援、非全站明講；官方登入共用 token 走 Helix 完整搜尋）＋
 // 搜尋頁直接給 Twitch 官方登入逐步引導入口。
@@ -16,8 +20,9 @@ import UIKit
 // v0.2.0 同步 Android v1.6.12／v1.6.13：聊天重播三狀態、聊天介面改善、
 // 發言三條路、免金鑰搜尋、橫向聊天疊加。
 // 影片 → 對話 → 語音 → 畫面/截圖/文字（設定為第五分頁）。
-// 邊界明示：iOS 沒有 Android 的內部音訊擷取，原型不做 ReplayKit；
-// 影片字幕靠官方字幕／聊天翻譯／麥克風或 Windows 本地版。
+// 邊界明示：iOS 沒有 Android 的內部音訊擷取；v0.3.0 起有 ReplayKit
+// 系統音訊骨架（需簽章真機，未驗證），其餘靠官方字幕／聊天翻譯／
+// 麥克風或 Windows 本地版。
 // 未簽章 IPA 無法直接裝真 iPhone，需 Apple Developer 簽章／TestFlight；未真機實測。
 
 struct ContentView: View {
@@ -460,7 +465,8 @@ struct VideoView: View {
                 }
                 playerArea
                 playerControls
-                BoundaryNote(text: "iOS 沒有 Android 的內部音訊擷取，原型不做 ReplayKit：影片字幕請用播放器內官方字幕（CC）、下方聊天翻譯、麥克風語音翻譯，或 Windows 本地版。「字幕：開/關」控制 App 翻譯字幕疊加，隱藏時聊天不受影響；官方字幕 App 無法代切。會員限定／私人聊天讀不到，不繞 DRM、會員或地區限制。")
+                SystemAudioSection()
+                BoundaryNote(text: "影片字幕來源：下方系統音訊（ReplayKit，需簽章真 iPhone，未驗證）、播放器內官方字幕（CC）、聊天翻譯、麥克風語音翻譯，或 Windows 本地版。「字幕：開/關」控制 App 翻譯字幕疊加與系統音訊譯文，隱藏時聊天不受影響；官方字幕 App 無法代切。會員限定／私人聊天讀不到，不繞 DRM、會員或地區限制。")
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if !settings.hasBackend {
                     Text(settings.backendDescription)
@@ -1924,7 +1930,7 @@ struct SettingsView: View {
                     BoundaryNote(text: "橫向使用 App 內畫面時，聊天疊加在播放器右上（避開底部官方字幕與控制列），透明度與字體在影片頁聊天面板「疊加」選單調整。WKWebView 系統全螢幕（播放器全螢幕按鈕）由 iOS 接管畫面，App 無法在上面疊加介面；要看疊加請橫向使用 App 內畫面，不要按播放器全螢幕。")
                 }
                 Section("邊界與版本") {
-                    BoundaryNote(text: "愛翻譯 iOS 原型 v0.2.2（同步 Android v1.6.15 Twitch 搜尋兩層＋搜尋頁登入引導；沿用 v0.2.1 字幕開關／頁面順序、v0.2.0 聊天重播三狀態、發言三條路、免金鑰搜尋、聊天疊加）。未簽章版無法直接裝真 iPhone。iOS 沒有 Android 的內部音訊擷取，原型不做 ReplayKit：影片字幕靠官方字幕／聊天翻譯／麥克風或 Windows 本地版。")
+                    BoundaryNote(text: "愛翻譯 iOS 原型 v0.3.0（新增 ReplayKit 系統音訊骨架：Broadcast Extension 擷取裝置播放音訊→共享 ring buffer→Apple Speech 辨識→翻譯後端；使用者手動系統面板啟動、系統顯示錄製指示、預設不錄麥克風、DRM／通話靜音明講。真機廣播流程需 Apple Developer 簽章＋iPhone，未驗證；未簽章版無法直接裝真 iPhone。沿用 v0.2.2 Twitch 搜尋兩層、v0.2.1 字幕開關／頁面順序、v0.2.0 聊天重播三狀態、發言三條路、免金鑰搜尋、聊天疊加）。")
                     BoundaryNote(text: "會員限定／私人聊天讀不到，不繞 DRM、會員或地區限制。")
                     BoundaryNote(text: "未簽章 IPA 無法直接裝真 iPhone，需 Apple Developer 簽章／TestFlight；本原型未真機實測（開發者沒有 iPhone），僅模擬器建置與單元測試。")
                 }
