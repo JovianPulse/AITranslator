@@ -48,6 +48,8 @@ struct AITranslatorApp: App {
 final class ChatAuthServiceHolder {
     static let shared = ChatAuthServiceHolder()
     let settings = SettingsStore()
-    lazy var service = ChatAuthService(settings: settings)
+    lazy var service: ChatAuthService = MainActor.assumeIsolated {
+        ChatAuthService(settings: settings)
+    }
     private init() {}
 }
