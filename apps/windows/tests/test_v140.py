@@ -116,7 +116,7 @@ class TestV140Server(unittest.TestCase):
     def test_features_status_and_recommend_endpoint(self):
         code, body = self.req("/api/features/status")
         d = json.loads(body)
-        self.assertEqual(code, 200); self.assertEqual(d["version"], "1.6.2")
+        self.assertEqual(code, 200); self.assertEqual(d["version"], "1.6.3")
         self.assertFalse(d["stt"]["configured"])
         self.assertIn("下一步", d["stt"]["next_step"])
         self.assertIn("localhost", d["mic_note"])
