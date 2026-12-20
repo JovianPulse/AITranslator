@@ -12,15 +12,24 @@
 <section id="tab-voice" class="hidden"><p class="sub">語音與雙語對話翻譯在完整頁面操作，錄音時頁面不會被關閉。</p>
 <button id="openVoice" class="big">開啟語音／對話翻譯</button></section>
 <section id="tab-search" class="hidden">
-<label>平台<select id="searchPlatform"><option value="youtube">YouTube</option><option value="twitch">Twitch</option></select></label>
-<label>關鍵字<input id="searchQ" type="text" placeholder="頻道／主題關鍵字" style="width:100%;padding:10px;font-size:15px;box-sizing:border-box"></label>
+<label>平台<select id="searchPlatform"><option value="youtube">YouTube</option><option value="twitch">Twitch</option><option value="bilibili">Bilibili</option></select></label>
+<label>關鍵字<input id="searchQ" type="text" placeholder="頻道／主題關鍵字，或貼 BV/av/ep/ss/直播/b23 連結" style="width:100%;padding:10px;font-size:15px;box-sizing:border-box"></label>
 <label><input type="checkbox" id="searchLive" checked> 只看直播（預設開）</label>
 <button id="searchTwitch" class="big">搜尋 Twitch（目錄備援／Helix）</button>
 <button id="searchOpen" class="big" style="background:#555;margin-top:8px">開啟平台搜尋頁（讀 DOM 結果）</button>
+<div id="biliControls" class="hidden">
+<label>Bilibili 類型<select id="biliType"><option value="video">影片</option><option value="live_room">直播</option><option value="media_bangumi">番劇</option></select></label>
+<label>排序<select id="biliOrder"></select></label>
+<button id="searchBilibili" class="big">搜尋 Bilibili（關鍵字會送到 Bilibili）</button>
+<div id="biliNote" style="background:#fef7e0;border-radius:8px;padding:10px;font-size:13px;margin-top:8px">Bilibili 搜尋走自寫 WBI 簽名、未登入查詢，不讀取/外傳 SESSDATA Cookie、不要求貼 Cookie；頁面本身已登入時只用頁面顯示內容。地區／會員／付費不繞過；412 風控會明示並給搜尋頁備援，不偽造指紋。字幕：播放頁官方 CC/AI 字幕優先翻譯，無字幕擷取播放音訊辨識，彈幕不會被當字幕。</div>
+<div id="biliHistory" style="margin-top:8px"></div>
+</div>
 <div id="searchNote" style="background:#f4f4f4;border-radius:8px;padding:10px;font-size:13px;margin-top:10px">搜尋三路、來源明講：①頁面 DOM（主路徑）：開啟平台自己的搜尋頁（YouTube 帶直播篩選參數；Twitch 請在搜尋頁點「直播」分頁），再點「聊」→「搜尋直播」→「讀本頁搜尋結果」。②Twitch 免金鑰公開目錄備援：精確頻道／分類＋熱門與中・日・英・韓目錄過濾，非全站搜尋。③Twitch 官方登入後走 Helix 完整搜尋（設定頁照 5 步自建 Client ID 登入）。</div>
 <div id="searchGuidance" style="background:#fef7e0;border-radius:8px;padding:10px;font-size:13px;margin-top:8px"></div>
 <div id="searchResults" style="margin-top:8px"></div>
 <button id="searchNext" style="display:none;width:100%;padding:10px;border-radius:8px;border:1px solid #ccc;background:#fff;cursor:pointer">下一頁（Helix）</button>
+<button id="biliNext" style="display:none;width:100%;padding:10px;border-radius:8px;border:1px solid #ccc;background:#fff;cursor:pointer">下一頁（Bilibili）</button>
+<button id="biliFallback" style="display:none;width:100%;padding:10px;margin-top:8px;border-radius:8px;border:1px solid #ccc;background:#fff;cursor:pointer">開 Bilibili 搜尋頁（備援）</button>
 <button id="searchDirectory" style="display:none;width:100%;padding:10px;margin-top:8px;border-radius:8px;border:1px solid #ccc;background:#fff;cursor:pointer">改用免金鑰公開目錄備援搜尋</button></section>
 <div class="row" style="margin-top:10px"><button id="openOptions">⚙ 後端與雲端設定</button></div>
-<script src="popup.js"></script></body></html>
+<script src="bilibili.js"></script><script src="popup.js"></script></body></html>

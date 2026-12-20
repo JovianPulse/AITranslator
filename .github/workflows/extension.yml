@@ -20,9 +20,10 @@ jobs:
         working-directory: apps/extension
         run: |
           python3 -m json.tool manifest.json > /dev/null
-          for f in background.js content.js chat.js popup.js options.js app.js; do node --check "$f"; done
+          for f in background.js bilibili.js content.js chat.js popup.js options.js app.js; do node --check "$f"; done
           node tests/test_background.js
           node tests/test_chat.js
+          node tests/test_bilibili.js
           VER=$(python3 -c "import json;print(json.load(open('manifest.json'))['version'])")
           echo "VER=$VER" >> "$GITHUB_ENV"
           echo "Extension version: $VER"
@@ -52,7 +53,7 @@ jobs:
           body: |
             ## 愛翻譯（AI 翻譯）瀏覽器插件 v${{ env.VER }}
 
-            功能：YouTube／Twitch 即時翻譯字幕與聊天室、文字與圖片翻譯、語音／雙語對話翻譯、雲端與 Windows 本地後端。v0.6.0：Twitch 搜尋同步 Android v1.6.15——頁面 DOM 主路徑＋免金鑰公開目錄備援（精確頻道／分類＋熱門與中・日・英・韓目錄過濾，明講非全站；searchFor integrity 被擋不偽造不繞過）＋官方登入 Helix 完整搜尋（自建 Client ID 5 步引導、device code、scope 只 user:write:chat、token 遮罩儲存不匯出、登出撤銷清除、只看直播＋下一頁）；搜尋入口未設定給引導。沙盒真連線驗證公開目錄命中直播、假 Client ID 被拒、Helix 未授權 401；真實 Client ID 授權與真頁面 DOM 待實測。v0.5.0：聊天三狀態（直播中／存檔聊天重播跟隨進度＋seek 重新對齊／無聊天室明講；Twitch IRC 只適用直播、YouTube 無 Innertube 備援）、介面改善（時間戳／重要醒目／自動跟隨／字體高度收合／空狀態）、發言填框（中文譯成直播語言、預覽確認後填入已登入頁面聊天框送出，不需 OAuth、不內建共用 Client ID；只填入／複製備援）、免金鑰搜尋入口（平台搜尋頁＋讀本頁結果 DOM，點結果開頁自動開聊天含重播）、全螢幕半透明聊天疊加（可開關調透明度）。智慧翻譯預設沿用（目標語言只原文／刷屏合併／熱門抽樣／重要優先）。fixture 單元測試＋Twitch 匿名 IRC 真連線解析通過；真頁面 DOM（實際頁／重播頁／全螢幕／發言填框）未在真瀏覽器驗證，待實測。
+            功能：YouTube／Twitch／Bilibili 即時翻譯字幕與聊天室、文字與圖片翻譯、語音／雙語對話翻譯、雲端與 Windows 本地後端。v0.7.0：Bilibili 同步——影片／直播／番劇搜尋（自寫最小 WBI 簽名不用 GPL 函式庫、排序／下一頁／搜尋歷史、關鍵字送 Bilibili 明示、412/風控明示＋Bilibili 搜尋頁備援不偽造指紋）、官方 CC/AI 字幕 DOM 優先翻譯疊加、無字幕 video.captureStream/mozCaptureStream 音訊送既有後端 STT+翻譯、彈幕不誤認字幕、字幕隱藏/雙語沿用既有設定、BV/av/b23/多P/ep/ss/直播房間連結解析、SPA 換片重置。登入邊界：不讀取/外傳 SESSDATA Cookie、不要求貼 Cookie、搜尋不帶登入 Cookie，頁面已登入只用頁面顯示內容；地區/會員/付費不繞過。權限增加：content script 新增 www/m/live/player.bilibili.com，host 新增 api.bilibili.com 與 b23.tv，升級時瀏覽器可能要求重新確認。沙盒以插件實際程式碼實連搜尋驗證：影片綜合第1頁20筆/最多播放第2頁20筆、直播原神人氣40筆、b23 解析成功；番劇在沙盒地區回0筆（地區限制、介面明講未假結果）。fixture 測試全過；真實 Bilibili 頁面字幕 DOM、captureStream、player 嵌入與手機 Firefox 未驗證，待實測（抓不到字幕自動改音訊、狀態列明講）。v0.6.0：Twitch 搜尋同步 Android v1.6.15（目錄備援＋官方登入 Helix）；v0.5.0：聊天三狀態、發言填框、免金鑰搜尋入口、全螢幕疊加。
 
             安裝：
             - 桌機 Edge／Chrome：解壓 ZIP，開發者模式「載入未封裝」選解壓資料夾。Kiwi 已停止維護，不推薦。

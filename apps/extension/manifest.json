@@ -5,6 +5,7 @@
   },
   "background": {
     "scripts": [
+      "bilibili.js",
       "background.js"
     ],
     "service_worker": "background.js"
@@ -17,10 +18,12 @@
   },
   "content_scripts": [
     {
+      "all_frames": true,
       "css": [
         "content.css"
       ],
       "js": [
+        "bilibili.js",
         "content.js",
         "chat.js"
       ],
@@ -28,20 +31,25 @@
         "*://www.youtube.com/*",
         "*://m.youtube.com/*",
         "*://www.twitch.tv/*",
-        "*://m.twitch.tv/*"
+        "*://m.twitch.tv/*",
+        "*://www.bilibili.com/*",
+        "*://m.bilibili.com/*",
+        "*://live.bilibili.com/*",
+        "*://player.bilibili.com/*"
       ],
-      "run_at": "document_idle",
-      "all_frames": true
+      "run_at": "document_idle"
     }
   ],
-  "description": "愛翻譯（AI 翻譯）：YouTube／Twitch 即時翻譯字幕與聊天室（直播／存檔重播）、發言填框、搜尋（頁面 DOM＋Twitch 免金鑰公開目錄備援＋官方登入 Helix 完整搜尋）、文字與圖片翻譯、語音／對話翻譯。需自備雲端或 Windows 本地後端，插件本身不含模型、不能連 Muse。",
+  "description": "愛翻譯（AI 翻譯）：YouTube／Twitch／Bilibili 即時翻譯字幕（Bilibili 官方 CC/AI 字幕優先、無字幕擷取播放音訊、彈幕不誤認）與聊天室、發言填框、搜尋（Twitch 目錄/Helix＋Bilibili 影片/直播/番劇 WBI 搜尋，關鍵字送 Bilibili、不讀 SESSDATA）、文字與圖片翻譯、語音／對話翻譯。需自備雲端或 Windows 本地後端，插件本身不含模型、不能連 Muse。",
   "host_permissions": [
     "*://*.youtube.com/*",
     "*://*.twitch.tv/*",
     "*://irc-ws.chat.twitch.tv/*",
     "https://gql.twitch.tv/*",
     "https://api.twitch.tv/*",
-    "https://id.twitch.tv/*"
+    "https://id.twitch.tv/*",
+    "https://api.bilibili.com/*",
+    "https://b23.tv/*"
   ],
   "manifest_version": 3,
   "name": "愛翻譯（AI 翻譯）",
@@ -53,5 +61,5 @@
   "permissions": [
     "storage"
   ],
-  "version": "0.6.0"
+  "version": "0.7.0"
 }

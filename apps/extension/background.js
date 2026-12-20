@@ -3,6 +3,15 @@
 // 後端只有使用者自備的 OpenAI 相容端點，或 Windows 本地版區網位址。
 "use strict";
 const api = (typeof browser !== "undefined") ? browser : chrome;
+// v0.7.0 Bilibili 共用模組：Firefox background scripts 已先載入 bilibili.js；
+// Chrome service worker 用 importScripts；Node 測試用 require。
+try {
+  if (typeof AiltBilibili === "undefined" && typeof importScripts === "function")
+    importScripts("bilibili.js");
+} catch (e) { /* 下方 require/明示錯誤處理 */ }
+if (typeof AiltBilibili === "undefined" && typeof require === "function") {
+  try { require("./bilibili.js"); } catch (e) { /* bilibiliSearch 會明示 */ }
+}
 
 const DEFAULTS = {
   enabled: true,
@@ -693,7 +702,7 @@ async function fetchRawJson(url, opts, timeoutMs, label) {
       err.timeout = true; throw err;
     }
     throw new Error((label || "Twitch 請求") + "連不上：" + String(e && e.message || e) +
-      "。下一步：確認網路；插件需存取 gql.twitch.tv／api.twitch.tv／id.twitch.tv。");
+      "。下一步：確認網路與插件網站存取權限（Twitch：gql/api/id.twitch.tv；Bilibili：api.bilibili.com）。");
   } finally { clearTimeout(t); }
 }
 async function twitchGql(query, variables) {
@@ -924,6 +933,95 @@ async function twitchLogout(s) {
 }
 
 
+// ---------- v0.7.0 Bilibili 搜尋（自寫最小 WBI 簽名） ----------
+// 關鍵字會送到 Bilibili（api.bilibili.com）。請求一律 credentials:"omit"，
+// 不讀取/外傳 SESSDATA Cookie、不要求貼 Cookie、不偽造指紋；
+// 412/風控明示並給 Bilibili 搜尋頁備援，不產生假結果。
+const BILI_API = "https://api.bilibili.com";
+let biliWbiCache = null; // {imgKey, subKey, at}
+async function biliWbiKeys() {
+  if (biliWbiCache && Date.now() - biliWbiCache.at < 10 * 60 * 1000) return biliWbiCache;
+  const r = await fetchRawJson(BILI_API + "/x/web-interface/nav",
+    { credentials: "omit" }, 15000, "Bilibili WBI 金鑰");
+  const img = r.data && r.data.data && r.data.data.wbi_img;
+  const imgKey = AiltBilibili.wbiKeyFromUrl(img && img.img_url);
+  const subKey = AiltBilibili.wbiKeyFromUrl(img && img.sub_url);
+  if (!imgKey || !subKey)
+    throw new Error(AiltBilibili.classifyBilibiliError(r.status,
+      r.data && r.data.code, r.data && r.data.message) +
+      "（取不到 WBI 簽名金鑰，未登入 nav 回 -101 屬正常，但應含 wbi_img）");
+  biliWbiCache = { imgKey, subKey, at: Date.now() };
+  return biliWbiCache;
+}
+async function bilibiliSearch(msg) {
+  if (typeof AiltBilibili === "undefined")
+    return { ok: false, error: "Bilibili 模組未載入。下一步：重新載入插件後再試，或開 Bilibili 搜尋頁。" };
+  const keyword = String((msg && msg.keyword) || "").trim();
+  const type = AiltBilibili.SEARCH_TYPES[msg && msg.searchType] ? msg.searchType : "video";
+  const orders = AiltBilibili.SEARCH_TYPES[type].orders.map((o) => o[0]);
+  const order = orders.includes(msg && msg.order) ? msg.order : orders[0];
+  const page = Math.max(1, parseInt(msg && msg.page, 10) || 1);
+  const fallbackUrl = AiltBilibili.searchPageUrl(type, keyword);
+  if (!keyword)
+    return { ok: false, error: "請先輸入關鍵字。", fallbackUrl, canFallback: false };
+  // 貼上 BV/av/ep/ss/直播/b23 連結時直接辨識，不送搜尋。
+  const parsed = AiltBilibili.parseBilibiliUrl(keyword);
+  if (parsed && parsed.kind !== "short" && /^(https?:\/\/|BV|av\d|ep\d|ss\d)/i.test(keyword)) {
+    return { ok: true, source: "link", sourceLabel: "連結辨識（未送搜尋）",
+      note: "已辨識：" + parsed.label + "。點結果開啟頁面，字幕翻譯會在播放頁自動啟動（有官方字幕請先開 CC）。",
+      results: [{ kind: parsed.kind, id: parsed.id, title: parsed.label,
+                  author: "", meta: parsed.url, url: parsed.url }],
+      page: 1, numPages: 1, hasNext: false, fallbackUrl };
+  }
+  try {
+    const keys = await biliWbiKeys();
+    const qs = AiltBilibili.encWbi(
+      { search_type: type, keyword, page, order }, keys.imgKey, keys.subKey);
+    const r = await fetchRawJson(
+      BILI_API + "/x/web-interface/wbi/search/type?" + qs,
+      { credentials: "omit" }, 15000, "Bilibili 搜尋");
+    const code = r.data && typeof r.data.code === "number" ? r.data.code : null;
+    if (!r.ok || code !== 0) {
+      if (r.status === 412 || code === -412 || code === -352) biliWbiCache = null;
+      return { ok: false,
+        error: AiltBilibili.classifyBilibiliError(r.status, code, r.data && r.data.message),
+        fallbackUrl, canFallback: true };
+    }
+    const data = r.data.data || {};
+    const results = AiltBilibili.parseSearchResults(type, data);
+    const numPages = Number(data.numPages) || (results.length ? page : 0);
+    return { ok: true, source: "bilibili-wbi",
+      sourceLabel: "Bilibili " + AiltBilibili.SEARCH_TYPES[type].label + "搜尋（WBI 簽名，未登入）",
+      note: "關鍵字已送到 Bilibili 搜尋（不帶登入 Cookie）。第 " + page + " 頁" +
+        (numPages ? "／共 " + numPages + " 頁" : "") +
+        "。點結果開啟頁面；地區／會員／付費內容以頁面顯示為準，插件不繞過。" +
+        (results.length ? "" : " 本頁無結果（番劇可能受地區限制回 0 筆，不代表不存在）；可換關鍵字或開 Bilibili 搜尋頁確認。"),
+      results, page, numPages, hasNext: page < numPages, fallbackUrl };
+  } catch (e) {
+    return { ok: false,
+      error: String(e && e.message || e) + " 下一步：確認網路後再試，或開 Bilibili 搜尋頁。",
+      fallbackUrl, canFallback: true };
+  }
+}
+async function bilibiliResolve(msg) {
+  if (typeof AiltBilibili === "undefined")
+    return { ok: false, error: "Bilibili 模組未載入。" };
+  const parsed = AiltBilibili.parseBilibiliUrl(msg && msg.url);
+  if (!parsed) return { ok: false, error: "無法辨識此連結（支援 BV/av/b23/多P/ep/ss/直播房間）。" };
+  if (parsed.kind !== "short") return { ok: true, parsed };
+  try {
+    const r = await fetch(parsed.url, { credentials: "omit", redirect: "follow" });
+    const target = AiltBilibili.parseBilibiliUrl(r.url);
+    if (!target || target.kind === "short")
+      return { ok: false, error: "b23 短連結解析後仍無法辨識目標（" + r.url + "）。下一步：直接在瀏覽器開啟該連結。" };
+    return { ok: true, parsed: target };
+  } catch (e) {
+    return { ok: false, error: "b23 短連結解析失敗：" + String(e && e.message || e) +
+      "。下一步：直接在瀏覽器開啟該連結，播放頁會自動辨識。" };
+  }
+}
+
+
 api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   (async () => {
     try {
@@ -1004,6 +1102,10 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         DIAG.last_latency_ms = Date.now() - t0;
         DIAG.last_latency_s = Math.round((Date.now() - t0) / 100) / 10;
         sendResponse({ ok: true, text, translated, ms: Date.now() - t0, backend: usedBackend, diagnostics: diagSnapshot() });
+      } else if (msg.type === "bilibiliSearch") {
+        sendResponse(await bilibiliSearch(msg));
+      } else if (msg.type === "bilibiliResolve") {
+        sendResponse(await bilibiliResolve(msg));
       } else if (msg.type === "twitchSearch") {
         sendResponse(await twitchSearch(s, msg));
       } else if (msg.type === "twitchAuthStatus") {
@@ -1029,5 +1131,5 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { toTraditional, maybeTraditional, DIAG, diagSnapshot, fetchJson, TRANSLATE_TIMEOUT_MS, STT_TIMEOUT_MS, recommendPath, backendOrder, backendReadyFor, DEFAULTS, PROVIDER_PRESETS, normalizeSettings, sanitizeExport, mergeImport, backendStatus, parseStreamText, listModels, testConnection, parseBatchJson, translateBatch, TWITCH_PUBLIC_CLIENT_ID, TWITCH_SCOPE, TWITCH_LOGIN_STEPS, maskSecret, twitchGqlBlocked, parseTwitchDirectory, parseTwitchUser, parseTwitchHelix, mergeTwitchResults, twitchDeviceBody, twitchDeviceTokenBody, twitchRefreshBody, classifyTwitchError, twitchSearchGuidance, twitchDirectorySearch, twitchSearch, twitchAuthStatus, twitchDeviceStart, twitchDevicePoll, twitchLogout };
+  module.exports = { toTraditional, maybeTraditional, DIAG, diagSnapshot, fetchJson, TRANSLATE_TIMEOUT_MS, STT_TIMEOUT_MS, recommendPath, backendOrder, backendReadyFor, DEFAULTS, PROVIDER_PRESETS, normalizeSettings, sanitizeExport, mergeImport, backendStatus, parseStreamText, listModels, testConnection, parseBatchJson, translateBatch, TWITCH_PUBLIC_CLIENT_ID, TWITCH_SCOPE, TWITCH_LOGIN_STEPS, maskSecret, twitchGqlBlocked, parseTwitchDirectory, parseTwitchUser, parseTwitchHelix, mergeTwitchResults, twitchDeviceBody, twitchDeviceTokenBody, twitchRefreshBody, classifyTwitchError, twitchSearchGuidance, twitchDirectorySearch, twitchSearch, bilibiliSearch, bilibiliResolve, twitchAuthStatus, twitchDeviceStart, twitchDevicePoll, twitchLogout };
 }

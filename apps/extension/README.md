@@ -1,11 +1,21 @@
 # 愛翻譯（AI 翻譯） — 瀏覽器插件版
 
-在 YouTube（youtube.com／m.youtube.com）與 Twitch 播放頁疊加即時翻譯字幕與公開直播聊天室翻譯，預設繁體中文、雙語可切、字體／背景可調，頁面上有浮動「譯」（字幕）與「聊」（聊天室）按鈕開關。
+在 YouTube（youtube.com／m.youtube.com）、Twitch 與 Bilibili（www／m／live／player.bilibili.com）播放頁疊加即時翻譯字幕，YouTube／Twitch 另有公開直播聊天室翻譯，預設繁體中文、雙語可切、字體／背景可調，頁面上有浮動「譯」（字幕）與「聊」（聊天室）按鈕開關。
 
 字幕來源優先序：
 
 1. 頁面既有字幕軌（讀取播放器字幕文字）→ 翻譯顯示。請先在播放器開啟 CC。
 2. 無字幕軌且模式為「自動」→ 用 `video.captureStream()` 擷取播放音訊，每約 5 秒切塊送後端辨識再翻譯。擷取失敗（DRM／瀏覽器限制）會顯示原因，不產生假字幕。
+
+## Bilibili 影片、翻譯字幕與搜尋（v0.7.0）
+
+- **權限增加（明示）**：content script 新增匹配 `www.bilibili.com`、`m.bilibili.com`、`live.bilibili.com`、`player.bilibili.com`（官方播放器嵌入）；host 權限新增 `https://api.bilibili.com/*`（WBI 搜尋）與 `https://b23.tv/*`（短連結解析）。瀏覽器升級插件時可能要求重新確認權限。
+- **字幕**：Bilibili 影片／直播／番劇頁優先讀頁面官方 CC／AI 字幕 DOM 翻譯疊加（請先在播放器開啟 CC／AI 字幕）；無字幕且模式為「自動」時，`video.captureStream()`／`mozCaptureStream()` 擷取播放音訊送既有後端 STT＋翻譯。**彈幕不會被誤認字幕**（danmaku/dm 元素排除）。字幕隱藏（「譯」按鈕／啟用開關）與雙語沿用既有設定；SPA 換影片／分 P／直播房間會自動重置。
+- **搜尋**：popup「搜尋」分頁選 Bilibili，影片／直播／番劇三類型，排序（影片：綜合／最多播放／最新發布／最多彈幕／最多收藏；直播：人氣／最新開播；番劇：綜合／最多播放）、下一頁、搜尋歷史（本機保存、可清除）。自寫最小 WBI 簽名（不用 GPL 函式庫），**關鍵字會送到 Bilibili**（api.bilibili.com，未登入查詢）。點結果開啟對應頁面。412／風控（-352 等）明示原因並給 Bilibili 搜尋頁備援，不偽造指紋、不繞風控、不產生假結果；番劇可能受地區限制回 0 筆（不代表不存在），介面會明講。
+- **連結解析**：BV／av／多 P（`?p=`）／ep／ss／md／直播房間／b23 短連結，搜尋框貼連結直接辨識開啟，播放頁狀態列顯示已辨識的影片。
+- **登入邊界**：不讀取／外傳 SESSDATA Cookie、不要求使用者貼 Cookie；搜尋請求不帶登入 Cookie（`credentials: "omit"`）。Bilibili 頁面本身已登入時，只用頁面顯示內容（字幕 DOM／播放音訊）。地區／會員／付費內容不繞過，看不到的內容插件也看不到。
+
+> v0.7.0（2026-12-21）Bilibili 同步：影片／直播／番劇搜尋（自寫 WBI 簽名、排序／下一頁／歷史、412 明示＋搜尋頁備援）、官方 CC/AI 字幕 DOM 優先翻譯、無字幕 captureStream 音訊送既有後端、彈幕排除、BV/av/b23/多P/ep/ss/直播連結解析、登入邊界明示。沙盒以插件實際程式碼實連 Bilibili 搜尋驗證：影片（綜合第 1 頁 20 筆、最多播放第 2 頁 20 筆）、直播（原神人氣 40 筆）、b23 短連結解析成功；番劇搜尋在沙盒地區回 0 筆（地區限制，介面明講、未假結果）。fixture 測試（MD5/WBI、連結解析、三類型結果解析、412 分類、彈幕排除、mock 搜尋不帶 Cookie）全過。**真實 Bilibili 頁面字幕 DOM 選擇器、captureStream 音訊、player 嵌入、手機 Firefox 未在真瀏覽器驗證，待使用者實測**（字幕抓不到時會自動改音訊辨識，狀態列會明講走哪條路）。XPI 未簽章（見安裝說明）。
 
 ## Twitch 搜尋＋官方登入（v0.6.0，同步 Android v1.6.15 語意）
 
@@ -87,13 +97,13 @@ Release 附 `AITranslator-extension-v<版號>.zip`（Chrome 系桌面開發者�
 2. 選一條路徑：Windows 本地版填區網位址與 token（可按「測試 Windows 本地版位址」）；雲端／本機相容服務先選供應商範本按「套用」（OpenAI 相容／OpenRouter／Ollama／LM Studio），再填金鑰。辨識、翻譯、視覺 OCR 可分開模型，模型可按「取得模型清單」選或手填。Ollama／LM Studio 一般無語音辨識端點，辨識請用字幕軌或本地版。
 3. 按「連線測試」看分項結果（位址／金鑰／模型）；雲端只查 `/models` 清單、不實際翻譯，避免測試產生費用，模型不在清單可能是別名。
 4. 變更自動儲存並立即生效（影片頁下一句起套用）；按「儲存設定」時瀏覽器可能要求授權存取端點網域，請允許。
-5. 回到 YouTube／Twitch 直播頁開始播放；有字幕軌請開 CC。
+5. 回到 YouTube／Twitch／Bilibili 播放頁開始播放；有字幕軌請開 CC（Bilibili 官方 CC/AI 字幕優先）。
 
 設定可匯出 JSON 備份（不含金鑰／token）、匯入還原（不覆寫目前金鑰）；「恢復預設」保留金鑰。
 
 ## 疑難排解
 
-- **沒有字幕層**：確認在 youtube.com／m.youtube.com／twitch.tv 播放頁，且插件已啟用；重新整理頁面。
+- **沒有字幕層**：確認在 youtube.com／m.youtube.com／twitch.tv／bilibili.com（www/m/live/player）播放頁，且插件已啟用；重新整理頁面。
 - **顯示「尚未設定後端」**：照上面設定後端；插件本身不含模型，也不能連 Muse。
 - **顯示「擷取不到音訊軌」**：該站或瀏覽器禁止擷取（DRM／政策限制），改看有字幕軌的直播，或用 Windows 本地版抓音訊、手機開區網頁面看字幕。
 - **翻譯一直失敗**：看狀態列錯誤訊息；檢查金鑰、模型名稱、端點是否 OpenAI 相容、手機與電腦是否同一區網（本地版模式）。
@@ -122,4 +132,4 @@ Release 附 `AITranslator-extension-v<版號>.zip`（Chrome 系桌面開發者�
 - 雲端設定：供應商範本、辨識／翻譯／視覺 OCR 分開模型、`/models` 清單或手填、備援順序／逾時／重試／溫度／串流、分項連線測試、費用隱私提示；金鑰遮罩只存插件、匯出不含金鑰。
 - 本地設定：推薦理由、Windows 本地／Ollama 位址測試、已設定後端狀態；變更自動儲存立即生效。
 
-待實測：v0.6.0 真實 Client ID device code 授權與 Helix 真搜尋／下一頁、目錄備援真瀏覽器搜尋、token 過期自動更新與登出撤銷；v0.5.0 三狀態／重播跟隨與 seek、發言填框送出、搜尋頁結果讀取、全螢幕疊加真頁面；v0.4.0 聊天翻譯真頁面（Edge／Firefox 開 YouTube／Twitch 直播、聊天欄開啟、會員限定提示、全螢幕、手機 Firefox、DOM 改版後選擇器）、桌面 Edge 載入、popup 三入口、文字／圖片／語音對話、手機 Firefox（AMO 簽章/自訂集合）實際安裝、真實字幕軌擷取與 `captureStream` 音訊、真實後端（自備金鑰或本地版區網）延遲與品質、v0.3.1 範本套用／模型清單／分項測試／匯出匯入／自動儲存即時生效、各供應商（OpenRouter／Ollama／LM Studio）真實連線與串流相容性。以上未真機驗證前不宣稱已可用。
+待實測：v0.7.0 真實 Bilibili 頁面（影片／直播／番劇官方字幕 DOM、無字幕 captureStream 音訊、彈幕不誤認、SPA 換片重置、player 嵌入、搜尋真瀏覽器 412 備援與歷史、手機 Firefox）；v0.6.0 真實 Client ID device code 授權與 Helix 真搜尋／下一頁、目錄備援真瀏覽器搜尋、token 過期自動更新與登出撤銷；v0.5.0 三狀態／重播跟隨與 seek、發言填框送出、搜尋頁結果讀取、全螢幕疊加真頁面；v0.4.0 聊天翻譯真頁面（Edge／Firefox 開 YouTube／Twitch 直播、聊天欄開啟、會員限定提示、全螢幕、手機 Firefox、DOM 改版後選擇器）、桌面 Edge 載入、popup 三入口、文字／圖片／語音對話、手機 Firefox（AMO 簽章/自訂集合）實際安裝、真實字幕軌擷取與 `captureStream` 音訊、真實後端（自備金鑰或本地版區網）延遲與品質、v0.3.1 範本套用／模型清單／分項測試／匯出匯入／自動儲存即時生效、各供應商（OpenRouter／Ollama／LM Studio）真實連線與串流相容性。以上未真機驗證前不宣稱已可用。

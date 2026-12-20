@@ -5,7 +5,7 @@ for(const[v,t]of LANGS){const o=document.createElement("option");o.value=v;o.tex
 let settings={};
 async function load(){const got=await api.storage.local.get("settings");settings=Object.assign({enabled:true,bilingual:true,targetLang:"zh-TW",backend:"none"},got.settings||{});render();
 const r=await new Promise((res)=>{const p=api.runtime.sendMessage({type:"recommend"},res);if(p&&p.catch)p.catch(()=>res(null));});
-const rec=r&&r.recommend;const st=r&&r.status;const confList=st?[st.local.configured?"本地版":null,st.openai.configured?"雲端/本機相容":null].filter(Boolean):[];const conf=st?("\n已設定："+(confList.length?confList.join("＋"):"無")):"";$("status").textContent=rec?"推薦路徑："+rec.label+"\n"+rec.reason+conf+"\n下一步：開啟 YouTube／Twitch 影片，有字幕軌請開 CC。":"尚未設定後端：點下方設定，選本地版或雲端。插件不能連 Muse。";}
+const rec=r&&r.recommend;const st=r&&r.status;const confList=st?[st.local.configured?"本地版":null,st.openai.configured?"雲端/本機相容":null].filter(Boolean):[];const conf=st?("\n已設定："+(confList.length?confList.join("＋"):"無")):"";$("status").textContent=rec?"推薦路徑："+rec.label+"\n"+rec.reason+conf+"\n下一步：開啟 YouTube／Twitch／Bilibili 影片，有字幕軌請開 CC（Bilibili 官方 CC/AI 字幕優先，無字幕擷取播放音訊）。":"尚未設定後端：點下方設定，選本地版或雲端。插件不能連 Muse。";}
 function render(){$("enabledBtn").textContent=settings.enabled?"字幕翻譯：開啟中（點按關閉）":"字幕翻譯：已關閉（點按開啟）";$("enabledBtn").classList.toggle("off",!settings.enabled);$("bilingual").checked=!!settings.bilingual;$("targetLang").value=settings.targetLang;}
 async function save(patch){const got=await api.storage.local.get("settings");settings=Object.assign({},got.settings||{},patch);await api.storage.local.set({settings});render();}
 document.querySelectorAll(".tabs button").forEach((b)=>b.addEventListener("click",()=>{document.querySelectorAll(".tabs button").forEach((x)=>x.classList.toggle("on",x===b));for(const t of["video","text","voice","search"])$("tab-"+t).classList.toggle("hidden",t!==b.dataset.tab);}));
@@ -26,6 +26,7 @@ load();
 try{$("ver").textContent="v"+api.runtime.getManifest().version;}catch(e){}
 function buildSearchUrl(platform,query,liveOnly){const q=encodeURIComponent(String(query||"").trim());if(!q)return "";
 if(platform==="twitch")return "https://www.twitch.tv/search?term="+q;
+if(platform==="bilibili"&&typeof AiltBilibili!=="undefined")return AiltBilibili.searchPageUrl($("biliType").value,String(query||"").trim());
 return "https://www.youtube.com/results?search_query="+q+(liveOnly?"&sp=EgJAAQ%3D%3D":"");}
 api.storage.local.get("settings").then((got)=>{const s=(got&&got.settings)||{};$("searchLive").checked=s.searchLiveOnly!==false;}).catch(()=>{});
 $("searchOpen").addEventListener("click",async()=>{const q=$("searchQ").value.trim();const liveOnly=$("searchLive").checked;
@@ -91,3 +92,101 @@ $("searchNext").addEventListener("click",()=>runTwitchSearch(false,true));
 $("searchDirectory").addEventListener("click",()=>runTwitchSearch(true,false));
 $("searchPlatform").addEventListener("change",refreshTwitchGuidance);
 refreshTwitchGuidance();
+
+
+// v0.7.0 Bilibili 搜尋：影片/直播/番劇、排序、下一頁、歷史；
+// 關鍵字送 Bilibili（WBI 簽名、未登入、不讀 SESSDATA），412 明示＋搜尋頁備援。
+let biliPage=1,biliFallbackUrl="";
+function biliOrders(){const t=$("biliType").value;const sel=$("biliOrder");sel.innerHTML="";
+  const orders=(typeof AiltBilibili!=="undefined"&&AiltBilibili.SEARCH_TYPES[t])?AiltBilibili.SEARCH_TYPES[t].orders:[["totalrank","綜合排序"]];
+  for(const[v,label]of orders){const o=document.createElement("option");o.value=v;o.textContent=label;sel.appendChild(o);}}
+async function biliHistoryRender(){
+  const got=await api.storage.local.get("bilibiliSearchHistory");
+  const hist=(got&&got.bilibiliSearchHistory)||[];
+  const box=$("biliHistory");box.innerHTML="";
+  if(!hist.length)return;
+  const head=document.createElement("div");head.style.cssText="font-size:13px;color:#555";
+  head.textContent="搜尋歷史（點按重搜）：";box.appendChild(head);
+  for(const h of hist.slice(0,8)){
+    const b=document.createElement("button");
+    b.style.cssText="display:inline-block;margin:4px 4px 0 0;padding:6px 10px;border:1px solid #ccc;border-radius:999px;background:#fff;cursor:pointer;font-size:13px";
+    b.textContent=h.keyword+"（"+({video:"影片",live_room:"直播",media_bangumi:"番劇"}[h.type]||h.type)+"）";
+    b.addEventListener("click",()=>{$("searchQ").value=h.keyword;$("biliType").value=h.type;biliOrders();runBilibiliSearch(1);});
+    box.appendChild(b);
+  }
+  const clr=document.createElement("button");
+  clr.style.cssText="display:inline-block;margin:4px 0 0 4px;padding:6px 10px;border:1px solid #ccc;border-radius:999px;background:#fff;cursor:pointer;font-size:13px";
+  clr.textContent="清除歷史";
+  clr.addEventListener("click",async()=>{await api.storage.local.set({bilibiliSearchHistory:[]});biliHistoryRender();});
+  box.appendChild(clr);
+}
+async function biliHistoryAdd(keyword,type){
+  const got=await api.storage.local.get("bilibiliSearchHistory");
+  let hist=((got&&got.bilibiliSearchHistory)||[]).filter((h)=>!(h.keyword===keyword&&h.type===type));
+  hist.unshift({keyword,type,at:Date.now()});hist=hist.slice(0,20);
+  await api.storage.local.set({bilibiliSearchHistory:hist});biliHistoryRender();
+}
+function renderBilibiliResults(r){
+  const box=$("searchResults");box.innerHTML="";
+  $("biliNext").style.display=(r&&r.ok&&r.hasNext)?"block":"none";
+  biliFallbackUrl=(r&&r.fallbackUrl)||"";
+  $("biliFallback").style.display=(r&&r.canFallback&&biliFallbackUrl)?"block":"none";
+  if(!r){box.textContent="搜尋無回應。下一步：確認網路後再試，或開 Bilibili 搜尋頁。";return;}
+  if(!r.ok){box.textContent="搜尋失敗："+(r.error||"未知錯誤");return;}
+  const head=document.createElement("div");
+  head.style.cssText="font-size:13px;background:#eef4ff;border-radius:8px;padding:10px;white-space:pre-wrap";
+  head.textContent="來源："+r.sourceLabel+"\n"+r.note;box.appendChild(head);
+  if(!r.results||!r.results.length){
+    const d=document.createElement("div");d.style.cssText="font-size:13px;padding:10px";
+    d.textContent="沒有結果（番劇可能受地區限制）。下一步：換關鍵字、換類型，或開 Bilibili 搜尋頁確認。";
+    box.appendChild(d);return;
+  }
+  for(const it of r.results){
+    const b=document.createElement("button");
+    b.style.cssText="display:block;width:100%;text-align:left;padding:10px;margin-top:6px;border:1px solid #ccc;border-radius:8px;background:#fff;cursor:pointer;font-size:14px;white-space:pre-wrap";
+    b.textContent=it.title+(it.author?"\n"+it.author:"")+(it.meta?"\n"+it.meta:"")+"\n"+it.url;
+    b.addEventListener("click",()=>window.open(it.url,"_blank"));
+    box.appendChild(b);
+  }
+}
+async function runBilibiliSearch(page){
+  const q=$("searchQ").value.trim();const type=$("biliType").value;const order=$("biliOrder").value;
+  if(!q){$("searchResults").textContent="請先輸入關鍵字，或貼 BV/av/ep/ss/直播/b23 連結。";return;}
+  biliPage=page||1;
+  // b23 短連結先解析成目標再開頁，不送搜尋。
+  if(typeof AiltBilibili!=="undefined"){
+    const parsed=AiltBilibili.parseBilibiliUrl(q);
+    if(parsed&&parsed.kind==="short"){
+      $("searchResults").textContent="解析 b23 短連結中…";
+      const rr=await sendMsg({type:"bilibiliResolve",url:q});
+      if(rr&&rr.ok){renderBilibiliResults({ok:true,sourceLabel:"b23 短連結解析",
+        note:"已解析："+rr.parsed.label+"。點結果開啟頁面。",
+        results:[{title:rr.parsed.label,author:"",meta:"",url:rr.parsed.url}],
+        hasNext:false,fallbackUrl:""});}
+      else{$("searchResults").textContent="解析失敗："+((rr&&rr.error)||"無回應");}
+      return;
+    }
+  }
+  $("searchResults").textContent="搜尋 Bilibili 中…（關鍵字送到 Bilibili，未登入查詢）";
+  const r=await sendMsg({type:"bilibiliSearch",keyword:q,searchType:type,order,page:biliPage});
+  if(r&&r.ok&&r.source!=="link")biliHistoryAdd(q,type);
+  renderBilibiliResults(r);
+}
+function refreshSearchPlatform(){
+  const platform=$("searchPlatform").value;const isBili=platform==="bilibili";
+  $("biliControls").classList.toggle("hidden",!isBili);
+  $("searchTwitch").style.display=isBili?"none":"";
+  $("searchLive").closest("label").style.display=isBili?"none":"";
+  $("searchGuidance").style.display=isBili?"none":"";
+  if(isBili){biliOrders();biliHistoryRender();
+    $("searchNote").textContent="Bilibili：上方搜尋（影片/直播/番劇、排序、下一頁、歷史），或「開啟平台搜尋頁」開 Bilibili 搜尋頁。貼 BV/av/多P/ep/ss/直播/b23 連結可直接辨識開啟。";}
+  else{$("biliNext").style.display="none";$("biliFallback").style.display="none";
+    $("searchNote").textContent="搜尋三路、來源明講：①頁面 DOM（主路徑）：開啟平台自己的搜尋頁（YouTube 帶直播篩選參數；Twitch 請在搜尋頁點「直播」分頁），再點「聊」→「搜尋直播」→「讀本頁搜尋結果」。②Twitch 免金鑰公開目錄備援：精確頻道／分類＋熱門與中・日・英・韓目錄過濾，非全站搜尋。③Twitch 官方登入後走 Helix 完整搜尋（設定頁照 5 步自建 Client ID 登入）。";
+    refreshTwitchGuidance();}
+}
+$("searchBilibili").addEventListener("click",()=>runBilibiliSearch(1));
+$("biliNext").addEventListener("click",()=>runBilibiliSearch(biliPage+1));
+$("biliFallback").addEventListener("click",()=>{if(biliFallbackUrl)window.open(biliFallbackUrl,"_blank");});
+$("biliType").addEventListener("change",biliOrders);
+$("searchPlatform").addEventListener("change",refreshSearchPlatform);
+refreshSearchPlatform();

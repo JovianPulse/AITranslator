@@ -1,10 +1,17 @@
-// 愛翻譯（AI 翻譯） — content script（YouTube / Twitch）
+// 愛翻譯（AI 翻譯） — content script（YouTube / Twitch / Bilibili）
 // 來源優先序：1) 頁面既有字幕 DOM 文字 → 翻譯；2) 無字幕且模式 auto →
 // video.captureStream() 擷取播放音訊，MediaRecorder 每約 5 秒切塊送後端辨識+翻譯。
 // 只處理使用者正在播放的公開影片；不自動化登入、不繞 DRM/付費牆、不讀帳號資料。
 "use strict";
 (function () {
-  if (window.top !== window.self) return; // 聊天 iframe 只跑 chat.js 解析，不疊字幕 UI
+  const host = location.hostname;
+  const isBilibili = /(^|\.)bilibili\.com$/i.test(host);
+  const bili = (typeof AiltBilibili !== "undefined") ? AiltBilibili : null;
+  // 聊天 iframe 只跑 chat.js 解析，不疊字幕 UI；Bilibili 官方播放器嵌入
+  // （player.bilibili.com）例外，允許在嵌入播放器內疊字幕。
+  if (window.top !== window.self && host !== "player.bilibili.com") return;
+  let biliParsed = isBilibili && bili ? bili.parseBilibiliUrl(location.href) : null;
+  let lastHref = location.href;
   const api = (typeof browser !== "undefined") ? browser : chrome;
   let settings = null;
   let overlay, lineOrig, lineTrans, statusEl, toggleBtn;
@@ -67,7 +74,7 @@
     toggleBtn.id = "ailt-toggle";
     toggleBtn.type = "button";
     toggleBtn.textContent = "譯";
-    toggleBtn.title = "AI 翻譯字幕開關";
+    toggleBtn.title = "AI 翻譯字幕開關" + (isBilibili && bili ? "｜" + bili.LOGIN_BOUNDARY : "");
     toggleBtn.addEventListener("click", () => {
       const on = overlay.style.display !== "none";
       overlay.style.display = on ? "none" : "";
@@ -102,7 +109,7 @@
       if (r.ok) {
         showLines(current, r.translated);
         diag.last_latency_ms = r.ms; diag.last_latency_s = Math.round(r.ms / 100) / 10;
-        setStatus("字幕軌翻譯・後端 " + r.backend + "・延遲約 " + diag.last_latency_s + " 秒｜" + diagSummary());
+        setStatus((isBilibili ? "Bilibili 官方字幕（CC/AI）翻譯" : "字幕軌翻譯") + "・後端 " + r.backend + "・延遲約 " + diag.last_latency_s + " 秒｜" + diagSummary());
       } else {
         if (r.timeout) diag.translate_timeouts += 1;
         diag.last_error = r.error;
@@ -116,6 +123,21 @@
   }
 
   function readCaptionDOM() {
+    if (isBilibili) {
+      // Bilibili 官方 CC/AI 字幕 DOM 優先；彈幕（danmaku/dm）絕不誤認字幕。
+      if (!bili) return "";
+      const candidates = [];
+      for (const sel of bili.CAPTION_SELECTORS) {
+        for (const n of document.querySelectorAll(sel)) {
+          candidates.push({ text: n.textContent || "",
+            className: n.className || "",
+            inDanmaku: !!(n.closest && n.closest(bili.DANMAKU_SELECTORS.join(","))) });
+        }
+        const t = bili.pickCaptionText(candidates);
+        if (t) return t;
+      }
+      return "";
+    }
     // YouTube 播放器字幕；Twitch 字幕覆蓋層（class 名可能隨改版變動，抓不到就走音訊）
     const sels = [
       ".ytp-caption-segment",
@@ -215,7 +237,7 @@
     recordStartedAt = Date.now();
     diag.stt_status = diag.model_status = "擷取音訊辨識中";
     startRmsMeter(audioOnly);
-    setStatus("無字幕軌，改擷取播放音訊辨識中（每約 5 秒一塊，平行處理）…｜" + diagSummary());
+    setStatus((isBilibili ? "Bilibili 無官方字幕，改擷取播放音訊辨識中" : "無字幕軌，改擷取播放音訊辨識中") + "（每約 5 秒一塊，平行處理）…｜" + diagSummary());
     recorder.ondataavailable = (ev) => { if (ev.data && ev.data.size) sendChunk(ev.data); };
     recorder.onerror = (ev) => setStatus("錄音錯誤：" + (ev.error && ev.error.message || "未知"));
     // 每 5 秒停一次再重啟，確保每塊是完整可解碼的檔案
@@ -241,13 +263,19 @@
 
   function maybeStartAudio() {
     if (!settings || !settings.enabled) return;
-    if (settings.mode === "captionsOnly") { setStatus("只翻既有字幕軌模式：等待頁面字幕出現（請先在播放器開啟 CC）。"); return; }
+    if (settings.mode === "captionsOnly") { setStatus("只翻既有字幕軌模式：等待頁面字幕出現（請先在播放器開啟 CC" + (isBilibili ? "／AI 字幕" : "") + "）。"); return; }
     if (!settings.backendReady) { setStatus("尚未設定後端：點插件圖示→設定，填 OpenAI 相容端點金鑰或 Windows 本地版位址。未設定前不會產生字幕。"); return; }
     const video = document.querySelector("video");
-    if (!video) { setStatus("找不到播放器，請先開始播放。"); return; }
+    if (!video) { setStatus(isBilibili
+      ? "Bilibili：" + (biliParsed ? "已辨識 " + biliParsed.label + "，" : "尚未辨識影片（支援 BV/av/多P/ep/ss/直播房間），") +
+        "找不到播放器，請開影片／直播／番劇頁並開始播放。" + (bili ? bili.LOGIN_BOUNDARY : "")
+      : "找不到播放器，請先開始播放。"); return; }
     // 先給字幕軌 8 秒機會；有字幕就不用擷取音訊
     if (Date.now() - startedAt < 8000 && !captionSeenAt) {
-      setStatus("偵測字幕軌中…（請確認播放器 CC 已開啟）");
+      setStatus(isBilibili
+        ? "Bilibili" + (biliParsed ? " " + biliParsed.label : "") +
+          "：偵測官方字幕中…（請確認播放器 CC／AI 字幕已開啟；無字幕將改擷取播放音訊辨識，彈幕不會被當字幕）"
+        : "偵測字幕軌中…（請確認播放器 CC 已開啟）");
       setTimeout(maybeStartAudio, 2000);
       return;
     }
@@ -266,11 +294,23 @@
       const text = readCaptionDOM();
       if (text) {
         captionSeenAt = Date.now();
-        if (recording) { stopRecording(); setStatus("偵測到字幕軌，改用字幕翻譯。"); }
+        if (recording) { stopRecording(); setStatus(isBilibili ? "偵測到 Bilibili 官方字幕，改用字幕翻譯（停止音訊擷取）。" : "偵測到字幕軌，改用字幕翻譯。"); }
         translateCaption(text);
       }
     });
     observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+
+    if (isBilibili) {
+      // Bilibili 為 SPA：換影片/分P/直播房間時重置字幕與音訊擷取。
+      setInterval(() => {
+        if (location.href === lastHref) return;
+        lastHref = location.href;
+        biliParsed = bili ? bili.parseBilibiliUrl(location.href) : null;
+        lastCaption = ""; pendingCaption = ""; captionSeenAt = 0;
+        startedAt = Date.now(); showLines("", "");
+        stopRecording(); maybeStartAudio();
+      }, 1000);
+    }
 
     api.storage.onChanged.addListener(async () => {
       const r2 = await send({ type: "getSettings" });
