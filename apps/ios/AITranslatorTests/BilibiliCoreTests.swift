@@ -90,7 +90,7 @@ final class BilibiliCoreTests: XCTestCase {
             BilibiliCore.embedURL(bvid: "BV1xx411c7mD", aid: nil,
                                   cid: 62131, page: 1, danmaku: true),
             "https://player.bilibili.com/player.html"
-                + "?bvid=BV1xx411c7mD&cid=62131&page=1&danmaku=1&autoplay=0")
+                + "?isOutside=true&bvid=BV1xx411c7mD&cid=62131&p=1&danmaku=1&autoplay=0")
         // 官方分享碼格式：aid＋bvid＋cid＋page 一併帶
         XCTAssertEqual(
             BilibiliCore.embedURL(bvid: "BV19AngzXEaF",
@@ -98,13 +98,14 @@ final class BilibiliCoreTests: XCTestCase {
                                   cid: 32650169373, page: 1,
                                   danmaku: true),
             "https://player.bilibili.com/player.html"
-                + "?aid=115270228117861&bvid=BV19AngzXEaF"
-                + "&cid=32650169373&page=1&danmaku=1&autoplay=0")
+                + "?isOutside=true&aid=115270228117861"
+                + "&bvid=BV19AngzXEaF&cid=32650169373&p=1"
+                + "&danmaku=1&autoplay=0")
         XCTAssertEqual(
             BilibiliCore.embedURL(bvid: nil, aid: 170001, cid: nil,
                                   page: 2, danmaku: false),
             "https://player.bilibili.com/player.html"
-                + "?aid=170001&page=2&danmaku=0&autoplay=0")
+                + "?isOutside=true&aid=170001&p=2&danmaku=0&autoplay=0")
         XCTAssertNil(BilibiliCore.embedURL(bvid: nil, aid: nil,
                                            cid: 1, page: 1,
                                            danmaku: true))

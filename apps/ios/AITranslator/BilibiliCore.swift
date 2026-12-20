@@ -147,14 +147,14 @@ public enum BilibiliCore {
         // 多少）；只帶 bvid 時外鏈播放器在部分影片會顯示「視頻
         // 連結失效」錯誤頁，cid 必須是該分 P 的 cid（由 view API
         // pages 對應取得，不可拿其他 P／其他影片的 cid）。
-        var params: [String] = []
+        var params: [String] = ["isOutside=true"]
         if let aid = aid, aid > 0 { params.append("aid=\(aid)") }
         if let bvid = bvid, !bvid.isEmpty {
             params.append("bvid=\(bvid)")
         }
         if params.isEmpty { return nil }
         if let cid = cid, cid > 0 { params.append("cid=\(cid)") }
-        params.append("page=\(max(1, page))")
+        params.append("p=\(max(1, page))")
         params.append("danmaku=\(danmaku ? 1 : 0)")
         params.append("autoplay=0")
         return "https://player.bilibili.com/player.html?"
@@ -603,7 +603,7 @@ public enum BilibiliCore {
             // 失效…」錯誤頁。不是影片失效，是禁止外鏈嵌入。
             return .init(kind: .blocked, message:
                 "這支影片在 Bilibili 主站可正常播放，但 UP 主設定"
-                + "禁止轉載（no_reprint），官方外鏈播放器不允許嵌入，"
+                + "禁止轉載（no_reprint），UP 主禁止轉載，嵌入播放器無法播放，"
                 + "硬載只會顯示「視頻連結失效」錯誤頁，故不載入。"
                 + "下一步：按「在 Bilibili 開啟」在官方 App／網頁"
                 + "觀看；字幕辨識不啟動，避免無聲幻覺字幕。App 不繞"
