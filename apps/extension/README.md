@@ -17,6 +17,16 @@
 
 > v0.7.0（2026-12-21）Bilibili 同步：影片／直播／番劇搜尋（自寫 WBI 簽名、排序／下一頁／歷史、412 明示＋搜尋頁備援）、官方 CC/AI 字幕 DOM 優先翻譯、無字幕 captureStream 音訊送既有後端、彈幕排除、BV/av/b23/多P/ep/ss/直播連結解析、登入邊界明示。沙盒以插件實際程式碼實連 Bilibili 搜尋驗證：影片（綜合第 1 頁 20 筆、最多播放第 2 頁 20 筆）、直播（原神人氣 40 筆）、b23 短連結解析成功；番劇搜尋在沙盒地區回 0 筆（地區限制，介面明講、未假結果）。fixture 測試（MD5/WBI、連結解析、三類型結果解析、412 分類、彈幕排除、mock 搜尋不帶 Cookie）全過。**真實 Bilibili 頁面字幕 DOM 選擇器、captureStream 音訊、player 嵌入、手機 Firefox 未在真瀏覽器驗證，待使用者實測**（字幕抓不到時會自動改音訊辨識，狀態列會明講走哪條路）。XPI 未簽章（見安裝說明）。
 
+### 評估記錄：Bilibili Index-Translate 免費公開 API（2026-12-21，未加入範本）
+
+使用者問 B 站 AI 翻譯能否外部使用。Bilibili 官方開源 Index-Translate 有免費公開 OpenAI 相容 API `https://index-translate.bilibili.com/v1`（模型 `Index-Translate-35B-A3B`，範例無 API key）。低量實測結果：
+
+- `GET /v1/models` 免金鑰回 200，含 `Index-Translate-35B-A3B`／2B／9B 等；`POST /v1/chat/completions` 免金鑰翻譯成功（日文→繁中品質正常，延遲約 0.9–7.7 秒，字幕即時翻譯偏慢、接近插件 10 秒翻譯逾時）。
+- **關鍵限制**：帶 `Origin: https://www.bilibili.com` 或一般 https 網站 Origin 時成功且回 `Access-Control-Allow-Origin: *`；但帶插件 Origin（`chrome-extension://…`／`moz-extension://…`）時被 Bilibili WAF 回 **412**（2/2）。插件 background／popup 的 fetch 正是送插件 Origin 且無法移除（瀏覽器禁止改 Origin），所以直接做成供應商範本在真瀏覽器很可能被擋、等於假功能。沙盒模擬 Origin 驗證，尚未真瀏覽器實測。
+- 用 declarativeNetRequest 移除 Origin 可繞過此 412，但屬繞風控且需新增權限，不做。經 content script 以頁面 https Origin 代打在技術上可能（CORS 為 `*`、不需新增 host 權限），但只在支援頁面開啟時可用、popup 文字翻譯無頁面可代打，且未真瀏覽器驗證；列為未來選項，不在本版實作。
+- **結論：本版不加入範本、不設預設**，只記錄評估。使用者自行在「自訂 OpenAI 相容端點」填此位址大概率同樣遇到 412，不建議。若未來官方開放插件 Origin 或完成 content script 代打真機驗證，再以可選範本加入（免金鑰、文字會送 Bilibili、免費公開 API 非 SLA、失敗退回既有後端）。
+- 注意：此 API 只是文字翻譯模型，**不能取得 Bilibili 站內 AI 字幕或影片音訊**；站內字幕仍靠播放頁字幕 DOM、無字幕靠擷取播放音訊送後端辨識（見上）。
+
 ## Twitch 搜尋＋官方登入（v0.6.0，同步 Android v1.6.15 語意）
 
 搜尋三路、來源永遠明講、不假裝：
