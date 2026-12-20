@@ -7,7 +7,7 @@
 
 | 版本 | 目錄 | 狀態 |
 |---|---|---|
-| Android App | `apps/android/` | v1.6.10：通用版 APK（含 arm64-v8a、armeabi-v7a、x86、x86_64 四種 ABI，功能同 v1.6.9，APK 由 29,204,956 bytes 增至約 98MB，見下方「注意」）；v1.6.9：YouTube＋Twitch 公開直播聊天室翻譯（免登入免金鑰，見下方專節）；v1.6.8：對話／語音／畫面・截圖・文字翻譯不用直播連結（進入不顯示連結欄位／播放器／貼連結步驟，語音啟動不再被「先貼上直播連結」擋下）；v1.6.7：本地/雲端模型設定優化（供應商範本、辨識/翻譯/OCR 分開模型、GET /models 清單、逾時/重試/溫度/串流、備援順序、分項連線測試、用量估算、設定匯出入不含金鑰、恢復預設）＋四大功能入口（影片即時翻譯→對話翻譯→語音翻譯→畫面・截圖・文字翻譯 OCR）＋直觀三步流程（貼連結→開始翻譯→看字幕）、推薦模型一鍵下載、進階設定收合；三模式（內部音訊／麥克風／本地後端串流）＋CPU ONNX 辨識（SenseVoice 預設・Moonshine Base JA・Streaming Zipformer 八語）＋ML Kit 翻譯＋硬體檢測建議 |
+| Android App | `apps/android/` | v1.6.10：通用版 APK（含 arm64-v8a、armeabi-v7a、x86、x86_64 四種 ABI，功能同 v1.6.9，APK 由 29,204,956 bytes 增至 98,551,358 bytes，見下方「注意」）；v1.6.9：YouTube＋Twitch 公開直播聊天室翻譯（免登入免金鑰，見下方專節）；v1.6.8：對話／語音／畫面・截圖・文字翻譯不用直播連結（進入不顯示連結欄位／播放器／貼連結步驟，語音啟動不再被「先貼上直播連結」擋下）；v1.6.7：本地/雲端模型設定優化（供應商範本、辨識/翻譯/OCR 分開模型、GET /models 清單、逾時/重試/溫度/串流、備援順序、分項連線測試、用量估算、設定匯出入不含金鑰、恢復預設）＋四大功能入口（影片即時翻譯→對話翻譯→語音翻譯→畫面・截圖・文字翻譯 OCR）＋直觀三步流程（貼連結→開始翻譯→看字幕）、推薦模型一鍵下載、進階設定收合；三模式（內部音訊／麥克風／本地後端串流）＋CPU ONNX 辨識（SenseVoice 預設・Moonshine Base JA・Streaming Zipformer 八語）＋ML Kit 翻譯＋硬體檢測建議 |
 | Windows 本地版 | `apps/windows/` | v1.6.0：YouTube＋Twitch 公開直播聊天室翻譯；v1.5.0 四入口、本地/雲端模型設定、yt-dlp/ffmpeg 抓串流 |
 | 瀏覽器插件 | `apps/extension/` | v0.4.0：YouTube＋Twitch 公開直播聊天室翻譯；頁面字幕/captureStream 切塊送後端；本地/雲端模型設定優化（XPI 未簽章） |
 | Muse 空間版 | `apps/space/` | 待上傳：規格與匯出（沙盒無法擷取嵌入播放器音訊） |
@@ -129,8 +129,8 @@ debug 簽章 prerelease 測試版並明示，非正式版，安裝前需解除�
 x86_64 四種 ABI（已解包驗證 ML Kit translate 17.0.3、ML Kit OCR
 text-recognition-bundled-common 16.0.0、sherpa-onnx v1.13.5/ONNX Runtime
 三組原生依賴皆提供四種 ABI 的 .so；OCR 各 script AAR 本身無 .so）。
-代價是 APK 由 v1.6.9（僅 arm64-v8a）29,204,956 bytes 增至約 98MB
-（精確大小以 Release 資產與 Release 說明所列為準）。
+代價是 APK 由 v1.6.9（僅 arm64-v8a）29,204,956 bytes 增至
+98,551,358 bytes（約 3.37 倍；Release 資產實測大小）。
 32 位元（armeabi-v7a/x86）與 x86_64 裝置/模擬器實裝尚未真機驗證。
 
 ## 目錄分類（monorepo）
