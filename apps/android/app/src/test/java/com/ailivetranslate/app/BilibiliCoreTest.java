@@ -283,7 +283,7 @@ public class BilibiliCoreTest {
         assertTrue(v.message.contains("禁止轉載"));
         assertTrue(v.message.contains("在 Bilibili 開啟"));
         r.p = 2;
-        assertEquals("https://www.bilibili.com/video/BV19AngzXEaF/?p=2",
+        assertEquals("https://www.bilibili.com/video/BV19AngzXEaF?p=2",
                 BilibiliCore.officialPageUrl(r));
         // 允許轉載 → 嵌入
         JSONObject ok = new JSONObject("{\"code\":0,\"data\":{"
