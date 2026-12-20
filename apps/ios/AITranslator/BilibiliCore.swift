@@ -368,6 +368,7 @@ public enum BilibiliCore {
                 item.id = "https://live.bilibili.com/\(roomId)"
                 item.title = stripTags(str(r["title"]))
                 item.channel = str(r["uname"])
+                item.desc = stripTags(str(r["tags"]))
                 item.live = int(r["live_status"]) == 1
                 item.viewers = int(r["online"])
                 var parts: [String] = []
@@ -396,6 +397,7 @@ public enum BilibiliCore {
                 if item.id.isEmpty { continue }
                 item.title = stripTags(str(r["title"]))
                 item.channel = str(r["season_type_name"])
+                item.desc = stripTags(str(r["desc"]))
                 var parts: [String] = []
                 let indexShow = str(r["index_show"])
                 if !indexShow.isEmpty { parts.append(indexShow) }
@@ -421,6 +423,7 @@ public enum BilibiliCore {
                 item.id = "https://www.bilibili.com/video/\(bvid)"
                 item.title = stripTags(str(r["title"]))
                 item.channel = str(r["author"])
+                item.desc = stripTags(str(r["description"]))
                 item.viewers = int(r["play"])
                 let pubdate = int(r["pubdate"])
                 if pubdate > 0 {
@@ -872,6 +875,145 @@ public enum BilibiliCore {
         + "它只能翻譯文字，不能取得站內 AI 字幕或影片音訊。"
         + "失敗時自動退回你既有的 OpenAI 相容／Windows 本地後端"
         + "（有設定時）；不設為預設，需自行在設定選用。"
+
+    // ---------- 雙軌精修 ----------
+    // 快速軌：既有引擎即時顯示。精修軌：Index-Translate 批次依
+    // 前後文／角色名／術語表精修，回來只替換對應句（ID 對齊驗證，
+    // 不一致逐句重試或保留快速譯文），保留原文與快速譯文可查。
+    // 只有已啟用 Index 範本才送出精修；限流／逾時自動降載停用。
+    public static func refinePrompt(targetLang: String,
+                                    context: String,
+                                    glossary: String = "") -> String {
+        let target = targetLang == "zh-TW"
+            ? "繁體中文（台灣用語，使用台灣慣用詞彙與標點，"
+                + "不要使用簡體字或中國大陸用語）"
+            : targetLang
+        var prompt = "你是字幕／彈幕精修翻譯。依前後文、角色名與"
+            + "術語表，把編號行精修翻譯為\(target)，只輸出譯文，"
+            + "保留行數、順序與行首編號，專有名詞與人名一致，"
+            + "俚語與梗翻成自然的台灣說法，不要解釋。"
+        if !context.isEmpty {
+            prompt += "\n前後文（僅供理解，不要翻譯這段）：\n\(context)"
+        }
+        let g = glossary.trimmingCharacters(
+            in: .whitespacesAndNewlines)
+        if !g.isEmpty {
+            prompt += "\n術語表（原文=譯文，必須照用）：\n\(g)"
+        }
+        return prompt
+    }
+
+    // ---------- 發言草稿語氣 ----------
+    public enum DraftTone: String, CaseIterable {
+        case polite = "禮貌"
+        case casual = "口語"
+        case fan = "粉絲語氣"
+    }
+
+    public static func draftPrompt(tone: DraftTone,
+                                   targetLangName: String) -> String {
+        let toneText: String
+        switch tone {
+        case .polite: toneText = "禮貌、敬語、適合初次留言"
+        case .casual: toneText = "口語、自然、像一般聊天"
+        case .fan: toneText = "粉絲語氣、熱情、可用直播圈常見說法"
+        }
+        return "把使用者的中文發言草稿翻譯為\(targetLangName)，"
+            + "語氣：\(toneText)。只輸出譯文，不要解釋、不要加引號；"
+            + "保留表情符號與 @提及。"
+    }
+
+    // ---------- 直播彈幕協定（唯讀） ----------
+    // 官方直播彈幕 WebSocket 二進位封包：16 bytes header
+    // （總長／header 長／協定版／操作碼／序號，big-endian）。
+    // op 7 認證、8 認證回覆、2 心跳、3 心跳回覆、5 訊息；
+    // protover 2 為 zlib 壓縮批次。只讀公開彈幕，不登入、
+    // 不發送彈幕；接不到時呼叫端照實降級明示。
+    public static func danmakuPacket(op: Int, body: Data) -> Data {
+        var packet = Data()
+        func append32(_ v: UInt32) {
+            packet.append(UInt8((v >> 24) & 0xff))
+            packet.append(UInt8((v >> 16) & 0xff))
+            packet.append(UInt8((v >> 8) & 0xff))
+            packet.append(UInt8(v & 0xff))
+        }
+        func append16(_ v: UInt16) {
+            packet.append(UInt8((v >> 8) & 0xff))
+            packet.append(UInt8(v & 0xff))
+        }
+        append32(UInt32(16 + body.count))
+        append16(16)
+        append16(1)
+        append32(UInt32(op))
+        append32(1)
+        packet.append(body)
+        return packet
+    }
+
+    public struct DanmakuPacket: Equatable {
+        public var op: Int = 0
+        public var protoVer: Int = 0
+        public var body: Data = Data()
+        public init() {}
+    }
+
+    public static func parseDanmakuPackets(_ data: Data)
+        -> [DanmakuPacket] {
+        var packets: [DanmakuPacket] = []
+        var offset = 0
+        let bytes = [UInt8](data)
+        func u32(_ i: Int) -> Int {
+            (Int(bytes[i]) << 24) | (Int(bytes[i + 1]) << 16)
+                | (Int(bytes[i + 2]) << 8) | Int(bytes[i + 3])
+        }
+        func u16(_ i: Int) -> Int {
+            (Int(bytes[i]) << 8) | Int(bytes[i + 1])
+        }
+        while offset + 16 <= bytes.count {
+            let total = u32(offset)
+            let header = u16(offset + 4)
+            guard total >= header, header >= 16,
+                  offset + total <= bytes.count else { break }
+            var packet = DanmakuPacket()
+            packet.protoVer = u16(offset + 6)
+            packet.op = u32(offset + 8)
+            packet.body = Data(bytes[(offset + header)..<(offset + total)])
+            packets.append(packet)
+            offset += total
+        }
+        return packets
+    }
+
+    public static func danmakuAuthBody(roomId: Int64,
+                                       token: String) -> Data {
+        let obj: [String: Any] = [
+            "uid": 0,
+            "roomid": roomId,
+            "protover": 2,
+            "platform": "web",
+            "type": 2,
+            "key": token,
+        ]
+        return (try? JSONSerialization.data(withJSONObject: obj))
+            ?? Data()
+    }
+
+    // DANMU_MSG：info[1] 文字、info[2][1] 使用者名
+    public static func parseDanmuMessage(_ root: [String: Any]?)
+        -> (user: String, text: String)? {
+        guard let root = root,
+              str(root["cmd"]).hasPrefix("DANMU_MSG"),
+              let info = arr(root["info"]), info.count > 2,
+              let text = info[1] as? String, !text.isEmpty else {
+            return nil
+        }
+        var user = ""
+        if let userInfo = arr(info[2]), userInfo.count > 1 {
+            user = str(userInfo[1])
+        }
+        return (user, text)
+    }
+
 
     // 登入邊界文案（搜尋／影片／設定共用，單一真相來源）。
     public static let loginBoundaryNote =

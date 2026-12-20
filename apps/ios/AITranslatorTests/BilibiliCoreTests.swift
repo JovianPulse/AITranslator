@@ -446,4 +446,57 @@ final class BilibiliCoreTests: XCTestCase {
         XCTAssertEqual(BilibiliCore.formatCount(35188), "3.5萬")
         XCTAssertEqual(BilibiliCore.formatCount(999), "999")
     }
+
+    // ---------- v0.4.1 雙軌精修／搜尋翻譯／彈幕／草稿 ----------
+    func testRefineAndDraftPrompts() {
+        let refine = BilibiliCore.refinePrompt(
+            targetLang: "zh-TW", context: "前一句\n後一句",
+            glossary: "配信=直播")
+        XCTAssertTrue(refine.contains("精修"))
+        XCTAssertTrue(refine.contains("前後文"))
+        XCTAssertTrue(refine.contains("配信=直播"))
+        XCTAssertTrue(refine.contains("保留行數"))
+        XCTAssertTrue(BilibiliCore.draftPrompt(
+            tone: .polite, targetLangName: "日文").contains("禮貌"))
+        XCTAssertTrue(BilibiliCore.draftPrompt(
+            tone: .fan, targetLangName: "日文").contains("粉絲"))
+    }
+
+    func testDanmakuPacketRoundTrip() {
+        let body = Data("{\"cmd\":\"DANMU_MSG\"}".utf8)
+        let packet = BilibiliCore.danmakuPacket(op: 5, body: body)
+        let parsed = BilibiliCore.parseDanmakuPackets(packet)
+        XCTAssertEqual(parsed.count, 1)
+        XCTAssertEqual(parsed[0].op, 5)
+        XCTAssertEqual(parsed[0].body, body)
+        // 兩包連接
+        let two = BilibiliCore.parseDanmakuPackets(packet + packet)
+        XCTAssertEqual(two.count, 2)
+        XCTAssertTrue(BilibiliCore.parseDanmakuPackets(Data([1, 2]))
+            .isEmpty)
+    }
+
+    func testParseDanmuMessage() throws {
+        let json = """
+        {"cmd":"DANMU_MSG:4:0:2:2:2:0","info":[[0,1,25,16777215],
+         "こんばんは！",[12345,"テストユーザー"],[]]}
+        """
+        let msg = BilibiliCore.parseDanmuMessage(
+            LiveChatCore.parseJSON(Data(json.utf8)))
+        XCTAssertEqual(msg?.user, "テストユーザー")
+        XCTAssertEqual(msg?.text, "こんばんは！")
+        XCTAssertNil(BilibiliCore.parseDanmuMessage(
+            ["cmd": "SEND_GIFT", "info": []]))
+    }
+
+    func testSearchDescParsed() throws {
+        let json = """
+        {"code":0,"data":{"numPages":1,"result":[
+         {"bvid":"BV1xx411c7mD","title":"標題","author":"UP主",
+          "description":"這是簡介","play":10,"duration":"1:00"}]}}
+        """
+        let parsed = BilibiliCore.parseSearch(
+            LiveChatCore.parseJSON(Data(json.utf8)), typeIdx: 0)
+        XCTAssertEqual(parsed.results[0].desc, "這是簡介")
+    }
 }

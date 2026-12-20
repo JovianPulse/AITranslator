@@ -1,4 +1,5 @@
 import Foundation
+import Compression
 
 // 愛翻譯 iOS v0.4.0 — Bilibili 連線服務（免登入）。
 // 自寫最小 WBI 簽名搜尋（影片／直播／番劇，排序／分頁）、b23 短
@@ -156,6 +157,31 @@ public final class BilibiliService {
         return info
     }
 
+    // ---------- 直播彈幕資訊（唯讀） ----------
+    // getDanmuInfo 匿名可取得 token 與 host（2026-12-21 沙盒實測
+    // code 0）；接不到時呼叫端照實降級，不假裝有彈幕。
+    public func danmuInfo(roomId: Int64)
+        async throws -> (token: String, host: String) {
+        let mixin = try await wbiMixin()
+        let url = BilibiliCore.signedURL(
+            base: "https://api.live.bilibili.com/xlive/web-room/v1/index/getDanmuInfo",
+            params: [("id", String(roomId)), ("type", "0")],
+            mixin: mixin, wts: Int64(Date().timeIntervalSince1970))
+        let root = try await getJSON(
+            url, referer: "https://live.bilibili.com/\(roomId)")
+        let data = root?["data"] as? [String: Any]
+        let token = (data?["token"] as? String) ?? ""
+        let hosts = data?["host_list"] as? [Any] ?? []
+        let host = ((hosts.first as? [String: Any])?["host"]
+            as? String) ?? "broadcastlv.chat.bilibili.com"
+        if token.isEmpty {
+            throw TranslationError.network(
+                "彈幕 token 取得失敗（可能需登入或風控），"
+                + "彈幕翻譯降級為只看官方播放器彈幕。")
+        }
+        return (token, host)
+    }
+
     // ---------- 官方字幕 ----------
     // 匿名可取得時回傳軌道；需登入時多半回空陣列（呼叫端明示，
     // 不要求貼 SESSDATA、不讀 Cookie）。
@@ -262,5 +288,146 @@ public final class BilibiliService {
                 httpCode: httpCode, apiCode: code, message: message))
         }
         return root
+    }
+}
+
+
+// ---------- 直播彈幕唯讀客戶端 ----------
+// 官方直播彈幕 WebSocket（wss host:443/sub），匿名 token 認證、
+// 心跳、zlib 批次解壓、DANMU_MSG 解析。只讀不發送；連不上／
+// 被拒時 onStatus 照實降級說明，不假裝有彈幕、不繞風控。
+@MainActor
+public final class DanmakuClient {
+    public var onMessage: ((String, String) -> Void)?  // (user, text)
+    public var onStatus: ((String) -> Void)?
+
+    private var task: URLSessionWebSocketTask?
+    private var heartbeatTask: Task<Void, Never>?
+    private var generation = 0
+    private let session: URLSession
+
+    public init() {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.httpCookieAcceptPolicy = .never
+        session = URLSession(configuration: config)
+    }
+
+    public func start(roomId: Int64) {
+        stop()
+        generation += 1
+        let gen = generation
+        onStatus?("Bilibili 彈幕連線中（唯讀，免登入）…")
+        Task {
+            do {
+                let info = try await BilibiliService.shared
+                    .danmuInfo(roomId: roomId)
+                guard gen == generation else { return }
+                guard let url = URL(
+                    string: "wss://\(info.host)/sub") else {
+                    onStatus?("彈幕主機位址不正確，彈幕翻譯降級："
+                        + "只看官方播放器內彈幕。")
+                    return
+                }
+                var req = URLRequest(url: url)
+                req.setValue(
+                    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 "
+                        + "like Mac OS X) AppleWebKit/605.1.15",
+                    forHTTPHeaderField: "User-Agent")
+                let ws = session.webSocketTask(with: req)
+                task = ws
+                ws.resume()
+                let auth = BilibiliCore.danmakuPacket(
+                    op: 7,
+                    body: BilibiliCore.danmakuAuthBody(
+                        roomId: roomId, token: info.token))
+                try await ws.send(.data(auth))
+                guard gen == generation else { return }
+                onStatus?("Bilibili 彈幕已連線（唯讀）："
+                    + "依聊天預設翻譯（語言偵測／去重／抽樣／"
+                    + "重要優先／原文＋譯文）。發言請用下方草稿"
+                    + "複製到官方 App，App 不自動送出。")
+                heartbeatTask = Task { [weak self] in
+                    while !Task.isCancelled {
+                        try? await Task.sleep(
+                            nanoseconds: 30_000_000_000)
+                        guard let self = self,
+                              gen == self.generation else { return }
+                        try? await self.task?.send(.data(
+                            BilibiliCore.danmakuPacket(
+                                op: 2, body: Data())))
+                    }
+                }
+                receiveLoop(gen: gen)
+            } catch {
+                guard gen == generation else { return }
+                let msg = (error as? LocalizedError)?
+                    .errorDescription ?? error.localizedDescription
+                onStatus?("Bilibili 彈幕接不到，照實降級：\(msg)"
+                    + "彈幕仍可在官方播放器內看，翻譯字幕用系統"
+                    + "音訊（ReplayKit）。")
+            }
+        }
+    }
+
+    public func stop() {
+        generation += 1
+        heartbeatTask?.cancel()
+        heartbeatTask = nil
+        task?.cancel(with: .goingAway, reason: nil)
+        task = nil
+    }
+
+    private func receiveLoop(gen: Int) {
+        task?.receive { [weak self] result in
+            Task { @MainActor in
+                guard let self = self, gen == self.generation
+                else { return }
+                switch result {
+                case .success(let message):
+                    if case .data(let data) = message {
+                        self.handle(data)
+                    }
+                    self.receiveLoop(gen: gen)
+                case .failure(let error):
+                    self.onStatus?("Bilibili 彈幕已中斷，照實降級："
+                        + "\(error.localizedDescription)。"
+                        + "確認直播中後重新載入連結可重連；"
+                        + "彈幕仍可在官方播放器內看。")
+                }
+            }
+        }
+    }
+
+    private func handle(_ data: Data) {
+        for packet in BilibiliCore.parseDanmakuPackets(data) {
+            guard packet.op == 5 else { continue }
+            if packet.protoVer == 2 {
+                if let inflated = Self.inflateZlib(packet.body) {
+                    handle(inflated)
+                }
+            } else if let root = LiveChatCore.parseJSON(packet.body),
+                      let msg = BilibiliCore.parseDanmuMessage(root) {
+                onMessage?(msg.user, msg.text)
+            }
+        }
+    }
+
+    // zlib（RFC1950）解壓：跳過 2 bytes header 後 raw deflate。
+    static func inflateZlib(_ data: Data) -> Data? {
+        guard data.count > 2 else { return nil }
+        let raw = data.dropFirst(2)
+        let capacity = max(raw.count * 20, 65536)
+        var dst = [UInt8](repeating: 0, count: capacity)
+        let written = raw.withUnsafeBytes { src -> Int in
+            guard let base = src.baseAddress else { return 0 }
+            return compression_decode_buffer(
+                &dst, capacity,
+                base.assumingMemoryBound(to: UInt8.self),
+                raw.count, nil, COMPRESSION_ZLIB)
+        }
+        guard written > 0 else { return nil }
+        return Data(dst.prefix(written))
     }
 }

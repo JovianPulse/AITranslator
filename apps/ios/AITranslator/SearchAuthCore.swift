@@ -23,6 +23,7 @@ public struct SearchResultItem: Identifiable, Equatable {
     public var title: String = ""
     public var channel: String = ""
     public var meta: String = ""       // 收看人數／觀看次數／時間／長度等顯示文字
+    public var desc: String = ""       // 簡介（Bilibili 搜尋結果翻譯用）
     public var live: Bool = false
     public var viewers: Int64 = -1     // 解析出的收看／觀看數（排序用，-1 未知）
     public var ageMinutes: Int64 = -1  // 發布距今約略分鐘（排序用，-1 未知／直播）

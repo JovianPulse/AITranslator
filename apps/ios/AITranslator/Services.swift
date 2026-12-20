@@ -200,6 +200,11 @@ public final class SettingsStore: ObservableObject {
         didSet { UserDefaults.standard.set(biliSearchTypeIdx,
                                            forKey: "biliSearchTypeIdx") }
     }
+    // 雙軌精修開關（只有已啟用 Index 範本才送出精修）
+    @Published public var refineEnabled: Bool {
+        didSet { UserDefaults.standard.set(refineEnabled,
+                                           forKey: "refineEnabled") }
+    }
     // 翻譯術語表（每行「原文=譯文」），字幕／聊天 prompt 套用
     @Published public var translationGlossary: String {
         didSet { UserDefaults.standard.set(translationGlossary,
@@ -241,6 +246,7 @@ public final class SettingsStore: ObservableObject {
         biliDanmaku = d.object(forKey: "biliDanmaku") as? Bool ?? true
         biliSearchTypeIdx = d.object(forKey: "biliSearchTypeIdx") as? Int ?? 0
         translationGlossary = d.string(forKey: "translationGlossary") ?? ""
+        refineEnabled = d.object(forKey: "refineEnabled") as? Bool ?? true
     }
 
     // 字幕開關標籤（與 Android/Windows/空間版一致）
@@ -378,7 +384,8 @@ public struct TranslationService {
                                  modelOverride: String? = nil,
                                  useKey: Bool = true,
                                  indexTemplate: Bool = false,
-                                 purpose: BilibiliCore.IndexPurpose = .chat)
+                                 purpose: BilibiliCore.IndexPurpose = .chat,
+                                 systemPromptOverride: String? = nil)
         async throws -> String {
         if baseOverride == nil {
             guard settings.hasBackend else {
@@ -407,13 +414,13 @@ public struct TranslationService {
             "temperature": indexTemplate ? 0 : 0.2,
             "messages": [
                 ["role": "system",
-                 "content": indexTemplate
+                 "content": systemPromptOverride ?? (indexTemplate
                      ? BilibiliCore.indexPrompt(
                          purpose: purpose,
                          targetLang: target == "zh-TW"
                              ? "zh-TW" : languageName(target),
                          glossary: settings.translationGlossary)
-                     : "你是即時翻譯。把使用者給的文字翻成\(languageName(target))，只輸出譯文，不要解釋、不要加引號。表情符號、連結與 @提及保留原文。"],
+                     : "你是即時翻譯。把使用者給的文字翻成\(languageName(target))，只輸出譯文，不要解釋、不要加引號。表情符號、連結與 @提及保留原文。")],
                 ["role": "user", "content": text],
             ],
         ]
@@ -469,6 +476,78 @@ public struct TranslationService {
         }
         return results
     }
+
+    // 雙軌精修批次：只有已啟用 Index 範本才送出；編號行 ID 對齊
+    // 驗證，不一致逐句重試，仍失敗回 nil（呼叫端保留快速譯文）。
+    // 限流／逾時由佇列併發 1＋呼叫端降載處理。
+    public func refineBatch(_ lines: [String], context: String,
+                            targetLang: String? = nil)
+        async -> [String]? {
+        guard settings.backendType == .indexTranslate,
+              settings.refineEnabled, !lines.isEmpty else { return nil }
+        let target = targetLang ?? settings.targetLang
+        let numbered = BilibiliCore.numberedBatchText(lines)
+        let prompt = BilibiliCore.refinePrompt(
+            targetLang: target == "zh-TW"
+                ? "zh-TW" : languageName(target),
+            context: context,
+            glossary: settings.translationGlossary)
+        if let out = try? await IndexTranslateQueue.shared.enqueue({
+            try await translateOpenAI(
+                numbered, target: target,
+                baseOverride: BilibiliCore.indexTranslateBaseURL,
+                modelOverride: BilibiliCore.indexTranslateModel,
+                useKey: false, indexTemplate: true,
+                purpose: .subtitle, systemPromptOverride: prompt)
+        }), let parsed = BilibiliCore.parseNumberedBatch(
+            out, count: lines.count) {
+            return parsed
+        }
+        // 不一致／失敗：逐句重試精修，任一失敗整批保留快速譯文
+        var results: [String] = []
+        for line in lines {
+            guard let out = try? await IndexTranslateQueue.shared
+                .enqueue({
+                    try await translateOpenAI(
+                        line, target: target,
+                        baseOverride:
+                            BilibiliCore.indexTranslateBaseURL,
+                        modelOverride:
+                            BilibiliCore.indexTranslateModel,
+                        useKey: false, indexTemplate: true,
+                        purpose: .subtitle,
+                        systemPromptOverride: prompt)
+                }) else { return nil }
+            results.append(out)
+        }
+        return results
+    }
+
+    // 發言草稿：中文→直播語言，語氣三選一；只產生草稿供預覽，
+    // 不自動送出（沿用複製／官方 App 邊界）。
+    public func translateDraft(_ text: String,
+                               tone: BilibiliCore.DraftTone,
+                               targetLang: String)
+        async throws -> String {
+        let prompt = BilibiliCore.draftPrompt(
+            tone: tone, targetLangName: languageName(targetLang))
+        if settings.backendType == .indexTranslate {
+            return try await IndexTranslateQueue.shared.enqueue {
+                try await translateOpenAI(
+                    text, target: targetLang,
+                    baseOverride: BilibiliCore.indexTranslateBaseURL,
+                    modelOverride: BilibiliCore.indexTranslateModel,
+                    useKey: false, indexTemplate: true,
+                    purpose: .chat, systemPromptOverride: prompt)
+            }
+        }
+        // 其他後端：用一般翻譯（語氣提示僅 Index 範本保證套用，
+        // 介面明示）
+        return try await translate(text, sourceLang: "zh-TW",
+                                   targetLang: targetLang,
+                                   purpose: .chat)
+    }
+
 
     // 圖文視覺翻譯（Index-Translate，圖片以 base64 data URL 送
     // Bilibili；只接受 data URL，不送圖片網址）。OCR 本機辨識

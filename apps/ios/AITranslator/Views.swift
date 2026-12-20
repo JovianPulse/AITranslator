@@ -4,7 +4,9 @@ import Vision
 import PhotosUI
 import UIKit
 
-// 愛翻譯 iOS 原型 v0.4.0 — 繁體中文介面，四入口順序：
+// 愛翻譯 iOS 原型 v0.4.1 — 繁體中文介面，四入口順序：
+// v0.4.1 新增雙軌精修（快速＋Index 精修）、搜尋結果翻譯＋關鍵字
+// 翻譯搜尋、Bilibili 直播彈幕唯讀接入與發言草稿（不自動送出）。
 // v0.4.0 新增 Bilibili：BV／av／b23 短連結／多 P／ep／ss／直播房間
 // 解析（含分享文字）、WKWebView 官方外鏈播放器＋官方直播嵌入、
 // 彈幕開關、免登入 WBI 簽名搜尋（影片／直播／番劇，排序／下一頁／
@@ -90,6 +92,8 @@ struct DisplayChatMessage: Identifiable {
     var normalizedKey: String
     var timeText: String = ""       // 直播時鐘或重播時間戳
     var translating: Bool = false   // 翻譯中先顯示原文
+    var fastTranslated: String?     // 快速軌譯文（精修後保留可查）
+    var refined: Bool = false       // 已由 Index 精修軌替換
 }
 
 @MainActor
@@ -110,6 +114,10 @@ final class ChatViewModel: ObservableObject {
     @Published var replayExhausted: Bool = false
 
     let connection = ChatConnection()
+    let danmaku = DanmakuClient()
+    private var refinePending: [String] = []  // message ids
+    private var refineInFlight = false
+    private var refineDegraded = false
     private var pipeline = ChatPipeline()
     private var settings: SettingsStore?
     private var counter = 0
@@ -185,6 +193,7 @@ final class ChatViewModel: ObservableObject {
     // 不實作彈幕發送（需登入）；面板如實說明，不留空白。
     func showBilibili() {
         connection.stop()
+        danmaku.stop()
         messages = []
         droppedCount = 0
         msgsPerMinute = 0
@@ -193,6 +202,86 @@ final class ChatViewModel: ObservableObject {
             + "App 不另連聊天室，也不實作彈幕發送（需登入，"
             + "App 不做主站 Cookie 登入）。翻譯字幕見播放器下方區塊，"
             + "無官方字幕時用系統音訊字幕（ReplayKit）。"
+    }
+
+    // Bilibili 直播彈幕唯讀接入：依聊天預設管線（語言偵測／
+    // 去重／抽樣／重要優先／原文＋譯文），接不到照實降級。
+    func startBiliDanmaku(roomId: Int64) {
+        connection.stop()
+        messages = []
+        droppedCount = 0
+        msgsPerMinute = 0
+        kind = .bilibili
+        refinePending = []
+        refineDegraded = false
+        if let settings = settings {
+            configure(settings: settings)
+            kind = .bilibili
+        }
+        danmaku.onStatus = { [weak self] s in self?.status = s }
+        danmaku.onMessage = { [weak self] user, text in
+            guard let self = self else { return }
+            self.counter += 1
+            self.ingest(ChatMessage(
+                id: "bili-\(self.counter)", author: user, text: text,
+                timestampMs: Int64(Date().timeIntervalSince1970 * 1000)))
+        }
+        danmaku.start(roomId: roomId)
+    }
+
+    func stopDanmaku() { danmaku.stop() }
+
+    // 雙軌精修（聊天／彈幕）：快速譯文先顯示，累積 10 則後
+    // Index 批次精修（俚語／前後文／術語表），只替換對應句
+    // 不跳動；只有已啟用 Index 範本才送出，失敗降載保留快速。
+    private func queueRefine(id: String) {
+        guard let settings = settings,
+              settings.backendType == .indexTranslate,
+              settings.refineEnabled, !refineDegraded else { return }
+        refinePending.append(id)
+        if refinePending.count >= 10 { flushRefine() }
+    }
+
+    func flushRefine() {
+        guard let settings = settings, !refineInFlight,
+              !refinePending.isEmpty else { return }
+        let ids = Array(refinePending.prefix(15))
+        refinePending.removeFirst(ids.count)
+        let targets = messages.filter { ids.contains($0.id) }
+        if targets.isEmpty { return }
+        refineInFlight = true
+        let context = messages.suffix(20)
+            .map { "\($0.author)：\($0.original)" }
+            .joined(separator: "\n")
+        let service = TranslationService(settings: settings)
+        let lines = targets.map { $0.original }
+        Task {
+            let refined = await service.refineBatch(
+                lines, context: context,
+                targetLang: settings.targetLang)
+            await MainActor.run {
+                refineInFlight = false
+                if let refined = refined {
+                    for (target, out) in zip(targets, refined) {
+                        if let idx = messages.firstIndex(
+                            where: { $0.id == target.id }) {
+                            if messages[idx].fastTranslated == nil {
+                                messages[idx].fastTranslated =
+                                    messages[idx].translated
+                            }
+                            messages[idx].translated = out
+                            messages[idx].refined = true
+                        }
+                    }
+                } else {
+                    // 限流／逾時／不一致：降載，本場保留快速譯文
+                    refineDegraded = true
+                    refinePending = []
+                    status += "（精修軌失敗已降載，保留快速譯文）"
+                }
+                if refinePending.count >= 10 { flushRefine() }
+            }
+        }
     }
 
     func reconnect() {
@@ -268,6 +357,7 @@ final class ChatViewModel: ObservableObject {
             display.lang = lang
             display.translated = translation
             append(display)
+            queueRefine(id: display.id)
         case .translate(let lang):
             display.lang = lang
             if !settings.hasBackend {
@@ -296,6 +386,7 @@ final class ChatViewModel: ObservableObject {
                             where: { $0.id == displayId }) {
                             self.messages[idx].translated = translated
                             self.messages[idx].translating = false
+                            self.queueRefine(id: displayId)
                         }
                     }
                 } catch {
@@ -453,6 +544,10 @@ final class BiliSubtitleViewModel: ObservableObject {
     @Published var clockRunning: Bool = false
     @Published var clockStarted: Bool = false
     @Published var reportedTimeText: String?
+    @Published var currentFast: String = ""
+    @Published var refineStatus: String = ""
+    private var refined: [String: String] = [:]
+    private var refineDegraded = false
 
     private var cues: [BilibiliCore.SubtitleCue] = []
     private var clock = BilibiliCore.SubtitleClock()
@@ -460,6 +555,7 @@ final class BiliSubtitleViewModel: ObservableObject {
     private var translations: [String: String] = [:]
     private var translating: Set<String> = []
     private var batchInFlight: Set<Int> = []
+    private var refineTranslating: Set<String> = []
     private var loadGeneration = 0
 
     func configure(settings: SettingsStore) {
@@ -479,6 +575,10 @@ final class BiliSubtitleViewModel: ObservableObject {
         clockRunning = false
         clockStarted = false
         reportedTimeText = nil
+        currentFast = ""
+        refineStatus = ""
+        refined = [:]
+        refineDegraded = false
         status = note
     }
 
@@ -606,13 +706,30 @@ final class BiliSubtitleViewModel: ObservableObject {
                   let cached = translations[original] {
             currentTranslated = cached
         }
-        // 預翻：Index-Translate 用批次（15 句編號行，保留行數
-        // 順序，不一致逐句重試）；其他後端預翻下一句。
+        // 雙軌：快速軌即時逐句顯示；精修軌（只有已啟用 Index
+        // 範本）批次依前後文精修，回來只替換對應句不跳動。
         if let cue = cue, let idx = cues.firstIndex(of: cue) {
-            if settings?.backendType == .indexTranslate {
-                batchWindow(from: idx)
-            } else if idx + 1 < cues.count {
+            if idx + 1 < cues.count {
                 translate(cues[idx + 1].content)
+            }
+            if settings?.backendType == .indexTranslate,
+               settings?.refineEnabled ?? false, !refineDegraded {
+                batchWindow(from: idx)
+            }
+        }
+        // 目前句顯示精修優先，快速譯文保留可查
+        if !currentOriginal.isEmpty {
+            currentFast = translations[currentOriginal] ?? ""
+            if let r = refined[currentOriginal] {
+                currentTranslated = r
+                refineStatus = "Index 精修（快速譯文保留下方）"
+            } else if settings?.backendType == .indexTranslate,
+                      settings?.refineEnabled ?? false {
+                refineStatus = refineDegraded
+                    ? "精修軌已降載，顯示快速譯文"
+                    : "快速譯文（精修中…）"
+            } else {
+                refineStatus = ""
             }
         }
     }
@@ -625,23 +742,36 @@ final class BiliSubtitleViewModel: ObservableObject {
         let end = min(cues.count, idx + 15)
         let window = Array(cues[idx..<end])
         let pending = window.filter {
-            translations[$0.content] == nil
-                && !translating.contains($0.content)
+            refined[$0.content] == nil
+                && !refineTranslating.contains($0.content)
         }
         if pending.isEmpty { return }
         batchInFlight.insert(idx)
-        for cue in pending { translating.insert(cue.content) }
+        for cue in pending { refineTranslating.insert(cue.content) }
         let service = TranslationService(settings: settings)
         let lines = pending.map { $0.content }
+        let contextStart = max(0, idx - 3)
+        let context = cues[contextStart..<min(cues.count, idx + 18)]
+            .map { $0.content }.joined(separator: "\n")
         Task {
-            let results = await service.translateBatch(
-                lines, targetLang: settings.targetLang)
-            for (cue, out) in zip(pending, results) {
-                translations[cue.content] = out
-                translating.remove(cue.content)
-                if currentOriginal == cue.content {
-                    currentTranslated = out
+            let results = await service.refineBatch(
+                lines, context: context,
+                targetLang: settings.targetLang)
+            if let results = results {
+                for (cue, out) in zip(pending, results) {
+                    refined[cue.content] = out
+                    refineTranslating.remove(cue.content)
+                    if currentOriginal == cue.content {
+                        currentTranslated = out
+                    }
                 }
+            } else {
+                // 限流／逾時／不一致：降載保留快速譯文
+                refineDegraded = true
+                for cue in pending {
+                    refineTranslating.remove(cue.content)
+                }
+                refineStatus = "精修軌失敗已降載，顯示快速譯文"
             }
             batchInFlight.remove(idx)
         }
@@ -716,6 +846,12 @@ struct VideoView: View {
                                      usingDataApi: Bool) =
         ("", "2.20240101.00.00", false)
     @State private var searching: Bool = false
+    // 搜尋結果翻譯（Bilibili 標題／簡介／UP 主，原文切換、快取去重）
+    @State private var searchTranslated: [String: String] = [:]
+    @State private var showSearchTranslation: Bool = false
+    @State private var keywordTargetIdx: Int = 0  // 0不翻 1簡中 2日 3英
+    @State private var draftToneIdx: Int = 1      // 禮貌/口語/粉絲
+    @State private var biliDraft: String = ""
     // 發言
     @State private var composeText: String = ""
     @State private var composeStatus: String = ""
@@ -1045,6 +1181,19 @@ struct VideoView: View {
                     }
                 }
             }
+            if !biliSubs.refineStatus.isEmpty {
+                Text(biliSubs.refineStatus).font(.caption)
+                    .foregroundColor(.pink)
+                if !biliSubs.currentFast.isEmpty,
+                   biliSubs.currentFast != biliSubs.currentTranslated {
+                    Text("快速譯文：\(biliSubs.currentFast)")
+                        .font(.caption).foregroundColor(.secondary)
+                }
+            }
+            Toggle("雙軌精修（Index 精修軌）",
+                   isOn: $settings.refineEnabled)
+                .font(.caption)
+            BoundaryNote(text: "雙軌精修：快速軌即時顯示，Index-Translate 精修軌批次依前後文／角色名／術語表回來後只替換對應句；只有已啟用 Index 範本才送出，限流／逾時自動降載保留快速譯文。聊天／彈幕同樣適用。")
             if biliSubs.cueCount > 0 {
                 HStack(spacing: 8) {
                     Button(biliSubs.clockStarted
@@ -1152,7 +1301,11 @@ struct VideoView: View {
         biliEpId = nil
         loadedYtId = nil
         loadedTwitchChannel = nil
-        chat.showBilibili()
+        if case .live(let roomId) = link {
+            chat.startBiliDanmaku(roomId: roomId)
+        } else {
+            chat.showBilibili()
+        }
         biliSubs.configure(settings: settings)
         switch link {
         case .video(let bvid, let aid, let page):
@@ -1349,6 +1502,43 @@ struct VideoView: View {
                     Spacer()
                 }
                 .font(.subheadline)
+                HStack(spacing: 8) {
+                    Picker("關鍵字翻譯", selection: $keywordTargetIdx) {
+                        Text("關鍵字不翻").tag(0)
+                        Text("翻成簡中再搜").tag(1)
+                        Text("翻成日文再搜").tag(2)
+                        Text("翻成英文再搜").tag(3)
+                    }
+                    .pickerStyle(.menu)
+                    .font(.caption)
+                    if keywordTargetIdx != 0 {
+                        Button("翻譯關鍵字") { translateKeyword() }
+                            .font(.caption)
+                            .buttonStyle(.bordered)
+                            .frame(minHeight: 44)
+                    }
+                    Spacer()
+                }
+                if !searchResults.isEmpty {
+                    HStack(spacing: 8) {
+                        Button(showSearchTranslation
+                               ? "顯示原文" : "翻譯搜尋結果") {
+                            if showSearchTranslation {
+                                showSearchTranslation = false
+                            } else {
+                                translateSearchResults()
+                            }
+                        }
+                        .font(.caption)
+                        .buttonStyle(.bordered)
+                        .frame(minHeight: 44)
+                        Text(showSearchTranslation
+                             ? "顯示譯文（標題／簡介／UP 主）"
+                             : "顯示原文")
+                            .font(.caption).foregroundColor(.secondary)
+                        Spacer()
+                    }
+                }
                 if !settings.searchHistory.isEmpty {
                     HStack(spacing: 6) {
                         Text("搜尋歷史：").font(.caption)
@@ -1393,12 +1583,21 @@ struct VideoView: View {
                         searchStatus = "已載入：\(r.title)"
                     } label: {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(r.title).font(.subheadline).bold()
+                            Text(displaySearchText(r.title))
+                                .font(.subheadline).bold()
                                 .lineLimit(2)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                            Text("\(r.meta.isEmpty ? "" : r.meta + "・")\(r.channel)（\(r.platform == "bilibili" ? "點按播放" : "點按播放並連聊天")）")
+                            Text("\(r.meta.isEmpty ? "" : r.meta + "・")\(displaySearchText(r.channel))（\(r.platform == "bilibili" ? "點按播放" : "點按播放並連聊天")）")
                                 .font(.caption).foregroundColor(.secondary)
                                 .frame(maxWidth: .infinity, alignment: .leading)
+                            if !r.desc.isEmpty {
+                                Text(displaySearchText(r.desc))
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(2)
+                                    .frame(maxWidth: .infinity,
+                                           alignment: .leading)
+                            }
                         }
                         .padding(8)
                         .background(Color.secondary.opacity(0.08))
@@ -1417,6 +1616,92 @@ struct VideoView: View {
         .padding(10)
         .background(Color.secondary.opacity(0.06))
         .cornerRadius(12)
+    }
+
+    private func displaySearchText(_ text: String) -> String {
+        if showSearchTranslation, let t = searchTranslated[text] {
+            return t
+        }
+        return text
+    }
+
+    // 搜尋結果批次翻譯：標題／簡介／UP 主去重＋快取，
+    // 失敗保留原文。
+    private func translateSearchResults() {
+        var texts: [String] = []
+        for r in searchResults {
+            for t in [r.title, r.channel, r.desc]
+            where !t.isEmpty && searchTranslated[t] == nil
+                && !texts.contains(t) {
+                texts.append(t)
+            }
+        }
+        if texts.isEmpty {
+            showSearchTranslation = true
+            return
+        }
+        if !settings.hasBackend {
+            searchStatus = "尚未設定翻譯後端，搜尋結果保留原文。"
+                + "到「設定」一鍵套用 Index-Translate 範本或填後端。"
+            return
+        }
+        searchStatus = "翻譯搜尋結果中（\(texts.count) 段，批次）…"
+        let service = TranslationService(settings: settings)
+        Task {
+            // 分批 15 段，編號行對齊，不一致逐句（translateBatch）
+            var done = 0
+            for start in stride(from: 0, to: texts.count, by: 15) {
+                let chunk = Array(
+                    texts[start..<min(texts.count, start + 15)])
+                let results = await service.translateBatch(
+                    chunk, targetLang: settings.targetLang)
+                await MainActor.run {
+                    for (original, out) in zip(chunk, results) {
+                        searchTranslated[original] = out
+                    }
+                    done += chunk.count
+                    searchStatus = "搜尋結果翻譯 \(done)/\(texts.count)"
+                }
+            }
+            await MainActor.run {
+                showSearchTranslation = true
+                searchStatus = "搜尋結果已翻譯（快取保留），"
+                    + "可切換顯示原文。"
+            }
+        }
+    }
+
+    // 關鍵字先翻成簡中／日／英再搜尋（可見可改，失敗保留原文）
+    private func translateKeyword() {
+        let kw = searchKeyword.trimmingCharacters(in: .whitespaces)
+        if kw.isEmpty {
+            searchStatus = "先輸入搜尋關鍵字。"
+            return
+        }
+        let targets = ["", "zh-CN", "ja", "en"]
+        let target = targets[min(max(keywordTargetIdx, 0), 3)]
+        if target.isEmpty { return }
+        if !settings.hasBackend {
+            searchStatus = "尚未設定翻譯後端，關鍵字保留原文搜尋。"
+            return
+        }
+        searchStatus = "翻譯關鍵字中：「\(kw)」…"
+        let service = TranslationService(settings: settings)
+        Task {
+            do {
+                let out = try await service.translate(
+                    kw, targetLang: target, purpose: .chat)
+                await MainActor.run {
+                    searchKeyword = out
+                    searchStatus = "關鍵字已翻為「\(out)」"
+                        + "（原「\(kw)」），可修改後按搜尋。"
+                }
+            } catch {
+                await MainActor.run {
+                    searchStatus = "關鍵字翻譯失敗，保留原文「\(kw)」搜尋。"
+                }
+            }
+        }
     }
 
     private func openPlatformSearch() {
@@ -1722,9 +2007,22 @@ struct VideoView: View {
                     .font(.system(size: settings.chatFontSize))
             }
             if let translated = msg.translated {
-                Text(translated)
-                    .font(.system(size: settings.chatFontSize))
-                    .foregroundColor(.accentColor)
+                HStack(spacing: 4) {
+                    Text(translated)
+                        .font(.system(size: settings.chatFontSize))
+                        .foregroundColor(.accentColor)
+                    if msg.refined {
+                        Text("Index 精修").font(.caption2)
+                            .padding(.horizontal, 4)
+                            .background(Color.pink.opacity(0.25))
+                            .cornerRadius(4)
+                    }
+                }
+                if msg.refined, let fast = msg.fastTranslated,
+                   fast != translated {
+                    Text("快速譯文：\(fast)").font(.caption2)
+                        .foregroundColor(.secondary)
+                }
             } else if msg.translating {
                 Text("翻譯中…")
                     .font(.caption2).foregroundColor(.secondary)
@@ -1756,7 +2054,60 @@ struct VideoView: View {
     private var composeSection: some View {
         VStack(alignment: .leading, spacing: 6) {
             if biliLink != nil {
-                BoundaryNote(text: "發言：Bilibili 彈幕發送需登入，本 App 不實作主站 Cookie 登入、不要求貼 SESSDATA、不讀播放器 Cookie。想發彈幕請到官方 App／官方頁面；這裡只做播放、搜尋與翻譯字幕。")
+                // 發言草稿：中文→直播語言（語氣三選一），預覽確認後
+                // 複製／開官方，不自動送出（彈幕發送需登入邊界）
+                Text("✍️ 發言草稿（不自動送出）").font(.subheadline).bold()
+                HStack(spacing: 8) {
+                    Picker("語氣", selection: $draftToneIdx) {
+                        Text("禮貌").tag(0)
+                        Text("口語").tag(1)
+                        Text("粉絲語氣").tag(2)
+                    }
+                    .pickerStyle(.segmented)
+                    LanguagePicker(title: "翻成",
+                                   code: $settings.chatSendLang)
+                        .font(.caption)
+                }
+                HStack(spacing: 8) {
+                    TextField("輸入中文草稿", text: $composeText)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(minHeight: 44)
+                    Button("生成草稿") { makeBiliDraft() }
+                        .buttonStyle(.borderedProminent)
+                        .frame(minHeight: 44)
+                        .disabled(composeBusy)
+                }
+                if !biliDraft.isEmpty {
+                    Text("草稿預覽：\(biliDraft)")
+                        .font(.subheadline)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(8)
+                        .background(Color.secondary.opacity(0.08))
+                        .cornerRadius(10)
+                    HStack(spacing: 8) {
+                        Button("複製草稿") {
+                            UIPasteboard.general.string = biliDraft
+                            composeStatus = "已複製草稿，到官方 App／頁面貼上送出。"
+                        }
+                        .buttonStyle(.bordered)
+                        .frame(minHeight: 44)
+                        Button("複製並開啟官方") {
+                            UIPasteboard.general.string = biliDraft
+                            if let url = URL(string:
+                                biliLink?.canonicalURL ?? "") {
+                                UIApplication.shared.open(url)
+                            }
+                            composeStatus = "已複製草稿並開啟官方頁面，貼上送出（App 不自動送出）。"
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .frame(minHeight: 44)
+                    }
+                }
+                if !composeStatus.isEmpty {
+                    Text(composeStatus).font(.footnote)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                BoundaryNote(text: "發言邊界：Bilibili 彈幕發送需登入，本 App 不實作主站 Cookie 登入、不要求貼 SESSDATA、不讀播放器 Cookie，也不自動送出。語氣提示在 Index 範本保證套用，其他後端為一般翻譯。")
             } else if chat.kind == .replay {
                 BoundaryNote(text: "發言：聊天重播不能發言（直播已結束），只能看重播訊息與翻譯。")
             } else if chat.kind == .none {
@@ -1953,6 +2304,48 @@ struct VideoView: View {
         }
     }
 
+    private func makeBiliDraft() {
+        let text = composeText.trimmingCharacters(in: .whitespaces)
+        if text.isEmpty {
+            composeStatus = "先輸入中文草稿。"
+            return
+        }
+        if !settings.hasBackend {
+            composeStatus = "尚未設定翻譯後端，無法生成草稿。"
+                + "到「設定」一鍵套用 Index-Translate 範本或填後端；"
+                + "也可直接複製中文到官方 App。"
+            biliDraft = text
+            return
+        }
+        composeBusy = true
+        let tones: [BilibiliCore.DraftTone] = [.polite, .casual, .fan]
+        let tone = tones[min(max(draftToneIdx, 0), 2)]
+        let service = TranslationService(settings: settings)
+        Task {
+            do {
+                let out = try await service.translateDraft(
+                    text, tone: tone,
+                    targetLang: settings.chatSendLang)
+                await MainActor.run {
+                    composeBusy = false
+                    biliDraft = out
+                    composeStatus = "草稿已生成（\(tone.rawValue)），"
+                        + "確認預覽後複製到官方送出。"
+                }
+            } catch {
+                await MainActor.run {
+                    composeBusy = false
+                    composeStatus = "草稿生成失敗："
+                        + ((error as? LocalizedError)?
+                            .errorDescription
+                           ?? error.localizedDescription)
+                        + "（保留中文原文可複製）"
+                    biliDraft = text
+                }
+            }
+        }
+    }
+
     private func load(_ raw: String) {
         // 播放後自動收合搜尋，播放畫面回到首屏（同步 Android v1.6.14）
         settings.searchCollapsed = true
@@ -1993,6 +2386,7 @@ struct VideoView: View {
         }
         biliLink = nil
         biliSubs.reset()
+        chat.stopDanmaku()
         if let id = LiveChatCore.youtubeId(trimmed) {
             loadedYtId = id
             loadedTwitchChannel = nil
@@ -2792,6 +3186,9 @@ struct SettingsView: View {
                 Section("Bilibili") {
                     Toggle("彈幕顯示（官方播放器）",
                            isOn: $settings.biliDanmaku)
+                    Toggle("雙軌精修字幕／聊天（Index 精修軌）",
+                           isOn: $settings.refineEnabled)
+                    BoundaryNote(text: "快速軌既有引擎即時顯示；精修軌只有已啟用 Index 範本才送出，批次依前後文／角色名／術語表精修並只替換對應句，原文與快速譯文保留可查；限流／逾時自動降載。適用 YouTube／Twitch 聊天與 Bilibili 字幕／彈幕。")
                     BoundaryNote(text: "貼 BV／av／b23 短連結／多 P／番劇 ep・ss／直播房間連結（含分享文字）以官方外鏈播放器播放；搜尋影片／直播／番劇免登入（WBI 簽名，412 明示＋搜尋頁備援）。官方 CC／AI 字幕軌匿名可取得時翻譯同步（可校正計時），需登入時明示並改用系統音訊字幕。")
                     BoundaryNote(text: BilibiliCore.loginBoundaryNote)
                 }
