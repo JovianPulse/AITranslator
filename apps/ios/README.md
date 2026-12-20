@@ -1,8 +1,26 @@
-# 愛翻譯 iOS 原型 v0.2.2
+# 愛翻譯 iOS 原型 v0.3.0
 
 SwiftUI 原型，bundle id `com.ailivetranslate.app`，繁體中文介面，
 目標語言預設繁體中文。四入口順序：**影片 → 對話 → 語音 → 畫面／截圖／文字**
-（設定為第五分頁）。v0.2.2 同步 Android v1.6.15：Twitch 搜尋兩層
+（設定為第五分頁）。v0.3.0 新增 **ReplayKit 系統音訊骨架**：
+Broadcast Upload Extension（`com.ailivetranslate.app.broadcast`）
+只處理 `.audioApp`（裝置正在播放的乾淨數位音訊，含本 App
+WKWebView 的 YouTube／Twitch、切到其他 App 也行、耳機播放照樣
+擷取），忽略 `.video` 與 `.audioMic`（預設不錄麥克風）；轉
+16kHz mono Int16 寫 App Group（`group.com.ailivetranslate.app`）
+mmap ring buffer（約 30 秒，溢位丟棄誠實顯示），主 App 讀取餵
+Apple Speech 辨識（約 1 分鐘分段重啟），譯文走既有翻譯後端，
+無後端只顯示原文。使用者必須手動從系統面板啟動（影片頁系統
+廣播按鈕），系統顯示錄製指示，無法背景偷錄；不存檔、停止即清
+緩衝。**DRM／FairPlay 與通話／VoIP 音訊由 iOS 靜音，不繞過。**
+真機廣播流程需 Apple Developer 簽章（主 App 與 extension 都要
+provisioning＋App Groups entitlement）＋iPhone 才能驗證；
+未簽章 IPA 裝不了真機、模擬器驗不了 broadcast，CI 只驗建置與
+ring buffer／格式轉換單元測試，**真機啟動流程、擷取品質、延遲、
+長時間穩定性全部未驗證**。免費 Personal Team 只能裝自己裝置、
+7 天過期；TestFlight／App Store 需 Apple Developer Program
+（US$99/年），上架需申報音訊擷取隱私用途。
+v0.2.2 同步 Android v1.6.15：Twitch 搜尋兩層
 （未登入免金鑰公開目錄備援——`searchFor` 已被 integrity check 擋下、
 真連線實測，不偽造 integrity／不冒充登入，改精確頻道 `user(login)`＋
 精確分類 `game(name)` 直播＋熱門與中／日／英／韓目錄首頁各 30 筆
@@ -88,15 +106,25 @@ Swift 自行實作，不引入 NewPipeExtractor 或任何 GPL 程式碼。
 
 - **未簽章 IPA 無法直接裝真 iPhone**：需 Apple Developer 簽章／TestFlight
   才能安裝。CI 產出的未簽章 IPA 與模擬器 .app 僅供建置驗證與模擬器測試。
-- **iOS 沒有 Android 的內部音訊擷取，原型不做 ReplayKit**：影片字幕靠
-  播放器內官方字幕、聊天翻譯、麥克風語音翻譯，或 Windows 本地版。
-  畫面翻譯用相簿選圖 OCR，不是即時螢幕擷取。
+- **iOS 沒有 Android 的內部音訊擷取**：v0.3.0 起以 ReplayKit
+  Broadcast Extension 骨架取得系統播放音訊（需簽章真機，未驗證）；
+  其餘影片字幕靠播放器內官方字幕、聊天翻譯、麥克風語音翻譯，或
+  Windows 本地版。畫面翻譯用相簿選圖 OCR，不是即時螢幕擷取。
 - **未真機實測**：開發者沒有 iPhone，本原型只做到模擬器建置＋單元測試。
   真機安裝／播放／手感、Speech、OCR、Keychain、登入發言、深連結開啟
   官方 App、橫向疊加實際觀感都待有 iPhone 時實測，不要宣稱已確認。
 - 公開聊天免登入、免金鑰。會員限定／私人／聊天關閉讀不到，面板白話
   說明；不繞 DRM、會員、登入或地區限制，不產生假訊息。
 - 權限文案齊全（Info.plist）：麥克風、語音辨識、相簿、本地網路。
+
+## 驗證狀態（v0.3.0）
+
+- ReplayKit 骨架：extension target＋App Group ring buffer＋主 App
+  接收／辨識／翻譯管線＋啟動引導 UI 已實作；CI macOS 建置與
+  ring buffer／格式轉換單元測試在模擬器執行。**真機廣播流程
+  未驗證**（無 iPhone、未簽章）：系統面板啟動、YouTube 公開直播
+  擷取、耳機、切 App、停止／重啟、DRM 靜音提示、長時間記憶體、
+  字幕延遲皆待有 iPhone＋簽章後實測，不要宣稱可用。
 
 ## 驗證狀態（v0.2.2）
 
