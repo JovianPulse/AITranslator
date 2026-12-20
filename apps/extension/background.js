@@ -51,6 +51,8 @@ const DEFAULTS = {
   chatOverlay: true,       // 全螢幕半透明聊天疊加
   chatOverlayOpacity: 0.82,
   chatSendLang: "ja",      // 發言譯成語言（直播語言，使用者可改）
+  indexTranslateEnabled: false, // Bilibili Index-Translate 範本啟用（預設關；經 Windows 本地版代理）
+  indexVisionEnabled: false,    // 同步套用到 OCR/圖文視覺（經本地版 /api/ocr 代理）
   searchLiveOnly: true,    // 搜尋入口只看直播（預設開）
   twitchClientId: ""       // 使用者自建 Twitch Client ID（公開識別碼；token 另存 twitchAuth、不匯出）
 };
@@ -71,8 +73,56 @@ const PROVIDER_PRESETS = {
     sttModel: "", translateModel: "", visionModel: "",
     needsKey: false, note: "本機服務、免雲端費用；需先在 LM Studio 載入模型並啟動 Local Server，模型名稱用「取得模型清單」選。無語音辨識端點。" },
   custom: { label: "自訂 OpenAI 相容端點", endpoint: "", sttModel: "", translateModel: "", visionModel: "",
-    needsKey: true, note: "自填位址/模型/金鑰；費用與隱私依該服務政策。" }
+    needsKey: true, note: "自填位址/模型/金鑰；費用與隱私依該服務政策。" },
+  // v0.7.1：免金鑰公開端點正式支援（不要求假金鑰）；sttModel=null 表示套用時不改 STT。
+  // 插件 Origin 直連會被 Bilibili WAF 回 412，不移除 Origin 繞風控，改經 Windows 本地版代理。
+  "bilibili-index": { label: "Bilibili Index-Translate（免費公開 API，免申請）",
+    endpoint: "https://index-translate.bilibili.com/v1", sttModel: null,
+    translateModel: "Index-Translate-35B-A3B", visionModel: "Index-Translate-35B-A3B",
+    needsKey: false, viaLocalProxy: true,
+    note: "免費公開服務、免申請免金鑰；文字/圖片會送到 Bilibili 伺服器翻譯，官方未公布額度/限流/資料保留/可用性保證，可能限流、變更或停用，失敗退回既有後端。非預設，只有你按範本並啟用才用。插件直連會被 WAF 回 412，須經 Windows 本地版代理：本地版開啟（區網模式）並在本地版設定套用同一範本，插件填區網位址/token。只能翻譯文字/圖片，不能取得 B 站站內 AI 字幕或影片音訊；不改你的 STT 設定。" }
 };
+const INDEX_TRANSLATE = { endpoint: "https://index-translate.bilibili.com/v1",
+  host: "index-translate.bilibili.com", model: "Index-Translate-35B-A3B",
+  label: "Bilibili Index-Translate（免費公開 API，免申請）" };
+function isIndexEndpoint(url) {
+  try { return new URL(String(url || "")).hostname.toLowerCase() === INDEX_TRANSLATE.host; }
+  catch (e) { return false; }
+}
+function indexProxyError(what) {
+  return new Error((what || "Bilibili Index-Translate") +
+    "不能由插件直連（插件 Origin 會被 Bilibili WAF 回 412，不繞風控），" +
+    "需經 Windows 本地版代理：請開啟本地版（區網模式）、在本地版設定套用「Bilibili Index-Translate」範本，" +
+    "並在插件填本地版區網位址/token 後再試；未連本地版時此範本不可用。");
+}
+// 用途分開的 prompt（字幕/聊天彈幕/圖文）；經代理時隨請求附 prompt_hint，
+// 本地版現行以其內建台灣用語 prompt 翻譯，未來版可直接採用此提示。
+function indexPrompt(purpose, targetLang) {
+  const target = targetLang === "zh-TW"
+    ? "繁體中文（台灣用語，使用台灣慣用詞彙與標點，不要使用簡體字或中國大陸用語）"
+    : (LANG_NAMES[targetLang] || targetLang || "繁體中文（台灣用語）");
+  if (purpose === "chat")
+    return "你是直播聊天室/彈幕翻譯。把每則聊天翻成" + target +
+      "，只輸出譯文，不要解釋；保留行數、順序與專有名詞，口語、網路用語與梗照原意自然翻譯，⟦數字⟧ 佔位符原樣保留。";
+  if (purpose === "vision")
+    return "辨識圖片中的文字並翻成" + target +
+      "，只輸出譯文，不要解釋；保留原本行數、順序、專有名詞、數字與版面分行。";
+  return "你是即時字幕翻譯。把字幕翻成" + target +
+    "，只輸出譯文，不要解釋、不要加引號；保留行數、順序與專有名詞，編號格式原樣保留。";
+}
+// 編號批次解析：行數/編號/順序全對才接受，否則回 null 由呼叫端逐句重試。
+function parseNumberedBatch(out, expected) {
+  if (!out) return null;
+  const lines = String(out).trim().split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+  if (lines.length !== expected) return null;
+  const arr = [];
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(/^(\d+)[.、)]\s*(.+)$/);
+    if (!m || Number(m[1]) !== i + 1 || !m[2].trim()) return null;
+    arr.push(m[2].trim());
+  }
+  return arr;
+}
 const SECRET_FIELDS = ["sttKey", "translateKey", "visionKey", "localToken",
   "twitchAccessToken", "twitchRefreshToken", "twitchAuth", "twitchDevicePending"];
 function clampNum(v, lo, hi, dflt) { const n = Number(v); return isNaN(n) ? dflt : Math.min(hi, Math.max(lo, n)); }
@@ -95,6 +145,8 @@ function normalizeSettings(s) {
   out.chatOverlayOpacity = clampNum(out.chatOverlayOpacity, 0.35, 1, 0.82);
   if (typeof out.chatSendLang !== "string" || !out.chatSendLang) out.chatSendLang = "ja";
   out.searchLiveOnly = out.searchLiveOnly !== false;
+  out.indexTranslateEnabled = out.indexTranslateEnabled === true;
+  out.indexVisionEnabled = out.indexVisionEnabled === true;
   out.twitchClientId = typeof out.twitchClientId === "string" ? out.twitchClientId.trim() : "";
   return out;
 }
@@ -126,7 +178,10 @@ function backendStatus(s) {
     openai: { configured: backendReadyFor(s, "openai"), endpoint: s.translateEndpoint || "",
       translateModel: s.translateModel || "", sttModel: s.sttModel || "",
       visionModel: s.visionModel || s.translateModel || "", hasKey: !!(s.translateKey || s.sttKey),
-      preset: s.providerPreset || "custom" }
+      preset: s.providerPreset || "custom" },
+    index: { enabled: !!s.indexTranslateEnabled, visionEnabled: !!s.indexVisionEnabled,
+      endpoint: INDEX_TRANSLATE.endpoint, model: INDEX_TRANSLATE.model,
+      via: "Windows 本地版代理（/api/extension/translate、/api/ocr）" }
   };
 }
 
@@ -184,6 +239,12 @@ function backendOrder(s) {
 }
 // 只推薦一條路徑：字幕軌優先（免辨識）→ 已設定本地後端（免雲端費用）→ 雲端。
 function recommendPath(s, hasCaptions) {
+  s = s || {};
+  if (s.indexTranslateEnabled === true)
+    return { path: "index-proxy", label: "Bilibili Index-Translate（經 Windows 本地版代理）",
+      reason: backendReadyFor(s, "local")
+        ? "已啟用免費公開 API 範本（免金鑰、文字/圖片送 Bilibili、無額度/可用性保證）；需本地版開啟並已在本地版套用同一範本，失敗退回既有後端。"
+        : "已啟用範本但未設定 Windows 本地版位址：插件直連會被 WAF 回 412，未連本地版時此範本不可用，請先填區網位址/token 並開啟本地版。" };
   if (hasCaptions) return { path: "captions", label: "字幕軌翻譯", reason: "影片已有字幕軌，只需翻譯、不需辨識，最快也最省。" };
   if (backendReadyFor(s, "local")) return { path: "local", label: "Windows 本地後端", reason: "已設定本地版位址，音訊不送雲端、無雲端費用。" };
   if (backendReadyFor(s, "openai")) return { path: "openai", label: "雲端 OpenAI 相容服務", reason: "已設定雲端端點；會產生費用，音訊／文字會送到該服務。" };
@@ -264,6 +325,7 @@ async function fetchChat(s, endpoint, key, body, timeoutMs, label) {
 }
 async function listModels(endpoint, key) {
   if (!endpoint) throw new Error("尚未填端點位址");
+  if (isIndexEndpoint(endpoint)) throw indexProxyError("Bilibili Index-Translate 模型清單");
   const headers = {};
   if (key) headers["Authorization"] = "Bearer " + key;
   const d = await fetchJson(endpoint.replace(/\/$/, "") + "/models", { headers }, 15000, "模型清單");
@@ -279,6 +341,7 @@ const LANG_NAMES = {
 };
 
 async function translateOpenAI(s, text, targetLang) {
+  if (isIndexEndpoint(s.translateEndpoint)) throw indexProxyError();
   const target = LANG_NAMES[targetLang || s.targetLang] || targetLang || s.targetLang;
   const out = await fetchChat(s, s.translateEndpoint, s.translateKey, {
     model: s.translateModel, temperature: s.temperature,
@@ -290,23 +353,46 @@ async function translateOpenAI(s, text, targetLang) {
   return maybeTraditional(out.trim(), targetLang || s.targetLang);
 }
 
-async function translateLocal(s, text, targetLang, sourceLang) {
+async function translateLocalFull(s, text, targetLang, sourceLang, opts) {
   // 端點：POST {localUrl}/api/extension/translate {text,target_lang,source_lang}
   // Windows 本地版已實作（--lan 需 X-Lan-Token）；失敗會明講，不假裝成功。
+  // Index-Translate 範本經此代理：附 provider/purpose/prompt_hint，本地版以其
+  // 已套用的供應商設定呼叫 Bilibili（插件不直連、不送假金鑰）。
+  opts = opts || {};
+  if (!s.localUrl) throw indexProxyError();
   const headers = { "Content-Type": "application/json" };
   if (s.localToken) headers["X-Lan-Token"] = s.localToken;
+  const body = { text, target_lang: targetLang || s.targetLang, source_lang: sourceLang || s.sourceLang };
+  if (opts.provider) {
+    body.provider = opts.provider;
+    body.purpose = opts.purpose || "subtitle";
+    body.prompt_hint = indexPrompt(body.purpose, body.target_lang);
+    body.model = INDEX_TRANSLATE.model;
+  }
   const d = await fetchJson(s.localUrl.replace(/\/$/, "") + "/api/extension/translate", {
-    method: "POST", headers,
-    body: JSON.stringify({ text, target_lang: targetLang || s.targetLang, source_lang: sourceLang || s.sourceLang })
-  }, s.translateTimeoutSec * 1000, "翻譯");
+    method: "POST", headers, body: JSON.stringify(body)
+  }, Math.max(s.translateTimeoutSec, opts.provider ? 15 : 0) * 1000, "翻譯");
   const out = d && (d.translated || d.translation || d.text);
   if (!out) throw new Error("本地版回傳格式不符");
-  return maybeTraditional(String(out).trim(), targetLang || s.targetLang);
+  return { text: maybeTraditional(String(out).trim(), targetLang || s.targetLang),
+           provider: (d && (d.translate_provider || d.provider)) || "", via: (d && d.via) || "" };
+}
+async function translateLocal(s, text, targetLang, sourceLang) {
+  return (await translateLocalFull(s, text, targetLang, sourceLang)).text;
+}
+async function translateIndexProxy(s, text, targetLang, sourceLang, purpose) {
+  return translateLocalFull(s, text, targetLang, sourceLang,
+    { provider: "bilibili-index", purpose: purpose || "subtitle" });
 }
 
 async function translate(s, text, opts) {
   opts = opts || {};
-  const order = backendOrder(s);
+  s = normalizeSettings(s);
+  // Index-Translate 啟用時先經本地版代理，失敗退回既有後端（直連 Index 端點不算既有後端）
+  const order = s.indexTranslateEnabled
+    ? ["index-proxy"].concat(backendOrder(s).filter((b) =>
+        b !== "local" && !(b === "openai" && isIndexEndpoint(s.translateEndpoint))))
+    : backendOrder(s);
   if (!order.length) throw new Error("尚未設定翻譯後端：請開啟設定，選 Windows 本地版或填雲端端點與金鑰。插件不能連 Muse。");
   const t0 = Date.now(); let lastErr = null;
   for (let i = 0; i < order.length; i++) {
@@ -316,7 +402,9 @@ async function translate(s, text, opts) {
       let out = null, attemptErr = null;
       for (let attempt = 0; attempt <= s.retryCount; attempt++) {
         try {
-          out = backend === "local"
+          out = backend === "index-proxy"
+            ? (await translateIndexProxy(s, text, opts.targetLang, opts.sourceLang, opts.purpose || "subtitle")).text
+            : backend === "local"
             ? await translateLocal(s, text, opts.targetLang, opts.sourceLang)
             : await translateOpenAI(s, text, opts.targetLang);
           attemptErr = null; break;
@@ -329,7 +417,8 @@ async function translate(s, text, opts) {
       if (attemptErr) throw attemptErr;
       DIAG.last_latency_ms = Date.now() - t0;
       DIAG.last_latency_s = Math.round((Date.now() - t0) / 100) / 10;
-      return { text: out, backend, fallbackUsed: i > 0 };
+      return { text: out, backend: backend === "index-proxy" ? "index-proxy（Windows 本地版→Bilibili）" : backend,
+               fallbackUsed: i > 0 };
     } catch (e) {
       lastErr = e;
       if (e && e.timeout) DIAG.translate_timeouts += 1;
@@ -358,6 +447,7 @@ function parseBatchJson(out, expected) {
   return arr.map((x) => x.trim());
 }
 async function translateBatchOpenAI(s, texts, targetLang) {
+  if (isIndexEndpoint(s.translateEndpoint)) throw indexProxyError();
   const target = LANG_NAMES[targetLang || s.targetLang] || targetLang || s.targetLang;
   const out = await fetchChat(s, s.translateEndpoint, s.translateKey, {
     model: s.translateModel, temperature: s.temperature,
@@ -371,11 +461,53 @@ async function translateBatchOpenAI(s, texts, targetLang) {
   if (!arr) throw new Error("批次翻譯回傳格式不符（非等長 JSON 陣列）");
   return arr.map((x) => maybeTraditional(x, targetLang || s.targetLang));
 }
+async function translateBatchIndexProxy(s, list, opts) {
+  // 編號批次（每批 15 則）經本地版代理一次送；行數/編號不符逐句重試，單則失敗只標該則。
+  const results = [];
+  for (let i = 0; i < list.length; i += 15) {
+    const chunk = list.slice(i, i + 15);
+    let arr = null;
+    if (chunk.length > 1) {
+      const numbered = chunk.map((t, j) => (j + 1) + ". " + t.replace(/\s*\n\s*/g, " ")).join("\n");
+      const out = (await translateIndexProxy(s, numbered, opts.targetLang, opts.sourceLang, "chat")).text;
+      arr = parseNumberedBatch(out, chunk.length);
+    }
+    if (arr) { for (const t of arr) results.push({ ok: true, translated: maybeTraditional(t, opts.targetLang || s.targetLang) }); continue; }
+    for (const text of chunk) {
+      try {
+        const out = (await translateIndexProxy(s, text, opts.targetLang, opts.sourceLang, "chat")).text;
+        results.push({ ok: true, translated: out });
+      } catch (e) { results.push({ ok: false, error: String(e && e.message || e) }); }
+    }
+  }
+  return results;
+}
 async function translateBatch(s, texts, opts) {
   opts = opts || {};
+  s = normalizeSettings(s);
   const list = (texts || []).map((t) => String(t || "")).filter((t) => t.trim());
   if (!list.length) return { results: [], backend: "" };
-  const order = backendOrder(s);
+  if (s.indexTranslateEnabled) {
+    try {
+      const results = await translateBatchIndexProxy(s, list, opts);
+      if (results.some((r) => r.ok))
+        return { results, backend: "index-proxy（Windows 本地版→Bilibili）", fallbackUsed: false };
+      throw new Error((results[0] && results[0].error) || "Index-Translate 代理翻譯全部失敗");
+    } catch (e) {
+      if (e && e.timeout) { DIAG.translate_timeouts += 1; throw e; }
+      DIAG.last_error = String(e && e.message || e);
+      // 代理失敗退回既有後端（下方 order 排除直連 Index 與已用過的本地代理）
+      const fb = backendOrder(s).filter((b) => b !== "local" &&
+        !(b === "openai" && isIndexEndpoint(s.translateEndpoint)));
+      if (!fb.length) throw new Error(DIAG.last_error + "；且無既有後端可退回。" + indexProxyError().message);
+      const r = await translateBatchExisting(s, list, opts, fb);
+      r.fallbackUsed = true;
+      return r;
+    }
+  }
+  return translateBatchExisting(s, list, opts, backendOrder(s));
+}
+async function translateBatchExisting(s, list, opts, order) {
   if (!order.length) throw new Error("尚未設定翻譯後端：請開啟設定，選 Windows 本地版或填雲端端點與金鑰。插件不能連 Muse、本身不含模型。");
   let lastErr = null;
   for (let i = 0; i < order.length; i++) {
@@ -460,6 +592,15 @@ async function testCloudChecks(s) {
   const cache = {};
   for (const g of groups) {
     if (!g.endpoint) { checks.push({ name: g.name + "位址", ok: false, detail: "未填端點" }); continue; }
+    if (isIndexEndpoint(g.endpoint)) {
+      checks.push({ name: g.name + "位址", ok: !!s.indexTranslateEnabled,
+        detail: "Bilibili Index-Translate 免金鑰公開端點；插件不直連（WAF 412），經 Windows 本地版代理" +
+          (s.indexTranslateEnabled ? "（已啟用，見下方代理實測）" : "（範本未啟用，按範本並啟用後才會使用）") });
+      checks.push({ name: g.name + "金鑰", ok: true, detail: "免金鑰，不需也不應填假金鑰" });
+      checks.push({ name: g.name + "模型", ok: g.model === INDEX_TRANSLATE.model,
+        detail: g.model === INDEX_TRANSLATE.model ? g.model + "（範本模型）" : "模型應為 " + INDEX_TRANSLATE.model });
+      continue;
+    }
     const ck = g.endpoint + "|" + (g.key ? "key" : "nokey");
     if (!(ck in cache)) {
       try { cache[ck] = { ids: await listModels(g.endpoint, g.key) }; }
@@ -501,12 +642,53 @@ async function testLocalChecks(s) {
   }
   return checks;
 }
+async function testIndexChecks(s) {
+  // 一鍵驗證經代理實翻一句；圖文只查狀態（不送圖片），明示用途與限制。
+  const checks = [];
+  if (!s.localUrl) {
+    checks.push({ name: "Index代理", ok: false, detail: indexProxyError().message });
+    return checks;
+  }
+  const headers = {};
+  if (s.localToken) headers["X-Lan-Token"] = s.localToken;
+  let cfg = null;
+  try {
+    const d = await fetchJson(s.localUrl.replace(/\/$/, "") + "/api/status", { headers }, 10000, "本地連線");
+    cfg = (d && d.config) || {};
+    const isIdx = cfg.cloud_provider === "bilibili-index" || isIndexEndpoint(cfg.cloud_endpoint);
+    checks.push({ name: "Index代理位址", ok: true, detail: s.localUrl + " /api/status 回應正常（Windows 本地版已開啟）" });
+    checks.push({ name: "Index本地版範本", ok: isIdx,
+      detail: isIdx ? "本地版已套用 Bilibili Index-Translate 範本（免金鑰）"
+        : "本地版目前供應商為 " + (cfg.cloud_provider || cfg.translate_provider || "未設定") +
+          "，尚未套用 Index 範本：代理翻譯會用本地版現有供應商，請在本地版設定套用同一範本後再測" });
+  } catch (e) {
+    checks.push({ name: "Index代理位址", ok: false,
+      detail: "連不上 Windows 本地版：" + String(e && e.message || e) + "。" + indexProxyError().message });
+    checks.push({ name: "Index實翻", ok: false, detail: "代理未連通，無法實測；未連本地版時此範本不可用" });
+    return checks;
+  }
+  try {
+    const r = await translateIndexProxy(s, "こんにちは、今日の配信も楽しみです。", "zh-TW", "ja", "subtitle");
+    checks.push({ name: "Index實翻", ok: !!r.text,
+      detail: "經代理實翻成功：「" + r.text + "」（文字已送 Bilibili；免費公開服務無額度/可用性保證）" });
+  } catch (e) {
+    checks.push({ name: "Index實翻", ok: false,
+      detail: "經代理實翻失敗：" + String(e && e.message || e) + "；失敗時會退回既有後端" });
+  }
+  checks.push({ name: "Index圖文狀態", ok: !!s.indexVisionEnabled,
+    detail: s.indexVisionEnabled
+      ? "OCR/圖文視覺已同步套用 " + INDEX_TRANSLATE.model + "，經本地版 /api/ocr 代理（圖片會送 Bilibili）；本次只查狀態、未送圖片，本地版視覺模型：" +
+        ((cfg && (cfg.cloud_vision_model || cfg.cloud_translate_model)) || "未設定（請在本地版確認）")
+      : "OCR/圖文視覺未同步套用（可在設定勾選同步，圖片會送 Bilibili）" });
+  return checks;
+}
 async function testConnection(s, only) {
   s = normalizeSettings(s);
   const t0 = Date.now();
   let checks = [];
   if ((!only || only === "local") && backendReadyFor(s, "local")) checks = checks.concat(await testLocalChecks(s));
   if ((!only || only === "openai") && backendReadyFor(s, "openai")) checks = checks.concat(await testCloudChecks(s));
+  if (!only && s.indexTranslateEnabled) checks = checks.concat(await testIndexChecks(s));
   if (!checks.length) throw new Error("尚未設定任何後端：請先填本地版位址或雲端端點/模型");
   const addrOk = checks.filter((c) => /位址$/.test(c.name)).some((c) => c.ok);
   const detail = checks.map((c) => (c.ok ? "✓ " : "✗ ") + c.name + "：" + c.detail).join("\n")
@@ -520,9 +702,30 @@ async function testOllama(url) {
   return { ok: true, models: names, detail: "Ollama 可連通，已安裝模型 " + names.length + " 個" + (names.length ? "：" + names.join("、") : "（請先 ollama pull 模型）") };
 }
 
+async function ocrViaLocalProxy(s, dataUrl, targetLang, sourceLang) {
+  // 圖文經 Windows 本地版 POST /api/ocr 代理（插件 Origin CORS 已開放、區網需 token）；
+  // 本地版以其視覺設定呼叫 Index-Translate，圖片會送 Bilibili。回傳原文+譯文。
+  if (!s.localUrl) throw indexProxyError("Bilibili Index-Translate 圖文");
+  const m = String(dataUrl || "").match(/^data:([^;,]+);base64,(.+)$/);
+  if (!m) throw new Error("圖片格式不符：需要 PNG/JPEG/WebP 的 data URL");
+  const headers = { "Content-Type": "application/json" };
+  if (s.localToken) headers["X-Lan-Token"] = s.localToken;
+  const d = await fetchJson(s.localUrl.replace(/\/$/, "") + "/api/ocr", {
+    method: "POST", headers,
+    body: JSON.stringify({ image_base64: m[2], mime: m[1], mode: "cloud", translate: true,
+      target_lang: targetLang || s.targetLang, source_lang: sourceLang || s.sourceLang,
+      provider: "bilibili-index", purpose: "vision",
+      prompt_hint: indexPrompt("vision", targetLang || s.targetLang), model: INDEX_TRANSLATE.model })
+  }, 60000, "圖片辨識");
+  if (!d || d.ok === false) throw new Error((d && d.error) || "本地版圖片代理回傳格式不符");
+  return { text: (d.text || "").trim(),
+           translated: maybeTraditional((d.translated || "").trim(), targetLang || s.targetLang),
+           route: d.route || "", warning: d.warning || "" };
+}
 async function ocrImage(s, dataUrl) {
   // 插件不內建 OCR 模型。視覺端點/模型/金鑰可分開設定，留空沿用翻譯設定。
   const endpoint = s.visionEndpoint || s.translateEndpoint;
+  if (isIndexEndpoint(endpoint)) throw indexProxyError("Bilibili Index-Translate 圖文");
   const model = s.visionModel || s.translateModel;
   const key = s.visionKey || s.translateKey;
   if (!endpoint || !model) {
@@ -1065,9 +1268,16 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({ ok: true, applied: r.applied, status: backendStatus(r.settings) });
       } else if (msg.type === "ocr") {
         const t0 = Date.now();
-        const text = await ocrImage(s, msg.dataUrl);
-        const r = await translate(s, text, { targetLang: msg.targetLang, sourceLang: msg.sourceLang });
-        sendResponse({ ok: true, text, translated: r.text, ms: Date.now() - t0, backend: r.backend });
+        if (s.indexTranslateEnabled && s.indexVisionEnabled) {
+          const r = await ocrViaLocalProxy(s, msg.dataUrl, msg.targetLang, msg.sourceLang);
+          if (!r.text) throw new Error("圖片中沒有辨識到文字：請換一張較清晰、文字較大的截圖。");
+          sendResponse({ ok: true, text: r.text, translated: r.translated, ms: Date.now() - t0,
+                         backend: "index-proxy（Windows 本地版→Bilibili）", warning: r.warning });
+        } else {
+          const text = await ocrImage(s, msg.dataUrl);
+          const r = await translate(s, text, { targetLang: msg.targetLang, sourceLang: msg.sourceLang, purpose: "vision" });
+          sendResponse({ ok: true, text, translated: r.text, ms: Date.now() - t0, backend: r.backend });
+        }
       } else if (msg.type === "transcribe") {
         const t0 = Date.now();
         const order = backendOrder(s);
@@ -1131,5 +1341,5 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { toTraditional, maybeTraditional, DIAG, diagSnapshot, fetchJson, TRANSLATE_TIMEOUT_MS, STT_TIMEOUT_MS, recommendPath, backendOrder, backendReadyFor, DEFAULTS, PROVIDER_PRESETS, normalizeSettings, sanitizeExport, mergeImport, backendStatus, parseStreamText, listModels, testConnection, parseBatchJson, translateBatch, TWITCH_PUBLIC_CLIENT_ID, TWITCH_SCOPE, TWITCH_LOGIN_STEPS, maskSecret, twitchGqlBlocked, parseTwitchDirectory, parseTwitchUser, parseTwitchHelix, mergeTwitchResults, twitchDeviceBody, twitchDeviceTokenBody, twitchRefreshBody, classifyTwitchError, twitchSearchGuidance, twitchDirectorySearch, twitchSearch, bilibiliSearch, bilibiliResolve, twitchAuthStatus, twitchDeviceStart, twitchDevicePoll, twitchLogout };
+  module.exports = { INDEX_TRANSLATE, isIndexEndpoint, indexPrompt, parseNumberedBatch, translate, ocrViaLocalProxy, toTraditional, maybeTraditional, DIAG, diagSnapshot, fetchJson, TRANSLATE_TIMEOUT_MS, STT_TIMEOUT_MS, recommendPath, backendOrder, backendReadyFor, DEFAULTS, PROVIDER_PRESETS, normalizeSettings, sanitizeExport, mergeImport, backendStatus, parseStreamText, listModels, testConnection, parseBatchJson, translateBatch, TWITCH_PUBLIC_CLIENT_ID, TWITCH_SCOPE, TWITCH_LOGIN_STEPS, maskSecret, twitchGqlBlocked, parseTwitchDirectory, parseTwitchUser, parseTwitchHelix, mergeTwitchResults, twitchDeviceBody, twitchDeviceTokenBody, twitchRefreshBody, classifyTwitchError, twitchSearchGuidance, twitchDirectorySearch, twitchSearch, bilibiliSearch, bilibiliResolve, twitchAuthStatus, twitchDeviceStart, twitchDevicePoll, twitchLogout };
 }

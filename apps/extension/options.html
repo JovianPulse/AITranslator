@@ -40,9 +40,16 @@
 <option value="openrouter">OpenRouter</option>
 <option value="ollama">Ollama（本機 http://localhost:11434/v1）</option>
 <option value="lmstudio">LM Studio（本機 http://localhost:1234/v1）</option>
+<option value="bilibili-index">Bilibili Index-Translate（免費公開 API，免申請）</option>
 <option value="custom">自訂端點</option></select>
 <button id="applyPreset" type="button">套用範本位址與模型（不覆寫金鑰）</button>
 <div id="presetNote" class="note"></div>
+<div id="indexBox" class="warn" style="display:none;margin-top:10px">
+<b>Bilibili Index-Translate（免費公開 API，免申請）</b>：免金鑰、不要求假金鑰；<b>文字/圖片會送到 Bilibili 伺服器翻譯</b>，官方未公布額度/限流/資料保留/<b>可用性無保證</b>，可能限流、變更或停用，失敗退回既有後端。<b>非預設</b>，只有你按下方套用並啟用才會使用；套用只改翻譯（與勾選的視覺）端點/模型，<b>不改 STT、不覆寫金鑰</b>。
+插件直連會被 Bilibili WAF 回 412（不移除 Origin 繞風控），須<b>經 Windows 本地版代理</b>：①開啟本地版（區網模式）②在本地版設定套用同一範本 ③上方填本地版區網位址/token ④按連線測試實翻驗證。未連本地版時此範本不可用，介面會明講、不假裝可用。
+<label><input type="checkbox" id="indexTranslateEnabled" style="width:auto"> 啟用此範本翻譯（字幕/聊天/文字，經本地版代理）</label>
+<label><input type="checkbox" id="indexVisionEnabled" style="width:auto"> 同步套用到 OCR/圖文視覺（圖片經本地版代理送 Bilibili）</label>
+</div>
 <label>辨識（STT）端點</label><input id="sttEndpoint" placeholder="https://api.openai.com/v1">
 <label>辨識模型（可手填，或取得清單後選）</label><input id="sttModel" list="sttModels" placeholder="whisper-1"><datalist id="sttModels"></datalist>
 <button class="listModels" data-kind="stt" type="button">取得辨識模型清單</button>

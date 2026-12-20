@@ -11,6 +11,7 @@ const DEFAULTS = {mode:"auto",backend:"none",fallbackOrder:"primary-first",provi
   visionEndpoint:"",visionModel:"",visionKey:"",
   localUrl:"http://192.168.1.10:8772",localToken:"",targetLang:"zh-TW",sourceLang:"auto",
   bilingual:true,fontSize:20,bgOpacity:0.65,enabled:true,chatLangMode:"skip-target",chatLangs:["ja","en","ko"],
+  indexTranslateEnabled:false,indexVisionEnabled:false,
   translateTimeoutSec:10,sttTimeoutSec:30,retryCount:0,temperature:0.2,streamEnabled:false,twitchClientId:""};
 let presets = {};
 function send(msg){return new Promise((res)=>{const p=api.runtime.sendMessage(msg,res);if(p&&p.catch)p.catch((e)=>res({ok:false,error:String(e)}));});}
@@ -19,6 +20,8 @@ function readForm(){
   for(const f of FIELDS)s[f]=$(f).value.trim();
   for(const f of NUM_FIELDS){const n=Number($(f).value);s[f]=isNaN(n)?DEFAULTS[f]:n;}
   s.bilingual=$("bilingual").checked;
+  s.indexTranslateEnabled=$("indexTranslateEnabled").checked;
+  s.indexVisionEnabled=$("indexVisionEnabled").checked;
   s.chatLangs=Array.from(document.querySelectorAll(".chatLang")).filter((c)=>c.checked).map((c)=>c.value);
   s.streamEnabled=$("streamEnabled").checked;
   s.fallback=s.fallbackOrder==="none"?"none":"auto";
@@ -28,6 +31,8 @@ function fillForm(s){
   for(const f of FIELDS)$(f).value=s[f]!=null?s[f]:"";
   for(const f of NUM_FIELDS)$(f).value=s[f]!=null?s[f]:DEFAULTS[f];
   $("bilingual").checked=!!s.bilingual;
+  $("indexTranslateEnabled").checked=!!s.indexTranslateEnabled;
+  $("indexVisionEnabled").checked=!!s.indexVisionEnabled;
   document.querySelectorAll(".chatLang").forEach((c)=>{c.checked=(s.chatLangs||["ja","en","ko"]).includes(c.value);});
   $("streamEnabled").checked=!!s.streamEnabled;
   showPresetNote();
@@ -35,6 +40,7 @@ function fillForm(s){
 function showPresetNote(){
   const p=presets[$("providerPreset").value];
   $("presetNote").textContent=p?("範本："+p.label+"｜位址 "+(p.endpoint||"（自填）")+"｜"+p.note):"";
+  $("indexBox").style.display=$("providerPreset").value==="bilibili-index"?"block":"none";
 }
 async function refreshStatus(){
   const r=await send({type:"recommend"});
@@ -47,7 +53,8 @@ async function refreshStatus(){
         +"主要後端："+(name[st.primary]||st.primary)+"\n"
         +"實際順序："+(st.order.length?st.order.map((b)=>name[b]||b).join(" → "):"（無可用後端）")+"（備援："+st.fallbackOrder+"）\n"
         +"本地版："+(st.local.configured?("已設定 "+st.local.url+(st.local.hasToken?"（含 token）":"（未填 token）")):"未設定")+"\n"
-        +"雲端/本機相容："+(st.openai.configured?("已設定 "+st.openai.endpoint+"｜翻譯 "+st.openai.translateModel+"｜辨識 "+(st.openai.sttModel||"未填")+"｜視覺 "+st.openai.visionModel+(st.openai.hasKey?"（含金鑰）":"（未填金鑰）")):"未設定");
+        +"雲端/本機相容："+(st.openai.configured?("已設定 "+st.openai.endpoint+"｜翻譯 "+st.openai.translateModel+"｜辨識 "+(st.openai.sttModel||"未填")+"｜視覺 "+st.openai.visionModel+(st.openai.hasKey?"（含金鑰）":"（未填金鑰）")):"未設定")
+        +(st.index?("\nBilibili Index-Translate："+(st.index.enabled?("已啟用（經 Windows 本地版代理，免金鑰，文字/圖片送 Bilibili）"+(st.index.visionEnabled?"｜圖文視覺已同步":"｜圖文未同步")):"未啟用（非預設，按範本並啟用才用）")):"");
     }
   } else {
     $("recommend").textContent="推薦路徑讀取失敗，請重新整理設定頁。";
@@ -66,7 +73,8 @@ async function load(){
 async function requestHostPermissions(s){
   const origins=[];
   for(const u of [s.sttEndpoint,s.translateEndpoint,s.visionEndpoint,s.localUrl,"http://localhost:11434","http://localhost:1234"]){
-    try{if(u)origins.push(new URL(u).origin+"/*");}catch(e){}
+    // Index-Translate 不直連（WAF 412），不申請其 host 權限；經本地版代理只需本地版位址權限
+    try{if(u&&new URL(u).hostname!=="index-translate.bilibili.com")origins.push(new URL(u).origin+"/*");}catch(e){}
   }
   if(origins.length&&api.permissions&&api.permissions.request){
     try{await api.permissions.request({origins:[...new Set(origins)]});}catch(e){}
@@ -93,8 +101,22 @@ $("providerPreset").addEventListener("change",showPresetNote);
 $("applyPreset").addEventListener("click",async()=>{
   const p=presets[$("providerPreset").value];
   if(!p){$("result").textContent="範本讀取失敗，請重新整理設定頁。";return;}
+  if($("providerPreset").value==="bilibili-index"){
+    // 一鍵套用翻譯端點+模型；視覺依勾選同步；不改 STT、不覆寫/不要求金鑰
+    $("translateEndpoint").value=p.endpoint;
+    $("translateModel").value=p.translateModel;
+    if($("indexVisionEnabled").checked){$("visionEndpoint").value=p.endpoint;$("visionModel").value=p.visionModel;}
+    $("indexTranslateEnabled").checked=true;
+    $("backend").value="local"; // 經 Windows 本地版代理；失敗退回既有後端（備援順序）
+    await saveNow("套用 Index-Translate 範本並啟用");
+    $("result").textContent="已套用並啟用「"+p.label+"」：翻譯 "+p.endpoint+"｜"+p.translateModel
+      +($("indexVisionEnabled").checked?"｜OCR/圖文視覺同步套用（圖片經代理送 Bilibili）":"｜圖文視覺未同步")
+      +"｜STT 未更動、金鑰未更動（免金鑰）。\n"+p.note
+      +"\n下一步：①開啟 Windows 本地版（區網模式）②在本地版設定套用同一範本 ③確認上方區網位址/token ④按「連線測試」經代理實翻一句驗證。未連本地版時此範本不可用。";
+    return;
+  }
   if(p.endpoint){$("sttEndpoint").value=p.endpoint;$("translateEndpoint").value=p.endpoint;$("visionEndpoint").value="";}
-  $("sttModel").value=p.sttModel||"";
+  if(p.sttModel!==null)$("sttModel").value=p.sttModel||"";
   $("translateModel").value=p.translateModel||"";
   $("visionModel").value=p.visionModel||"";
   if($("backend").value==="none")$("backend").value="openai";
