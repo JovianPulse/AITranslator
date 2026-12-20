@@ -94,6 +94,10 @@ jobs:
             ## ⚠️ 未簽章，無法直接裝真 iPhone
             本 Release 的 IPA 是**未簽章**建置（CODE_SIGNING_ALLOWED=NO），**無法直接安裝到真 iPhone**，需 Apple Developer 簽章／TestFlight 才能安裝。模擬器 .app zip 供模擬器測試。**未真機實測**（開發者沒有 iPhone），僅 CI 模擬器建置＋單元測試通過。
 
+            ## 功能（v0.3.0 ReplayKit 系統音訊骨架）
+            - 新增 Broadcast Upload Extension（com.ailivetranslate.app.broadcast）：只處理 .audioApp 系統播放音訊（忽略 video/麥克風），轉 16kHz mono 寫 App Group ring buffer（約 30 秒、溢位丟棄誠實顯示），主 App 讀取餵 Apple Speech 辨識、譯文走既有翻譯後端（無後端只原文）。
+            - 影片頁「系統音訊字幕（ReplayKit）」區塊：系統廣播按鈕手動啟動引導（系統顯示錄製指示、無法背景偷錄、預設不錄麥克風、不存檔）、接收狀態/音量/已接收秒數/丟棄樣本、原文與譯文（字幕開關同步）。
+            - ⚠️ 真機廣播流程未驗證：需 Apple Developer 簽章（主 App＋extension provisioning 與 App Groups entitlement）＋真 iPhone；未簽章 IPA 裝不了真機、模擬器驗不了 broadcast，CI 僅建置＋ring buffer/格式轉換單元測試。DRM/FairPlay 與通話音訊由 iOS 靜音，不繞過。
             ## 功能（v0.2.2 同步 Android v1.6.15）
             - Twitch 搜尋兩層：未登入免金鑰公開目錄備援（searchFor 已被 integrity check 擋下、真連線實測，不偽造 integrity／不冒充登入；精確頻道 user(login)＋精確分類 game(name) 直播＋熱門與中／日／英／韓目錄首頁各 30 筆關鍵字過濾，非全站搜尋、來源明講、零結果誠實、不支援下一頁）。
             - Twitch 官方登入：搜尋頁直接有「Twitch 官方登入搜尋（逐步引導 5 步）」入口；自建 Client ID＋device code 登入（scope 只 user:write:chat、搜尋不需額外 scope、token 存 Keychain、登出清除），登入後搜尋共用 token 走 Helix search/channels 完整搜尋（可分頁），發言沿用同一登入。
@@ -112,6 +116,6 @@ jobs:
             - 語音/對話：麥克風＋Apple Speech 辨識→後端翻譯；對話雙區可旋轉 180 度。畫面/文字：貼文字翻譯＋選圖 Vision OCR→翻譯。
 
             ## 邊界
-            - iOS 沒有 Android 的內部音訊擷取，原型不做 ReplayKit：影片字幕靠官方字幕/聊天翻譯/麥克風或 Windows 本地版；畫面翻譯用相簿選圖 OCR，非即時螢幕擷取。
+            - iOS 沒有 Android 的內部音訊擷取；v0.3.0 起有 ReplayKit 系統音訊骨架（需簽章真機，未驗證），其餘影片字幕靠官方字幕/聊天翻譯/麥克風或 Windows 本地版；畫面翻譯用相簿選圖 OCR，非即時螢幕擷取。
             - 會員限定/私人聊天讀不到，不繞 DRM、會員或地區限制。
             - 真連線驗證（建置沙盒，程式相同 headers/body）：直播 get_live_chat 74 actions、存檔重播 offset 逐頁遞增＋seek 跳窗對齊、一般影片無聊天室、搜尋只看直播 20/20 直播徽章；Twitch GQL integrity 被擋（明講備援）、IRC 沙盒 TLS 被擋以 fixture 驗證。真 iPhone 安裝/播放/手感/Speech/OCR/Keychain/登入發言未驗證。
