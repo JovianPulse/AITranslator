@@ -5,6 +5,8 @@ Python 3.10+ 標準函式庫核心、零必裝依賴。不繞過 DRM／登入／
 
 > 本地版不能直連 Muse 內建模型。即時翻譯需要你自己的本地或雲端模型（見下方供應商設定）；未設定時程式會明講缺什麼，不會產生假字幕。
 
+> v1.6.0（2026-12-20）新增 YouTube＋Twitch 公開直播聊天室翻譯：影片入口貼連結自動辨識平台，按明顯的「開啟聊天室翻譯」即可，電腦直接讀公開聊天、免登入免金鑰（YouTube 為自寫最小 Innertube live chat continuation 輪詢、未引入 GPL 程式碼；Twitch 為匿名唯讀 IRC justinfan、TLS `irc.chat.twitch.tv:6697`，PING/PONG、PRIVMSG 與 tags 解析）。會員限定／私人／聊天關閉讀不到時白話明講，不繞限制、不產生假訊息。共用聊天管線：去重、節流抽樣（佇列上限 40、丟棄計數，冷門台全翻、熱門台只翻最新幾則）、批次合併翻譯、單則失敗不卡整體、無翻譯供應商時明講缺什麼仍顯示原文；翻譯沿用既有供應商設定（預設本地 Ollama／雲端，金鑰遮罩不進 repo），本地版不能直連 Muse 內建模型。每則先偵測語系（四版統一預設）：已是目標語言（預設繁體中文）只顯示原文、其他語系才翻，簡體中文直接轉繁體不送供應商；設定可改「只翻選定語系」或「全翻」。純表情／純連結／純數字不送翻譯（連結與表情在混合訊息中以佔位符保護不翻），重複刷屏合併計數（×N），同句短時間重複用翻譯快取。Super Chat／會員／置頂／版主訊息優先、永遠翻譯（YouTube 可解析置頂橫幅與徽章；Twitch 置頂不經匿名 IRC 傳送、無法顯示置頂標記，介面誠實標示）。顯示原文＋譯文雙行、可切只看譯文、譯文標語系小標籤（如 [日文]）、可暫停接收；狀態顯示來源／連線／每分鐘訊息數／丟棄數／錯誤白話與下一步。新增聊天輪詢端點供空間／App／插件（見下「聊天室翻譯」），沿用既有 token／CORS／PNA 與 space_stream 開關邏輯。ffmpeg 仍為 LGPL 外部元件不內建；四入口其他三者（對話／語音／畫面截圖文字）不要求直播連結。只打包、未正式發布（不切 tag），Windows 真機待實測。
+>
 > v1.5.0（2026-12-19）介面/架構/運算配置優化（接續空間版同等優化，依本地版邊界實作）：影片流程改為「貼連結或搜尋 → 自動檢查官方字幕軌 → 只推薦一個來源（官方字幕／本地辨識／雲端辨識／上傳字幕檔，其他方式收合）→ 按開始翻譯」；狀態白話一句、診斷收合（延遲分段擷取/辨識/翻譯/顯示、實際後端、快取/去重）、錯誤就地顯示＋下一步、設定常用在前進階收合、版本標示與更新紀錄可見。步數對照：改前約 7 步（選功能→搜尋或貼連結→載入播放器→自己判斷字幕來源→選模式/語言→開始→展開診斷找錯誤）；改後 3 步（貼連結或搜尋→看推薦來源→開始翻譯），對話/語音/畫面文字維持免直播連結。架構：字幕來源 adapter 共用字幕事件、翻譯層與顯示層分離、MODEL_CATALOG 集中目錄、單一狀態機（未設定/下載中/就緒/運行中/降載/失敗/已停止）、設定單一真相＋版本遷移（保留金鑰與供應商選擇）、錯誤分類白話＋下一步。運算配置：上下文感知翻譯（前幾句）、術語表、小塊合併批次、重複句快取、ASR 原文標點/重複修正與去重、擷取/辨識/翻譯平行、官方字幕軌預取檢查、延遲分段量測、硬體分級（入門/主流/旗艦）自動降載。模型：新增原生 sherpa-onnx CPU ONNX 引擎，SenseVoice int8（中/英/日/韓/粵，約 239 MB）可一鍵下載（按了才下載、顯示進度）；Moonshine Base JA 與 Streaming Zipformer 八語可辨識已放入 `models/sherpa/<模型>/` 的模型，但一鍵下載來源尚未內建、介面明示缺口，日文目前仍只推薦 faster-whisper small、台灣華語 Breeze-ASR-25、英文 base、多語 small，只推薦一個完全適用模型。Vulkan 評估結論：Windows 原生 Vulkan 真實可用，但官方 whisper.cpp Windows release 未含 Vulkan 建置（需自編 `-DGGML_VULKAN=ON` 或第三方建置），本程式不自動下載第三方建置、不做假加速；僅使用者自備 whisper.cpp 且同目錄有 `ggml-vulkan.dll` 時可選 Vulkan，探測不到明示退回 CPU，預設 CPU 主線。既有 extension/space 串流端點、CORS/PNA、token 行為不變；只打包、未正式發布，Windows 真機待實測。
 >
 > v1.4.2（2026-12-19）ffmpeg 授權修正：元件頁下載改用 FFmpeg-Builds（原 BtbN）Windows x86_64 **LGPL shared** 建置（FFmpeg 9.1、約 79 MB、LGPL-3.0-or-later；無 `--enable-gpl`／`--enable-nonfree`，不含 libx264／libx265），取代舊版 gyan.dev essentials（GPLv3）。下載後除 `ffmpeg.exe`／`ffprobe.exe` 與 shared DLL 外，授權檔保留為 `tools/ffmpeg-LICENSE.txt`、建置資訊記錄在 `tools/ffmpeg-BUILD-INFO.txt`；元件頁會偵測舊 GPL 建置並提示重新下載 LGPL 版覆蓋，不自動刪除使用者檔案。新增 `THIRD_PARTY_NOTICES.md` 第三方授權總覽（ffmpeg、yt-dlp 等外部元件皆不打包在安裝包內、使用者觸發下載或自行安裝）。功能與端點不變；只打包、未正式發布。
@@ -48,6 +50,22 @@ Python 3.10+ 標準函式庫核心、零必裝依賴。不繞過 DRM／登入／
 **模型推薦（只給一個）**：設定頁依來源語言只推薦一個 STT 模型、只下載那一個：日文 → faster-whisper `small`（本地版沒有 App 的 Moonshine 日文引擎）、台灣華語 → Breeze-ASR-25、英文 → faster-whisper `base`、自動/其他語言 → `small`。按「套用這個推薦」即寫入設定，照提示完成下載/安裝即可。
 
 新增端點（本機 UI 用，區網需 token）：`GET /api/features/status`、`GET /api/recommend?source_lang=`、`POST /api/dialog/translate`、`/api/dialog/voice`、`/api/voice/translate`、`/api/text/translate`、`/api/ocr`、`/api/cloud/test`；v1.4.1 另加 `GET /api/cloud/templates`、`GET /api/models/inventory`、`POST /api/cloud/models`（/models 清單）、`/api/local/test`（本地服務分項測試）、`/api/settings/import`、`/api/settings/reset`、`/api/models/delete`。既有插件/App/空間串流端點不變。
+
+## 聊天室翻譯（v1.6.0，YouTube／Twitch 公開直播）
+
+1. 首頁「1. 影片即時翻譯」貼上或搜尋點選 YouTube／Twitch 公開直播連結（自動辨識平台），在「聊天室翻譯」卡按 **開啟聊天室翻譯**。聊天與字幕翻譯互相獨立，可只開聊天。
+2. 電腦直接讀公開聊天：YouTube 自寫最小 Innertube live chat（從 watch 頁取 initial continuation 後輪詢 `get_live_chat`），Twitch 匿名唯讀 IRC（justinfan，TLS 6697）。**不用登入、不用金鑰**；會員限定／私人／聊天已關閉的直播讀不到，畫面會白話說明，不繞限制、不產生假訊息。Twitch 訂閱者限定／追隨者限定發言仍可公開讀取，狀態會標示；Twitch 置頂訊息不經匿名 IRC 傳送，無法顯示置頂標記。
+3. 翻譯沿用「設定」頁既有翻譯供應商（預設本地 Ollama／LM Studio，或雲端 OpenAI 相容；金鑰只存本機、遮罩顯示）。**本地版不能直連 Muse 內建模型**；未設定供應商時聊天照常顯示原文並明講缺什麼，設定好後的新訊息自動開始翻譯。
+4. 每則先偵測語系：已是目標語言（預設繁體中文）只顯示原文、其他語系才翻（簡體中文直接轉繁體）；「翻譯範圍」可改 **只翻選定語系**（填逗號分隔代碼，例 `ja,en,ko`）或 **全翻**。純表情／純連結／純數字不送翻譯；重複刷屏合併成一則並計數（×12）；同句重複用翻譯快取。聊天太熱門時抽樣只翻最新幾則，狀態列顯示每分鐘訊息數與抽樣丟棄數；Super Chat／會員／置頂（YouTube）／版主訊息優先、永遠翻譯。
+5. 顯示原文＋譯文雙行與語系標籤（如 [日文]），可切「只看譯文」、可暫停接收（暫停期間的新訊息不接收）。狀態列顯示來源／連線／每分鐘訊息數／丟棄數／錯誤白話與下一步。
+
+聊天端點（供空間版／App／插件輪詢，`--lan` 時一律帶 `X-Lan-Token` header 驗證、localhost 不豁免；允許任意 Origin CORS＋Private Network Access，安全性靠 token；輪詢受「配對」頁 space_stream 開關控制，關閉時回 403）：
+
+- `POST /api/extension/chat/start` body `{url, target_lang}`（target_lang 可選，預設沿用設定繁體中文）→ `{ok, session_id, chat}`；已有聊天進行中回 409。
+- `GET /api/extension/chat/messages?since=N&session_id=`（session_id 可選）→ `{ok, session_id, running, paused, status, error, next, reset, lines, stats, chat}`。`since` 傳上次回應的 `next` 游標；`lines[]` 欄位：`index, author, text, translated, lang, lang_label, kind, kind_label, priority, repeat_count, status, note, ts, platform, emotes`。同一 `index` 可能因刷屏合併／譯文完成以更新後內容重送，客戶端以 `index` 覆寫；`reset=true` 表示新工作階段，應清空重讀。`status` 可能值：`pending`（翻譯中）、`translated`、`converted`（簡轉繁）、`original_only`（已是目標語言或純表情/連結/數字，原因在 `note`）、`skipped_sampling`（熱門抽樣略過）、`no_provider`（未設定翻譯供應商）、`failed`、`deleted`（被版主刪除）。`stats` 含 `received, dropped, merged, deduped, translated, skipped, failed, cache_hits, msgs_per_minute, queue_len`。
+- `POST /api/extension/chat/stop` body `{session_id}` → 停止；停止後仍可輪詢讀完已產生的訊息，直到下一場開始。
+
+本機 UI 端點：`POST /api/chat/start|stop|pause`、`GET /api/chat/status|messages?since=N`（區網需 token）。
 
 ## 手機連區網看字幕
 
@@ -173,7 +191,7 @@ Windows 官方安裝需透過 **WSL2**（或 Docker），**不是必要條件**�
 py -3 -m unittest discover -s tests -v
 ```
 
-涵蓋搜尋解析 fixture、SRT 解析／匯出、音訊切塊與 VAD、設定遮罩／匯出、伺服器 smoke test、插件端點、App 串流工作階段端點與平台同步（簡→繁、嵌入 origin、診斷欄位、看門狗逾時、平行 worker；mock 管線／供應商，不需真 yt-dlp），以及 v1.4.0 四功能（首頁入口順序、對話/語音/文字翻譯、雲端優先與失敗退回、連線測試、OCR tesseract/雲端視覺/兩條都沒就緒、單一模型推薦；mock STT/翻譯/雲端與假 tesseract 執行檔）。共 106 項（72 項基準＋v1.5.0 新增 9 項：模型目錄/狀態機、單一來源推薦、上下文/術語/快取/批次/去重、硬體分級/Vulkan 探測退回 CPU、錯誤分類、設定遷移保留金鑰、sherpa 語系門檻、介面流程標記、影片計畫/目錄端點、字幕檔批次翻譯；mock 供應商/字幕軌檢查，不需真金鑰；＋v1.4.2 新增 8 項：ffmpeg 下載來源為 LGPL、建置授權判定、解壓保留授權檔/DLL/建置資訊、缺授權檔拒絕覆蓋、舊 GPL 版提示重新下載、第三方授權說明與介面/README 明示；＋v1.4.1 新增 17 項：範本套用、三模型分開、設定正規化/遷移、匯出匯入恢復預設不含金鑰、備援順序、重試/溫度/逾時、串流解析、連線分項、容量盤點與刪除保護、自動套用狀態一致；mock 供應商/服務，不需真金鑰）。
+涵蓋搜尋解析 fixture、SRT 解析／匯出、音訊切塊與 VAD、設定遮罩／匯出、伺服器 smoke test、插件端點、App 串流工作階段端點與平台同步（簡→繁、嵌入 origin、診斷欄位、看門狗逾時、平行 worker；mock 管線／供應商，不需真 yt-dlp），以及 v1.4.0 四功能（首頁入口順序、對話/語音/文字翻譯、雲端優先與失敗退回、連線測試、OCR tesseract/雲端視覺/兩條都沒就緒、單一模型推薦；mock STT/翻譯/雲端與假 tesseract 執行檔）。共 132 項（72 項基準＋v1.6.0 新增 26 項：語系偵測與翻譯決策（自動/只翻選定/全翻、簡轉繁、純表情連結數字不翻）、連結表情佔位保護、YouTube bootstrap 與 live chat 解析 fixture（Super Chat/會員/版主/置頂/continuation、會員限定與非直播白話錯誤）、Twitch IRC 解析 fixture（PRIVMSG tags/徽章/emote、PING、NOTICE、ROOMSTATE、CLEARMSG、頻道解析）、聊天管線（去重、刷屏合併、批次翻譯、快取、單則失敗不卡、無供應商顯示原文、抽樣丟棄保優先、暫停）、聊天端點（本機/extension、token/CORS/PNA、space_stream 開關）與介面標記；mock 翻譯供應商，不需真金鑰；＋v1.5.0 新增 9 項：模型目錄/狀態機、單一來源推薦、上下文/術語/快取/批次/去重、硬體分級/Vulkan 探測退回 CPU、錯誤分類、設定遷移保留金鑰、sherpa 語系門檻、介面流程標記、影片計畫/目錄端點、字幕檔批次翻譯；mock 供應商/字幕軌檢查，不需真金鑰；＋v1.4.2 新增 8 項：ffmpeg 下載來源為 LGPL、建置授權判定、解壓保留授權檔/DLL/建置資訊、缺授權檔拒絕覆蓋、舊 GPL 版提示重新下載、第三方授權說明與介面/README 明示；＋v1.4.1 新增 17 項：範本套用、三模型分開、設定正規化/遷移、匯出匯入恢復預設不含金鑰、備援順序、重試/溫度/逾時、串流解析、連線分項、容量盤點與刪除保護、自動套用狀態一致；mock 供應商/服務，不需真金鑰）。
 
 ## 平台同步（v1.1.0 起，與 App 已驗證功能對齊；v1.1.1 補空間版直連 CORS/PNA）
 
@@ -187,4 +205,4 @@ py -3 -m unittest discover -s tests -v
 
 既有端點相容不變：`POST /api/extension/translate`、`/api/extension/transcribe`、`/api/extension/stream/start|subtitles|stop`，`--lan` 時一律驗 `X-Lan-Token`（localhost 不豁免），插件跨來源 CORS 照舊，空間版直連三端點（translate／transcribe／status）另開放任意 Origin＋PNA（見上）；回應新增 `diagnostics` 欄位，逾時回 504 並帶 `timeout: true`。
 
-待實測：v1.5.0 Windows 雙擊與四入口第一次使用、貼連結自動檢查與單一來源推薦、SenseVoice 下載/辨識延遲與品質、Moonshine/Zipformer 自備模型辨識、上下文/術語/批次翻譯品質、硬體分級與降載、自備 whisper.cpp Vulkan 建置實際後端與速度；Windows 雙擊啟動與 `--lan`、真實 yt-dlp/ffmpeg 抓直播、真實 STT/翻譯供應商延遲與品質、手機區網看字幕、嵌入播放是否被 YouTube 接受、防火牆與防毒攔截；v1.4.0 另待實測：瀏覽器麥克風錄音（localhost 與區網 http 封鎖行為）、真實 tesseract 安裝與中/日/韓/英語言包 OCR 品質、真實雲端金鑰的翻譯/視覺 OCR/連線測試與費用、手機觸控操作四入口。v1.4.2 另待實測：Windows 實際下載 LGPL 建置（約 79 MB）與解壓結構、`ffmpeg -version` configuration 確認、shared DLL 同目錄可執行、真實直播音訊切塊、舊 GPL 版提示與覆蓋。v1.4.1 另待實測：真實 Ollama/LM Studio/OpenRouter/OpenAI 的 /models 清單與分項測試、串流回傳相容性、執行緒/裝置（尤其 CUDA）實際速度、HF 快取容量盤點與刪除、設定匯入/恢復預設與自動套用的手機操作。以上未在 Windows 真機驗證前不宣稱已修好。
+待實測：v1.6.0 Windows 真機 YouTube／Twitch 公開直播聊天真連線與 Ollama 真翻譯聊天延遲、熱門台抽樣與丟棄數、區網輪詢（空間/App/插件）、會員限定/聊天關閉的白話提示；v1.5.0 Windows 雙擊與四入口第一次使用、貼連結自動檢查與單一來源推薦、SenseVoice 下載/辨識延遲與品質、Moonshine/Zipformer 自備模型辨識、上下文/術語/批次翻譯品質、硬體分級與降載、自備 whisper.cpp Vulkan 建置實際後端與速度；Windows 雙擊啟動與 `--lan`、真實 yt-dlp/ffmpeg 抓直播、真實 STT/翻譯供應商延遲與品質、手機區網看字幕、嵌入播放是否被 YouTube 接受、防火牆與防毒攔截；v1.4.0 另待實測：瀏覽器麥克風錄音（localhost 與區網 http 封鎖行為）、真實 tesseract 安裝與中/日/韓/英語言包 OCR 品質、真實雲端金鑰的翻譯/視覺 OCR/連線測試與費用、手機觸控操作四入口。v1.4.2 另待實測：Windows 實際下載 LGPL 建置（約 79 MB）與解壓結構、`ffmpeg -version` configuration 確認、shared DLL 同目錄可執行、真實直播音訊切塊、舊 GPL 版提示與覆蓋。v1.4.1 另待實測：真實 Ollama/LM Studio/OpenRouter/OpenAI 的 /models 清單與分項測試、串流回傳相容性、執行緒/裝置（尤其 CUDA）實際速度、HF 快取容量盤點與刪除、設定匯入/恢復預設與自動套用的手機操作。以上未在 Windows 真機驗證前不宣稱已修好。

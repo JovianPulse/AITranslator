@@ -4,7 +4,7 @@ Python 3.10+ 標準函式庫核心，零必裝依賴。
 只處理公開內容；不繞過 DRM / 登入 / 付費牆；不自動化登入帳號。
 """
 import argparse, base64, hashlib, io, json, math, os, queue, re, secrets, shutil
-import socket, sqlite3, struct, subprocess, sys, tempfile, threading, time, urllib.parse
+import socket, sqlite3, ssl, struct, subprocess, sys, tempfile, threading, time, urllib.parse
 import urllib.request, uuid, wave, zipfile
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -13,9 +13,15 @@ from pathlib import Path
 BASE = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("AILT_DATA_DIR", BASE / "data"))
 TOOLS = BASE / "tools"
-VERSION = "1.5.0"
-SETTINGS_VERSION = 5
+VERSION = "1.6.0"
+SETTINGS_VERSION = 6
 CHANGELOG = [
+    {"version": "1.6.0", "date": "2026-12-20",
+     "items": ["新增 YouTube＋Twitch 公開直播聊天室翻譯（免登入、免金鑰；自寫最小 Innertube continuation 輪詢＋Twitch 匿名 IRC 唯讀）",
+               "每則先偵測語系：已是目標語言只顯示原文、其他語系才翻（簡中直接轉繁）；可改只翻選定語系或全翻",
+               "純表情/純連結/純數字不送翻譯、重複刷屏合併計數、同句用翻譯快取；熱門台抽樣只翻最新並顯示丟棄數",
+               "Super Chat/會員/置頂/版主優先永遠翻譯；原文＋譯文雙行、可切只看譯文、譯文標語系標籤",
+               "新增聊天輪詢端點供空間/App/插件（沿用 token/CORS/PNA 與 space_stream 開關）"]},
     {"version": "1.5.0", "date": "2026-12-19",
      "items": ["介面流程：貼連結自動檢查、只推薦一個來源、診斷收合、設定常用在前",
                "架構：來源 adapter、MODEL_CATALOG、單一狀態機、錯誤分類",
@@ -58,6 +64,9 @@ DEFAULTS = {
     "batch_enabled": True, "glossary_text": "",
     "hardware_tier": "auto",  # auto/entry/mainstream/flagship
     "gpu_backend": "cpu",  # cpu 預設；vulkan 僅限使用者自備 whisper.cpp Vulkan 建置
+    # v1.6.0 聊天翻譯（四版統一預設）：auto 只翻非目標語系；selected 只翻選定語系；all 全翻
+    "chat_translate_mode": "auto", "chat_translate_langs": "ja,en,ko",
+    "chat_only_translated": False,
 }
 # v1.4.1 供應商預設範本：套用只填端點與建議模型（模型欄已有值不覆寫），金鑰永遠自己填。
 # 本地範本（Ollama/LM Studio）免費離線、資料不離開電腦；雲端範本會送出文字/圖片/音訊、
@@ -666,6 +675,11 @@ def normalize_config(cfg):
     cfg["batch_enabled"] = bool(cfg.get("batch_enabled", True))
     cfg["context_lines"] = int(_clamp_num(cfg.get("context_lines"), 0, 10, 3, float))
     cfg["glossary_text"] = cfg.get("glossary_text") if isinstance(cfg.get("glossary_text"), str) else ""
+    if cfg.get("chat_translate_mode") not in ("auto", "selected", "all"):
+        cfg["chat_translate_mode"] = "auto"
+    cfg["chat_translate_langs"] = cfg.get("chat_translate_langs") \
+        if isinstance(cfg.get("chat_translate_langs"), str) else "ja,en,ko"
+    cfg["chat_only_translated"] = bool(cfg.get("chat_only_translated"))
     for k in ("cloud_endpoint", "cloud_translate_model", "cloud_vision_model", "cloud_stt_model"):
         cfg[k] = (cfg.get(k) or "").strip() if isinstance(cfg.get(k), str) else cfg.get(k) or ""
     if cfg["cloud_translate_model"]:
@@ -2297,6 +2311,14 @@ def feature_status(cfg):
             "context_enabled": bool(cfg.get("context_enabled", True)),
             "batch_enabled": bool(cfg.get("batch_enabled", True)),
             "glossary_terms": len(parse_glossary(cfg.get("glossary_text")))},
+        "chat": {"platforms": ["youtube", "twitch"],
+                 "translate_mode": cfg.get("chat_translate_mode") or "auto",
+                 "translate_mode_label": CHAT_MODE_LABELS.get(
+                     cfg.get("chat_translate_mode") or "auto", ""),
+                 "only_translated": bool(cfg.get("chat_only_translated")),
+                 "note": "公開聊天免登入免金鑰（YouTube 自寫最小 Innertube、Twitch 匿名 IRC 唯讀）；"
+                         "會員限定/私人/關閉聊天讀不到，不繞限制。Twitch 置頂訊息不經匿名 IRC 傳送，"
+                         "無法顯示置頂標記；YouTube 置頂/Super Chat/會員/版主可解析並優先翻譯。"},
         "changelog": CHANGELOG,
         "ocr": ocr_status(cfg),
         "mic_note": "瀏覽器麥克風通常只在 localhost 或 https 可用；用區網 http 開啟時可能被瀏覽器封鎖，"
@@ -2503,6 +2525,805 @@ class Pipeline:
 PIPE = Pipeline()
 
 
+# ---------- v1.6.0 公開直播聊天室翻譯（YouTube Innertube / Twitch 匿名 IRC） ----------
+# 邊界：只讀公開聊天，不登入、不用金鑰、不繞會員限定/私人/關閉聊天；
+# YouTube 為自寫最小 Innertube live chat（continuation 輪詢），未引入 GPL 程式碼；
+# Twitch 為匿名唯讀 IRC（justinfan，TLS 6697）。翻譯沿用既有供應商設定，
+# 本地版不能直連 Muse 內建模型；無供應商時明講缺什麼、仍顯示原文，不產生假訊息。
+# Twitch 置頂訊息不經匿名 IRC 傳送（需 PubSub），解析不到就誠實標示、不假裝支援。
+CHAT_LANG_LABELS = {**LANGS, "zh": "中文", "ar": "阿拉伯文", "ru": "俄文",
+                    "hi": "印地文", "bn": "孟加拉文", "ta": "坦米爾文",
+                    "te": "泰盧固文", "ur": "烏爾都文", "pt": "葡萄牙文",
+                    "it": "義大利文", "nl": "荷蘭文", "pl": "波蘭文",
+                    "tr": "土耳其文", "other": "其他語系", "unknown": "未知"}
+CHAT_KIND_LABELS = {"superchat": "Super Chat", "member": "會員", "pinned": "置頂",
+                    "mod": "版主", "owner": "頻道主", "sticker": "貼圖"}
+CHAT_TRANSLATE_MODES = ("auto", "selected", "all")
+CHAT_MODE_LABELS = {"auto": "自動（只翻非目標語系）", "selected": "只翻選定語系",
+                    "all": "全翻"}
+_URL_RE = re.compile(r"https?://[^\s]+|www\.[^\s]+")
+_EMOJI_RE = re.compile("[\U0001F000-\U0001FAFF☀-➿⬀-⯿️‍]+")
+_LATIN_STOPWORDS = {
+    "en": {"the", "and", "you", "this", "that", "with", "for", "are", "was", "have", "hello", "thanks", "what", "just", "like"},
+    "es": {"el", "la", "los", "las", "que", "una", "por", "con", "gracias", "hola", "esto", "para", "como"},
+    "fr": {"le", "les", "des", "est", "que", "pour", "avec", "merci", "bonjour", "dans", "une", "pas"},
+    "de": {"der", "die", "das", "und", "ist", "ich", "nicht", "mit", "danke", "hallo", "ein", "eine"},
+    "id": {"yang", "dan", "ini", "itu", "tidak", "ada", "dari", "untuk", "terima", "kasih", "halo", "saya"},
+    "pt": {"que", "não", "para", "com", "obrigado", "olá", "isso", "uma", "por", "como"},
+    "it": {"che", "di", "non", "per", "grazie", "ciao", "questo", "una", "come", "sono"},
+    "nl": {"het", "een", "van", "ik", "niet", "dat", "dank", "hallo", "voor", "met"},
+    "tr": {"bir", "ve", "bu", "çok", "teşekkür", "merhaba", "için", "değil", "gibi"},
+}
+
+class ChatSourceError(RuntimeError):
+    """聊天來源不可讀（會員限定/私人/關閉/非直播等），訊息為白話＋下一步。"""
+
+def detect_chat_lang(text):
+    """輕量語系偵測（字元腳本＋拉丁語系常用詞），不需模型。
+    回傳語系代碼；拉丁文字無法區分時預設英文，標籤誠實但僅供顯示/篩選。"""
+    t = _URL_RE.sub(" ", text or "")
+    if re.search(r"[぀-ヿㇰ-ㇿ]", t):
+        return "ja"
+    if re.search(r"[가-힣ᄀ-ᇿ]", t):
+        return "ko"
+    if re.search(r"[฀-๿]", t):
+        return "th"
+    if re.search(r"[؀-ۿ]", t):
+        return "ar"
+    if re.search(r"[Ѐ-ӿ]", t):
+        return "ru"
+    if re.search(r"[ऀ-ॿ]", t):
+        return "hi"
+    if re.search(r"[ঀ-৿]", t):
+        return "bn"
+    if re.search(r"[஀-௿]", t):
+        return "ta"
+    if re.search(r"[ఀ-౿]", t):
+        return "te"
+    han = re.findall(r"[一-鿿]", t)
+    if han:
+        simplified = sum(1 for c in han if c in _S2T_CHAR and _S2T_CHAR[c] != c)
+        return "zh-CN" if simplified else "zh-TW"
+    if re.search(r"[ăâđêôơưĂÂĐÊÔƠƯ]|[àáảãạằắẳẵặầấẩẫậèéẻẽẹềếểễệìíỉĩịòóỏõọồốổỗộờớởỡợùúủũụừứửữựỳýỷỹỵ]", t):
+        return "vi"
+    words = re.findall(r"[a-zà-ÿ']+", t.lower())
+    if not words:
+        return "unknown"
+    scores = {lang: sum(1 for w in words if w in stops)
+              for lang, stops in _LATIN_STOPWORDS.items()}
+    best = max(scores, key=lambda k: scores[k])
+    return best if scores[best] > 0 else "en"
+
+def chat_text_kind(text, emotes=None):
+    """分類：text（需判斷翻譯）/ emoji / link / number / empty。
+    純表情、純連結、純數字不送翻譯。"""
+    t = (text or "").strip()
+    if not t:
+        return "empty"
+    rest = _URL_RE.sub(" ", t)
+    for e in (emotes or []):
+        if e:
+            rest = rest.replace(e, " ")
+    rest = _EMOJI_RE.sub(" ", rest)
+    rest = re.sub(r"[:;][\w\-]+[:;]", " ", rest)  # :emote: 形式
+    letters = re.findall(r"[^\W\d_]", rest, flags=re.UNICODE)
+    if letters:
+        return "text"
+    if _URL_RE.search(t):
+        return "link"
+    if re.search(r"\d", rest):
+        return "number"
+    return "emoji"
+
+def protect_chat_text(text, emotes=None):
+    """連結/表情/emote 不翻：換成佔位符送翻譯，譯後還原。"""
+    tokens = []
+    def _sub(m):
+        tokens.append(m.group(0))
+        return f"⟪{len(tokens) - 1}⟫"
+    out = _URL_RE.sub(_sub, text or "")
+    for e in sorted({e for e in (emotes or []) if e}, key=len, reverse=True):
+        out = out.replace(e, _sub(type("M", (), {"group": lambda self, i=0, e=e: e})()))
+    out = _EMOJI_RE.sub(_sub, out)
+    return out, tokens
+
+def restore_chat_text(text, tokens):
+    out = text or ""
+    for i, tok in enumerate(tokens or []):
+        out = re.sub(r"⟪\s*" + str(i) + r"\s*⟫", lambda m, tok=tok: tok, out)
+    return out
+
+def chat_translate_decision(text, cfg, emotes=None):
+    """每則先偵測語系再決定翻不翻（四版統一預設）：
+    auto＝已是目標語言只顯示原文、其他語系才翻（簡中→繁中直接轉換不送供應商）；
+    selected＝只翻選定語系；all＝全翻。純表情/連結/數字一律不送翻譯。"""
+    cfg = cfg or {}
+    target = cfg.get("target_lang") or "zh-TW"
+    mode = cfg.get("chat_translate_mode") or "auto"
+    if mode not in CHAT_TRANSLATE_MODES:
+        mode = "auto"
+    kind = chat_text_kind(text, emotes)
+    lang = detect_chat_lang(text) if kind == "text" else "unknown"
+    base = {"lang": lang, "lang_label": CHAT_LANG_LABELS.get(lang, lang),
+            "kind": kind, "translate": False, "converted": "", "reason": ""}
+    if kind != "text":
+        base["reason"] = {"emoji": "純表情不翻", "link": "純連結不翻",
+                          "number": "純數字不翻", "empty": "空訊息"}.get(kind, "不翻")
+        return base
+    if mode == "all":
+        base.update(translate=True, reason="全翻模式")
+        return base
+    if mode == "selected":
+        selected = {s.strip() for s in re.split(r"[,，\s]+", cfg.get("chat_translate_langs") or "") if s.strip()}
+        if "zh" in selected:
+            selected |= {"zh-TW", "zh-CN"}
+        if lang in selected:
+            base.update(translate=True, reason="選定語系")
+        else:
+            base["reason"] = f"未選定語系（{base['lang_label']}）不翻"
+        return base
+    # auto
+    if lang == target or (lang == "zh" and target.startswith("zh")):
+        base["reason"] = f"已是{CHAT_LANG_LABELS.get(target, target)}，只顯示原文"
+        return base
+    if lang == "zh-CN" and target == "zh-TW":
+        base.update(converted=to_traditional(text), reason="簡體轉繁體")
+        return base
+    base.update(translate=True, reason=f"{base['lang_label']}→{CHAT_LANG_LABELS.get(target, target)}")
+    return base
+
+def _extract_js_json(html, marker):
+    i = (html or "").find(marker)
+    if i < 0:
+        return None
+    j = html.find("{", i)
+    if j < 0:
+        return None
+    try:
+        obj, _ = json.JSONDecoder().raw_decode(html[j:])
+        return obj
+    except Exception:
+        return None
+
+def _find_key_values(obj, key, out=None):
+    out = [] if out is None else out
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if k == key:
+                out.append(v)
+            _find_key_values(v, key, out)
+    elif isinstance(obj, list):
+        for x in obj:
+            _find_key_values(x, key, out)
+    return out
+
+def _continuation_of(conts):
+    for c in conts or []:
+        if not isinstance(c, dict):
+            continue
+        for kind in ("timedContinuationData", "invalidationContinuationData",
+                     "reloadContinuationData"):
+            if kind in c and isinstance(c[kind], dict) and c[kind].get("continuation"):
+                return c[kind]["continuation"], c[kind].get("timeoutMs") or 5000
+    return "", 5000
+
+def youtube_chat_bootstrap(html, video_id=""):
+    """從 watch 頁面取 Innertube 金鑰/版本與聊天 initial continuation。
+    讀不到時依頁面狀態白話說明（會員限定/私人/非直播/聊天關閉），不繞限制。"""
+    html = html or ""
+    key_m = re.search(r'"INNERTUBE_API_KEY":"([^"]+)"', html)
+    ver_m = re.search(r'"INNERTUBE_CLIENT_VERSION":"([^"]+)"', html)
+    if not key_m:
+        raise ChatSourceError("讀不到 YouTube 頁面資訊（可能被平台限制或網路問題）。"
+                              "下一步：確認連結是公開直播，稍後重試。")
+    data = _extract_js_json(html, "var ytInitialData")
+    renderers = _find_key_values(data, "liveChatRenderer") if data else []
+    cont, timeout_ms = "", 5000
+    for r in renderers:
+        if isinstance(r, dict):
+            cont, timeout_ms = _continuation_of(r.get("continuations"))
+            if cont:
+                break
+    if not cont:
+        player = _extract_js_json(html, "var ytInitialPlayerResponse") or {}
+        status = ((player.get("playabilityStatus") or {}).get("status") or "")
+        reason = ((player.get("playabilityStatus") or {}).get("reason") or "")
+        details = player.get("videoDetails") or {}
+        low = (reason + " " + status).lower()
+        if "member" in low or "會員" in reason:
+            raise ChatSourceError("這場直播是會員限定，公開方式讀不到聊天室。"
+                                  "本程式不登入、不繞會員限制；請換公開直播。")
+        if "not a bot" in low or "機器人" in reason:
+            raise ChatSourceError("YouTube 要求登入確認不是機器人（自動化存取限制），"
+                                  "公開聊天暫時讀不到。本程式不自動化登入繞過；"
+                                  "下一步：稍後重試，或換一場公開直播。")
+        if status == "LOGIN_REQUIRED" or "private" in low or "私人" in reason:
+            raise ChatSourceError("這支影片是私人或需要登入，公開方式讀不到聊天室。"
+                                  "本程式不自動化登入；請換公開直播。")
+        if not details.get("isLive"):
+            raise ChatSourceError("這支影片目前不是直播中（已結束或一般影片），沒有即時聊天室。"
+                                  "下一步：貼正在直播中的公開連結。")
+        raise ChatSourceError("直播中但讀不到公開聊天室（聊天可能已關閉或僅限會員）。"
+                              "本程式不繞限制；請確認聊天室在 YouTube 頁面上公開可見後重試。")
+    return {"api_key": key_m.group(1),
+            "client_version": ver_m.group(1) if ver_m else "2.20240601.00.00",
+            "continuation": cont, "timeout_ms": timeout_ms, "video_id": video_id}
+
+_YT_HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                             "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+               "Accept-Language": "en-US,en;q=0.9", "Cookie": "CONSENT=YES+cb; SOCS=CAI"}
+
+def _yt_fetch(url, data=None, headers=None, timeout=20):
+    h = dict(_YT_HEADERS); h.update(headers or {})
+    req = urllib.request.Request(url, data=data, headers=h)
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read().decode("utf-8", "ignore")
+
+def fetch_youtube_chat_bootstrap(video_id):
+    html = _yt_fetch(f"https://www.youtube.com/watch?v={urllib.parse.quote(video_id)}")
+    return youtube_chat_bootstrap(html, video_id)
+
+def _yt_runs(runs):
+    parts, emotes = [], []
+    for run in runs or []:
+        if not isinstance(run, dict):
+            continue
+        if run.get("text"):
+            parts.append(run["text"])
+        emoji = run.get("emoji") or {}
+        if emoji:
+            shortcuts = emoji.get("shortcuts") or []
+            label = shortcuts[0] if shortcuts else (emoji.get("emojiId") or "")
+            if label:
+                parts.append(label)
+                emotes.append(label)
+    return "".join(parts).strip(), emotes
+
+def _yt_renderer_message(renderer_name, r):
+    if not isinstance(r, dict):
+        return None
+    kind, priority = "normal", False
+    if renderer_name in ("liveChatPaidMessageRenderer", "liveChatPaidStickerRenderer"):
+        kind, priority = "superchat", True
+    elif "Membership" in renderer_name or "Sponsorship" in renderer_name:
+        kind, priority = "member", True
+    for badge in r.get("authorBadges") or []:
+        b = (badge or {}).get("liveChatAuthorBadgeRenderer") or {}
+        icon = ((b.get("icon") or {}).get("iconType") or "").upper()
+        tooltip = (b.get("tooltip") or "")
+        if icon == "MODERATOR":
+            kind, priority = "mod", True
+        elif icon == "OWNER":
+            kind, priority = "owner", True
+        elif kind == "normal" and ("member" in tooltip.lower() or "會員" in tooltip):
+            kind, priority = "member", True
+    text, emotes = _yt_runs((r.get("message") or {}).get("runs"))
+    if not text:
+        for field in ("headerSubtext", "headerPrimaryText"):
+            text, emotes = _yt_runs((r.get(field) or {}).get("runs"))
+            if text:
+                break
+    amount = ((r.get("purchaseAmountText") or {}).get("simpleText") or "")
+    if amount:
+        text = (f"[{amount}] " + text).strip()
+    if not text:
+        return None
+    ts = 0.0
+    try:
+        ts = int(r.get("timestampUsec") or 0) / 1_000_000
+    except (TypeError, ValueError):
+        ts = 0.0
+    return {"id": r.get("id") or "", "platform": "youtube",
+            "author": ((r.get("authorName") or {}).get("simpleText") or ""),
+            "text": text, "emotes": emotes, "ts": ts or time.time(),
+            "kind": kind, "priority": priority}
+
+def parse_youtube_live_chat(data):
+    """解析 get_live_chat 回應：回傳 (訊息清單, 下一個 continuation, timeout_ms)。"""
+    lc = ((data or {}).get("continuationContents") or {}).get("liveChatContinuation") or {}
+    messages = []
+    for action in lc.get("actions") or []:
+        if not isinstance(action, dict):
+            continue
+        item = ((action.get("addChatItemAction") or {}).get("item") or {})
+        for name, renderer in item.items():
+            msg = _yt_renderer_message(name, renderer)
+            if msg:
+                messages.append(msg)
+        banner = ((action.get("addBannerToLiveChatCommand") or {}).get("bannerRenderer") or {})
+        contents = ((banner.get("liveChatBannerRenderer") or {}).get("contents") or {})
+        for name, renderer in contents.items():
+            msg = _yt_renderer_message(name, renderer)
+            if msg:
+                msg.update(kind="pinned", priority=True)
+                messages.append(msg)
+    cont, timeout_ms = _continuation_of(lc.get("continuations"))
+    return messages, cont, timeout_ms
+
+def youtube_live_chat_poll(boot, continuation):
+    body = json.dumps({"context": {"client": {"clientName": "WEB",
+                       "clientVersion": boot["client_version"], "hl": "en", "gl": "US"}},
+                       "continuation": continuation}).encode()
+    resp = _yt_fetch("https://www.youtube.com/youtubei/v1/live_chat/get_live_chat"
+                     f"?key={urllib.parse.quote(boot['api_key'])}&prettyPrint=false",
+                     data=body, headers={"Content-Type": "application/json"})
+    return json.loads(resp)
+
+def twitch_channel_from_url(url):
+    p = urllib.parse.urlparse(url or "")
+    if "twitch.tv" not in p.netloc.lower():
+        return ""
+    parts = [x for x in p.path.split("/") if x]
+    if not parts:
+        return ""
+    channel = parts[0].lower()
+    if channel in ("directory", "videos", "search", "settings", "login", "signup",
+                   "p", "turbo", "jobs", "moderator", "popout"):
+        return ""
+    return channel if re.fullmatch(r"[a-z0-9_]{3,25}", channel) else ""
+
+def _irc_unescape(v):
+    return (v or "").replace("\\s", " ").replace("\\:", ";").replace("\\r", "\r") \
+        .replace("\\n", "\n").replace("\\\\", "\\")
+
+def parse_twitch_irc_line(line):
+    """解析一行 Twitch IRC。回傳 dict：type=privmsg/ping/notice/roomstate/clearmsg/..."""
+    line = (line or "").rstrip("\r\n")
+    tags = {}
+    rest = line
+    if rest.startswith("@"):
+        tag_str, _, rest = rest[1:].partition(" ")
+        for pair in tag_str.split(";"):
+            k, _, v = pair.partition("=")
+            tags[k] = _irc_unescape(v)
+    prefix = ""
+    if rest.startswith(":"):
+        prefix, _, rest = rest[1:].partition(" ")
+    command, _, params = rest.partition(" ")
+    command = command.upper()
+    trailing = ""
+    if " :" in params:
+        params, _, trailing = params.partition(" :")
+    elif params.startswith(":"):
+        trailing, params = params[1:], ""
+    if command == "PING":
+        return {"type": "ping", "token": trailing or params}
+    if command == "PRIVMSG":
+        nick = prefix.split("!")[0]
+        badges = {}
+        for b in (tags.get("badges") or "").split(","):
+            name, _, ver = b.partition("/")
+            if name:
+                badges[name] = ver
+        kind, priority = "normal", False
+        if "broadcaster" in badges:
+            kind, priority = "owner", True
+        elif "moderator" in badges or tags.get("mod") == "1":
+            kind, priority = "mod", True
+        elif "subscriber" in badges or "founder" in badges or tags.get("subscriber") == "1":
+            kind, priority = "member", True
+        emotes = []
+        for spec in (tags.get("emotes") or "").split("/"):
+            _eid, _, ranges = spec.partition(":")
+            for rng in ranges.split(","):
+                a, _, b = rng.partition("-")
+                try:
+                    emotes.append(trailing[int(a):int(b) + 1])
+                except (ValueError, IndexError):
+                    pass
+        ts = 0.0
+        try:
+            ts = int(tags.get("tmi-sent-ts") or 0) / 1000
+        except ValueError:
+            ts = 0.0
+        return {"type": "privmsg", "id": tags.get("id") or "", "platform": "twitch",
+                "author": tags.get("display-name") or nick, "text": trailing,
+                "emotes": [e for e in emotes if e], "ts": ts or time.time(),
+                "kind": kind, "priority": priority, "badges": badges}
+    if command == "NOTICE":
+        return {"type": "notice", "text": trailing, "msg_id": tags.get("msg-id") or ""}
+    if command == "ROOMSTATE":
+        return {"type": "roomstate", "tags": tags}
+    if command == "CLEARMSG":
+        return {"type": "clearmsg", "target_id": tags.get("target-msg-id") or ""}
+    if command == "CLEARCHAT":
+        return {"type": "clearchat", "text": trailing}
+    return {"type": command.lower() or "unknown", "text": trailing, "tags": tags}
+
+class ChatPipeline:
+    """共用聊天管線：去重、刷屏合併、節流抽樣、批次翻譯、優先訊息永遠翻譯。
+    冷門台佇列不滿就全翻；熱門台佇列滿時丟最舊的非優先訊息並計數顯示。"""
+    QUEUE_CAP = 40
+    BATCH_SIZE = 8
+    MERGE_WINDOW = 120.0
+    MAX_LINES = 500
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.running = False; self.paused = False
+        self.session = ""; self.platform = ""; self.url = ""; self.channel = ""
+        self.status = "閒置"; self.error = ""; self.next_step = "貼上 YouTube／Twitch 公開直播連結，開啟聊天室翻譯。"
+        self.started = 0.0; self.cfg = dict(DEFAULTS)
+        self.lines = []; self.rev = 0; self.index_seq = 0
+        self.seen_ids = {}; self.pending = []; self.cache = {}
+        self.recv_times = []
+        self.stats = {"received": 0, "emitted": 0, "dropped": 0, "merged": 0,
+                      "deduped": 0, "translated": 0, "skipped": 0, "failed": 0,
+                      "cache_hits": 0, "paused_dropped": 0, "no_provider": 0}
+        self.stop_event = threading.Event()
+        self.translate_fn = None  # 測試注入；正式走 translate_with_fallback
+        self._source_thread = None; self._worker_thread = None
+    # -- 生命週期 --
+    def start(self, url, cfg):
+        platform = detect_platform(url or "")
+        if platform == "youtube" and not youtube_id(url):
+            raise ChatSourceError("YouTube 連結裡找不到影片 ID。下一步：貼 watch／live 連結。")
+        if platform == "twitch" and not twitch_channel_from_url(url):
+            raise ChatSourceError("Twitch 連結裡找不到頻道名稱。下一步：貼 twitch.tv/頻道 連結。")
+        if platform not in ("youtube", "twitch"):
+            raise ChatSourceError("聊天室翻譯目前支援 YouTube 與 Twitch 公開直播。"
+                                  "HLS／其他平台沒有公開聊天來源可讀；請貼 YouTube 或 Twitch 連結。")
+        self.stop()
+        with self.lock:
+            self.running = True; self.paused = False
+            self.session = uuid.uuid4().hex[:12]
+            self.platform = platform; self.url = url
+            self.channel = youtube_id(url) if platform == "youtube" else twitch_channel_from_url(url)
+            self.cfg = dict(cfg or DEFAULTS)
+            self.status = "連線中…"; self.error = ""
+            self.next_step = "正在連接公開聊天室（免登入、免金鑰）。"
+            self.started = time.time()
+            self.lines = []; self.rev = 0; self.index_seq = 0
+            self.seen_ids = {}; self.pending = []; self.recv_times = []
+            self.stats = {k: 0 for k in self.stats}
+            self.stop_event = threading.Event()
+            session = self.session
+        self._worker_thread = threading.Thread(target=self._worker_loop, daemon=True)
+        self._worker_thread.start()
+        runner = self._run_youtube if platform == "youtube" else self._run_twitch
+        self._source_thread = threading.Thread(target=runner, daemon=True)
+        self._source_thread.start()
+        return session
+    def stop(self):
+        was = self.running
+        self.running = False
+        self.stop_event.set()
+        with self.lock:
+            self.pending = []
+            if was:
+                self.status = "已停止"
+                self.next_step = "可重新開啟聊天室翻譯。"
+    def set_paused(self, paused):
+        with self.lock:
+            self.paused = bool(paused)
+            if self.running:
+                self.status = "已暫停（暫停期間的新訊息不接收）" if self.paused else "已連線"
+        return self.paused
+    def _set_state(self, status, error="", next_step=None):
+        with self.lock:
+            self.status = status
+            self.error = error or ""
+            if next_step is not None:
+                self.next_step = next_step
+    # -- 接收 --
+    def ingest(self, msg, now=None):
+        now = now if now is not None else time.time()
+        text = (msg.get("text") or "").strip()
+        if not text:
+            return None
+        with self.lock:
+            self.stats["received"] += 1
+            self.recv_times.append(now)
+            self.recv_times = [t for t in self.recv_times if now - t <= 60]
+            if self.paused:
+                self.stats["paused_dropped"] += 1
+                return None
+            mid = msg.get("id") or ""
+            if mid:
+                if mid in self.seen_ids:
+                    self.stats["deduped"] += 1
+                    return None
+                self.seen_ids[mid] = now
+                if len(self.seen_ids) > 4000:
+                    for k in list(self.seen_ids)[:1000]:
+                        self.seen_ids.pop(k, None)
+            merge_key = re.sub(r"\s+", " ", text.lower())
+            for line in reversed(self.lines[-100:]):
+                if line["_merge_key"] == merge_key and now - line["ts"] <= self.MERGE_WINDOW:
+                    line["repeat_count"] += 1
+                    line["ts"] = now
+                    self.rev += 1; line["rev"] = self.rev
+                    self.stats["merged"] += 1
+                    return line
+            decision = chat_translate_decision(text, self.cfg, msg.get("emotes"))
+            self.rev += 1
+            line = {"index": self.index_seq, "rev": self.rev, "id": mid,
+                    "platform": msg.get("platform") or self.platform,
+                    "author": msg.get("author") or "", "text": text,
+                    "translated": decision["converted"], "lang": decision["lang"],
+                    "lang_label": decision["lang_label"], "ts": msg.get("ts") or now,
+                    "kind": msg.get("kind") or "normal",
+                    "kind_label": CHAT_KIND_LABELS.get(msg.get("kind") or "", ""),
+                    "priority": bool(msg.get("priority")),
+                    "repeat_count": 1, "emotes": msg.get("emotes") or [],
+                    "status": "pending", "note": decision["reason"],
+                    "_merge_key": merge_key}
+            self.index_seq += 1
+            if decision["converted"]:
+                line["status"] = "converted"
+                self.stats["translated"] += 1
+            elif not decision["translate"]:
+                line["status"] = "original_only"
+                self.stats["skipped"] += 1
+            elif text in self.cache:
+                line["translated"] = self.cache[text]
+                line["status"] = "translated"
+                self.stats["translated"] += 1
+                self.stats["cache_hits"] += 1
+            else:
+                self.pending.append(line)
+                self._enforce_queue_cap_locked()
+            self.lines.append(line)
+            if len(self.lines) > self.MAX_LINES:
+                self.lines = self.lines[-self.MAX_LINES:]
+            self.stats["emitted"] += 1
+            return line
+    def _enforce_queue_cap_locked(self):
+        while len(self.pending) > self.QUEUE_CAP:
+            victim = next((l for l in self.pending if not l["priority"]), None)
+            if victim is None:
+                break  # 全是優先訊息：永遠翻譯，允許佇列暫時超過上限
+            self.pending.remove(victim)
+            victim["status"] = "skipped_sampling"
+            victim["note"] = "聊天太熱門，抽樣略過（只翻最新幾則）"
+            self.rev += 1; victim["rev"] = self.rev
+            self.stats["dropped"] += 1
+            self.stats["skipped"] += 1
+    def remove_by_id(self, mid):
+        if not mid:
+            return
+        with self.lock:
+            for line in self.lines:
+                if line["id"] == mid and line["status"] != "deleted":
+                    line["status"] = "deleted"
+                    line["note"] = "已被版主刪除"
+                    self.rev += 1; line["rev"] = self.rev
+    # -- 翻譯 worker --
+    def _translate_one(self, text, cfg):
+        if self.translate_fn:
+            return self.translate_fn(text, cfg)
+        out, _via, _warn = translate_with_fallback(
+            text, "auto", cfg.get("target_lang") or "zh-TW", cfg)
+        return out
+    def process_pending_once(self, cfg=None):
+        with self.lock:
+            if not self.pending:
+                return 0
+            batch = sorted(self.pending, key=lambda l: (not l["priority"], l["index"]))
+            batch = batch[:self.BATCH_SIZE]
+            for line in batch:
+                self.pending.remove(line)
+        cfg = dict(cfg or self.cfg)
+        cfg["target_lang"] = self.cfg.get("target_lang") or cfg.get("target_lang") or "zh-TW"
+        if not self.translate_fn and not translate_available(cfg):
+            with self.lock:
+                for line in batch:
+                    line["status"] = "no_provider"
+                    line["note"] = "尚未設定翻譯供應商，只顯示原文"
+                    self.rev += 1; line["rev"] = self.rev
+                    self.stats["no_provider"] += 1
+                self.next_step = ("聊天已連線但還沒設定翻譯供應商，所以只顯示原文。"
+                                  + TRANSLATE_SETUP_HINT)
+            return len(batch)
+        protected = [protect_chat_text(l["text"], l.get("emotes")) for l in batch]
+        results = [None] * len(batch)
+        if len(batch) > 1:
+            numbered = "\n".join(f"{i + 1}. {p}" for i, (p, _t) in enumerate(protected))
+            try:
+                joined = self._translate_one(numbered, cfg)
+                parts = {}
+                for ln in (joined or "").splitlines():
+                    m = re.match(r"\s*(\d+)[.、)]\s*(.*)", ln)
+                    if m:
+                        parts[int(m.group(1))] = m.group(2).strip()
+                if len(parts) == len(batch) and all(parts.values()):
+                    results = [parts[i + 1] for i in range(len(batch))]
+            except Exception:
+                results = [None] * len(batch)  # 批次失敗改逐則，單則失敗不卡整體
+        for i, line in enumerate(batch):
+            err = ""
+            if results[i] is None:
+                try:
+                    results[i] = self._translate_one(protected[i][0], cfg)
+                except Exception as e:
+                    err = str(e)[:200]
+            with self.lock:
+                if err or not (results[i] or "").strip():
+                    line["status"] = "failed"
+                    line["note"] = "翻譯失敗：" + (err or "供應商回傳空譯文")
+                    self.stats["failed"] += 1
+                else:
+                    line["translated"] = maybe_traditional(
+                        restore_chat_text(results[i].strip(), protected[i][1]),
+                        cfg.get("target_lang"))
+                    line["status"] = "translated"
+                    self.stats["translated"] += 1
+                    self.cache[line["text"]] = line["translated"]
+                    if len(self.cache) > 300:
+                        self.cache.pop(next(iter(self.cache)), None)
+                self.rev += 1; line["rev"] = self.rev
+        return len(batch)
+    def _worker_loop(self):
+        while self.running and not self.stop_event.is_set():
+            try:
+                cfg = load_config()
+                cfg["target_lang"] = self.cfg.get("target_lang") or cfg.get("target_lang")
+                if self.process_pending_once(cfg) == 0:
+                    time.sleep(0.3)
+            except Exception:
+                time.sleep(0.5)
+    # -- 來源：YouTube --
+    def _run_youtube(self):
+        video_id = self.channel
+        boot = None
+        for attempt in range(3):
+            try:
+                boot = fetch_youtube_chat_bootstrap(video_id)
+                break
+            except ChatSourceError as e:
+                # 機器人確認/頁面資訊屬暫時性限制，重試；會員/私人/非直播直接明講
+                if attempt < 2 and ("機器人" in str(e) or "頁面資訊" in str(e)):
+                    self.stop_event.wait(3)
+                    continue
+                self._fail(str(e))
+                return
+            except Exception as e:
+                if attempt < 2:
+                    self.stop_event.wait(3)
+                    continue
+                self._fail(f"連不上 YouTube 聊天室：{e}。下一步：確認網路後重新開啟聊天室翻譯。")
+                return
+        self._set_state("已連線", next_step="聊天翻譯中；Super Chat／會員／置頂／版主訊息優先翻譯。")
+        cont, retries, first_poll = boot["continuation"], 0, True
+        while self.running and not self.stop_event.is_set():
+            try:
+                data = youtube_live_chat_poll(boot, cont)
+                messages, next_cont, timeout_ms = parse_youtube_live_chat(data)
+                retries = 0
+            except Exception as e:
+                retries += 1
+                if retries >= 3:
+                    self._fail(f"YouTube 聊天連線中斷：{e}。下一步：重新開啟聊天室翻譯；"
+                               "若直播已結束或聊天關閉，公開方式讀不到。")
+                    return
+                self.stop_event.wait(min(2 * retries, 6))
+                continue
+            if first_poll and len(messages) > 25:
+                # 剛加入時的第一批是歷史積壓：只取最新 25 則，其餘計入丟棄數明示
+                trimmed = len(messages) - 25
+                with self.lock:
+                    self.stats["received"] += trimmed
+                    self.stats["dropped"] += trimmed
+                messages = messages[-25:]
+            first_poll = False
+            for msg in messages:
+                self.ingest(msg)
+            if not next_cont:
+                self._fail("YouTube 聊天室已結束或關閉（沒有下一個 continuation）。"
+                           "下一步：確認直播仍在進行、聊天公開可見後重新開啟。")
+                return
+            cont = next_cont
+            self.stop_event.wait(max(1.0, min((timeout_ms or 5000) / 1000, 6.0)))
+    # -- 來源：Twitch --
+    def _run_twitch(self):
+        channel = self.channel
+        retries = 0
+        while self.running and not self.stop_event.is_set():
+            sock = None
+            try:
+                ctx = ssl.create_default_context()
+                raw = socket.create_connection(("irc.chat.twitch.tv", 6697), timeout=15)
+                sock = ctx.wrap_socket(raw, server_hostname="irc.chat.twitch.tv")
+                sock.settimeout(1.0)
+                nick = "justinfan" + str(int(time.time() * 1000) % 100000000)
+                sock.sendall(("CAP REQ :twitch.tv/tags twitch.tv/commands\r\n"
+                              f"NICK {nick}\r\nJOIN #{channel}\r\n").encode())
+                self._set_state("已連線", next_step="聊天翻譯中（匿名唯讀，不用登入）。"
+                                "Twitch 置頂訊息不經匿名 IRC 傳送，無法顯示置頂標記。")
+                retries = 0
+                buf = b""
+                while self.running and not self.stop_event.is_set():
+                    try:
+                        chunk = sock.recv(8192)
+                    except socket.timeout:
+                        continue
+                    if not chunk:
+                        raise ConnectionError("Twitch IRC 連線被關閉")
+                    buf += chunk
+                    while b"\n" in buf:
+                        raw_line, buf = buf.split(b"\n", 1)
+                        event = parse_twitch_irc_line(raw_line.decode("utf-8", "ignore"))
+                        if event["type"] == "ping":
+                            sock.sendall(f"PONG :{event['token']}\r\n".encode())
+                        elif event["type"] == "privmsg":
+                            self.ingest(event)
+                        elif event["type"] == "clearmsg":
+                            self.remove_by_id(event.get("target_id"))
+                        elif event["type"] == "roomstate":
+                            tags = event.get("tags") or {}
+                            notes = []
+                            if tags.get("subs-only") == "1":
+                                notes.append("訂閱者限定發言（公開仍可讀）")
+                            if tags.get("followers-only") not in (None, "-1"):
+                                notes.append("追隨者限定發言（公開仍可讀）")
+                            if tags.get("emote-only") == "1":
+                                notes.append("僅表情模式")
+                            if notes:
+                                self._set_state("已連線（" + "、".join(notes) + "）")
+                        elif event["type"] == "notice" and event.get("text"):
+                            self._set_state("已連線", next_step="Twitch 通知：" + event["text"])
+            except Exception as e:
+                retries += 1
+                if retries >= 3 or not self.running:
+                    if self.running:
+                        self._fail(f"連不上 Twitch 聊天室：{e}。下一步：確認網路與防火牆允許"
+                                   "連出 6697 埠（TLS），頻道名稱正確且正在直播；"
+                                   "會員/私人聊天公開方式讀不到，本程式不繞限制。")
+                    return
+                self._set_state(f"連線中斷，自動重連（{retries}/3）…", error=str(e)[:200])
+                self.stop_event.wait(min(2 * retries, 6))
+            finally:
+                if sock:
+                    try:
+                        sock.close()
+                    except Exception:
+                        pass
+    def _fail(self, message):
+        self.running = False
+        self.stop_event.set()
+        self._set_state("連線失敗", error=message, next_step=message)
+    # -- 查詢 --
+    def snapshot(self):
+        with self.lock:
+            now = time.time()
+            per_min = sum(1 for t in self.recv_times if now - t <= 60)
+            cfg = self.cfg
+            provider_ok = bool(self.translate_fn) or translate_available(cfg)
+            source_label = {"youtube": "YouTube", "twitch": "Twitch"}.get(self.platform, "未連接")
+            stats = dict(self.stats)
+            stats.update(msgs_per_minute=per_min, queue_len=len(self.pending),
+                         queue_cap=self.QUEUE_CAP)
+            plain = (f"聊天室：{source_label}"
+                     + (f"（{self.channel}）" if self.channel else "")
+                     + f"｜{self.status}｜每分鐘約 {per_min} 則｜抽樣丟棄 {stats['dropped']} 則"
+                     + (f"｜錯誤：{self.error}" if self.error else "")
+                     + f"｜下一步：{self.next_step}")
+            return {"running": self.running, "paused": self.paused,
+                    "session_id": self.session, "platform": self.platform,
+                    "source": source_label, "channel": self.channel, "url": self.url,
+                    "status": self.status, "error": self.error,
+                    "next_step": self.next_step, "plain_status": plain,
+                    "target_lang": cfg.get("target_lang") or "zh-TW",
+                    "translate_mode": cfg.get("chat_translate_mode") or "auto",
+                    "translate_mode_label": CHAT_MODE_LABELS.get(
+                        cfg.get("chat_translate_mode") or "auto", ""),
+                    "provider_available": provider_ok,
+                    "provider_note": "" if provider_ok else
+                        "尚未設定翻譯供應商，聊天只顯示原文。" + TRANSLATE_SETUP_HINT,
+                    "stats": stats, "next": self.rev}
+    def messages_since(self, cursor):
+        with self.lock:
+            reset = cursor > self.rev
+            lines = []
+            for line in self.lines:
+                if reset or line["rev"] > cursor:
+                    lines.append({k: v for k, v in line.items()
+                                  if not k.startswith("_")})
+            lines.sort(key=lambda l: l["index"])
+            return {"lines": lines, "next": self.rev, "reset": reset}
+
+CHAT = ChatPipeline()
+
+
 # ---------- Web UI ----------
 HTML = r"""<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -2540,9 +3361,16 @@ button{min-height:52px;touch-action:manipulation}
 details.card summary{cursor:pointer;font-size:16px;padding:6px 0;min-height:44px}
 textarea{font-size:17px}select,input{min-height:50px}
 .recording{background:#c0392b!important}
+#chatList{max-height:440px;overflow-y:auto}
+.chatmsg{padding:8px 0;border-bottom:1px solid #2a3752;word-break:break-word}
+.chatmsg .author{color:#8fc3ff;font-weight:600}
+.chatmsg .langtag{background:#2a3752;border-radius:6px;padding:1px 6px;font-size:12px;color:#cfe3ff}
+.chatmsg .pri{background:#7a4b00;border-radius:6px;padding:1px 6px;font-size:12px;color:#ffd98a}
+.chatmsg .orig{color:var(--mut);font-size:14px}
+.chatmsg .repeat{color:#ffd98a;font-size:13px}
 @media(max-width:640px){.row{flex-wrap:wrap}.row>*{flex:1 1 140px}main{padding:0 10px 40px}}
 </style></head><body>
-<header><h1>愛翻譯（AI 翻譯）</h1><div class="sub">本地版 v1.5.0 · 四個功能：影片即時翻譯、對話翻譯、語音翻譯、畫面/截圖/文字翻譯。本地版不能直連 Muse 內建模型，也沒有內建 OCR；需本地或雲端模型（設定頁），未設定會就地告訴你下一步。</div></header>
+<header><h1>愛翻譯（AI 翻譯）</h1><div class="sub">本地版 v__VERSION__ · 四個功能（影片含聊天室翻譯）：影片即時翻譯、對話翻譯、語音翻譯、畫面/截圖/文字翻譯。本地版不能直連 Muse 內建模型，也沒有內建 OCR；需本地或雲端模型（設定頁），未設定會就地告訴你下一步。</div></header>
 <nav>
 <button class="ghost" onclick="show('home')">首頁</button>
 <button class="ghost" onclick="show('components')">元件</button>
@@ -2599,6 +3427,28 @@ textarea{font-size:17px}select,input{min-height:50px}
   <details><summary>診斷（延遲分段／實際後端／錯誤）</summary><div id="diag" class="mut"></div></details>
   <div id="embedNote" class="mut"></div>
   <div id="providerInfo" class="mut"></div>
+ </div>
+ <div class="card" id="chatCard">
+  <h3>聊天室翻譯（YouTube／Twitch 公開直播）</h3>
+  <p class="mut">貼上或搜尋點選直播連結後開啟：電腦直接讀公開聊天（免登入、免金鑰），
+  每則先偵測語系，已是目標語言只顯示原文、其他語系才翻。會員限定／私人／聊天關閉讀不到，不繞限制。
+  Twitch 置頂訊息不經匿名 IRC 傳送，無法顯示置頂標記。</p>
+  <button id="chatToggleBtn" class="bigbtn" onclick="toggleChat()">開啟聊天室翻譯</button>
+  <div id="chatStatus" class="mut" style="margin:8px 0">聊天室：未連接。貼 YouTube／Twitch 連結後開啟。</div>
+  <div class="row">
+   <button class="ghost" id="chatPauseBtn" onclick="toggleChatPause()">暫停接收</button>
+   <div><label>顯示方式</label><select id="chatOnlyTranslated" onchange="chatDisplayChanged()">
+    <option value="0">原文＋譯文雙行</option><option value="1">只看譯文</option></select></div>
+  </div>
+  <div class="row">
+   <div><label>翻譯範圍</label><select id="chatMode" onchange="chatSettingsChanged()">
+    <option value="auto">自動：只翻非目標語系（預設）</option>
+    <option value="selected">只翻選定語系</option>
+    <option value="all">全翻</option></select></div>
+   <div><label>選定語系（逗號分隔，例 ja,en,ko）</label>
+    <input id="chatLangs" onchange="chatSettingsChanged()"></div>
+  </div>
+  <div id="chatList"><div class="mut">聊天訊息會顯示在這裡（原文＋譯文、語系標籤、刷屏合併 ×N）。</div></div>
  </div>
  <details class="card"><summary>進階：字幕顯示</summary>
   <div class="row">
@@ -2708,9 +3558,9 @@ textarea{font-size:17px}select,input{min-height:50px}
 </div></section>
 <section id="settings" class="hidden">
 <div class="card"><h3>常用設定（先看這裡）</h3>
-<p class="mut">本地版 v1.5.0。目標語言、雙語、字體在影片頁調整；模型與進階設定在下方收合區，變更自動套用。</p>
+<p class="mut">本地版 v__VERSION__。目標語言、雙語、字體在影片頁調整；模型與進階設定在下方收合區，變更自動套用。</p>
 <div id="computeBox" class="mut">載入運算配置中…</div>
-<details><summary>更新紀錄（v1.5.0）</summary><div id="changelogBox" class="mut"></div></details>
+<details><summary>更新紀錄（v__VERSION__）</summary><div id="changelogBox" class="mut"></div></details>
 </div>
 <div class="card"><h3>模型設定（預設本地，變更自動套用）</h3>
 <p class="mut">改完欄位離開輸入框就會自動儲存並立即套用，不用重開程式；下方狀態會跟著更新。費用與隱私：雲端服務會收到你送出的文字/圖片/音訊，可能依用量收費；本地服務（Ollama/LM Studio/127.0.0.1）不離開電腦、免費。金鑰只存本機 data/config.json、遮罩顯示、匯出/匯入不含，請勿貼到聊天或公開場合。</p>
@@ -2822,6 +3672,8 @@ textarea{font-size:17px}select,input{min-height:50px}
 <button class="ghost" onclick="saveStreamToggle()">儲存串流開關</button>
 <label>配對碼（預留，空間伺服器無公開 API，目前不使用）</label><input id="pairing_code" readonly>
 <button class="ghost" onclick="newPairing()">產生新配對碼</button>
+<p class="mut">聊天輪詢協定：POST /api/extension/chat/start {url,target_lang} 開始；
+GET /api/extension/chat/messages?since=N（帶 X-Lan-Token）→ lines[{index,author,text,translated,lang,lang_label,kind,priority,repeat_count,status,note,ts}]、next、running、stats（同 index 會以更新後內容重送，客戶端以 index 覆寫）；POST /api/extension/chat/stop {session_id} 停止。</p>
 <p class="mut">手機看字幕也可直接開區網網址（含 token）。token 每次啟動更新，勿外傳。</p></div></section>
 </main>
 <script>
@@ -2879,6 +3731,10 @@ async function init(){const s=await api('/api/status');cfg=s.config;
  document.getElementById('searchHist').textContent=h.history.filter(x=>x.kind==='search').slice(0,8).map(x=>x.query).join('、')||'（無）';
  if(s.pipeline&&s.pipeline.diagnostics)document.getElementById('diag').textContent=s.pipeline.diagnostics.summary;
  if(s.features)renderFeatureStatus(s.features);
+ document.getElementById('chatMode').value=cfg.chat_translate_mode||'auto';
+ document.getElementById('chatLangs').value=cfg.chat_translate_langs||'ja,en,ko';
+ document.getElementById('chatOnlyTranslated').value=cfg.chat_only_translated?'1':'0';
+ pollChatStatus();
  connectSSE()}
 function applyDisplay(){const st=document.getElementById('subtitle');
  st.style.fontSize=(document.getElementById('fontSize').value||22)+'px';
@@ -2915,7 +3771,7 @@ async function loadPlayer(){const url=document.getElementById('url').value.trim(
   if(window.Hls&&Hls.isSupported()){const h=new Hls();h.loadSource(url);h.attachMedia(v)}
   else v.src=url}
  else p.innerHTML='<div class="mut" style="padding:20px">此平台無法嵌入播放，但仍可按開始翻譯，字幕會顯示在下方。</div>';
- loadPlan(url)}
+ loadPlan(url);updateChatHint(url)}
 async function loadPlan(url){const box=document.getElementById('planBox');
  box.textContent='自動檢查官方字幕軌與可用來源中…';
  try{const d=await api('/api/video/plan',{method:'POST',body:JSON.stringify({url})});
@@ -3283,8 +4139,81 @@ async function applyRecommendation(){if(!currentRec)return;
  await saveSettings();
  document.getElementById('recommendBox').innerHTML+='<br><span class="ok">已套用並儲存。</span>'+escapeHtml(currentRec.next_step)}
 
+// ---------- v1.6.0 聊天室翻譯 ----------
+let chatCursor=0,chatLines=new Map(),chatRunning=false,chatPaused=false,chatTimer=null;
+function detectChatPlatform(url){url=(url||'').toLowerCase();
+ if(url.includes('youtube.com')||url.includes('youtu.be'))return'YouTube';
+ if(url.includes('twitch.tv'))return'Twitch';return''}
+function updateChatHint(url){const plat=detectChatPlatform(url);
+ const el=document.getElementById('chatStatus');
+ if(!chatRunning)el.textContent=plat?`已辨識為 ${plat} 連結，按「開啟聊天室翻譯」開始讀公開聊天（免登入、免金鑰）。`
+  :'聊天室翻譯支援 YouTube／Twitch 公開直播；目前連結辨識不到這兩個平台。'}
+async function toggleChat(){if(chatRunning){await stopChat()}else{await startChat()}}
+async function startChat(){const url=document.getElementById('url').value.trim()||currentUrl;
+ if(!url){alert('請先搜尋點選直播，或在「貼連結」貼上 YouTube／Twitch 連結');return}
+ if(!detectChatPlatform(url)){alert('聊天室翻譯支援 YouTube／Twitch 公開直播，請確認連結');return}
+ await saveDisplaySilent();await chatSettingsChanged(true);
+ try{const d=await api('/api/chat/start',{method:'POST',body:JSON.stringify({url})});
+  chatCursor=0;chatLines.clear();document.getElementById('chatList').innerHTML='';
+  chatRunning=true;chatPaused=false;updateChatButtons();renderChatStatus(d.chat);
+  clearInterval(chatTimer);chatTimer=setInterval(pollChat,2000);pollChat()}
+ catch(e){document.getElementById('chatStatus').innerHTML='<span class="err">'+escapeHtml(e.message)+'</span>'}}
+async function stopChat(){try{await api('/api/chat/stop',{method:'POST',body:'{}'})}catch(e){}
+ chatRunning=false;clearInterval(chatTimer);updateChatButtons();pollChatStatus()}
+async function toggleChatPause(){try{const d=await api('/api/chat/pause',{method:'POST',
+  body:JSON.stringify({paused:!chatPaused})});chatPaused=d.chat.paused;
+  updateChatButtons();renderChatStatus(d.chat)}catch(e){alert(e.message)}}
+function updateChatButtons(){document.getElementById('chatToggleBtn').textContent=
+  chatRunning?'停止聊天室翻譯':'開啟聊天室翻譯';
+ document.getElementById('chatPauseBtn').textContent=chatPaused?'繼續接收':'暫停接收'}
+async function chatSettingsChanged(silent){try{await api('/api/settings',{method:'POST',
+  body:JSON.stringify({chat_translate_mode:document.getElementById('chatMode').value,
+   chat_translate_langs:document.getElementById('chatLangs').value,
+   chat_only_translated:document.getElementById('chatOnlyTranslated').value==='1'})});
+  if(chatRunning&&!silent)document.getElementById('chatStatus').textContent+='（翻譯範圍已更新，之後的新訊息適用；已顯示的不重翻）'}
+ catch(e){if(!silent)alert(e.message)}}
+function chatDisplayChanged(){chatSettingsChanged(true);renderAllChat()}
+function renderChatStatus(c){if(!c)return;chatRunning=c.running;chatPaused=c.paused;updateChatButtons();
+ const st=c.stats||{};
+ document.getElementById('chatStatus').innerHTML=
+  `來源：${escapeHtml(c.source)}${c.channel?'（'+escapeHtml(c.channel)+'）':''}｜連線：${escapeHtml(c.status)}`+
+  `｜每分鐘約 ${st.msgs_per_minute||0} 則｜抽樣丟棄 ${st.dropped||0} 則｜刷屏合併 ${st.merged||0} 則`+
+  (c.provider_note?'<br><span class="err">'+escapeHtml(c.provider_note)+'</span>':'')+
+  (c.error?'<br><span class="err">錯誤：'+escapeHtml(c.error)+'</span>':'')+
+  '<br>下一步：'+escapeHtml(c.next_step||'')}
+async function pollChatStatus(){try{const d=await api('/api/chat/status');renderChatStatus(d.chat)}catch(e){}}
+async function pollChat(){try{const d=await api('/api/chat/messages?since='+chatCursor);
+  if(d.reset){chatLines.clear();document.getElementById('chatList').innerHTML=''}
+  chatCursor=d.next;renderChatStatus(d.chat);
+  (d.lines||[]).forEach(l=>{chatLines.set(l.index,l);renderChatLine(l)});
+  if(!d.chat.running&&chatRunning){chatRunning=false;clearInterval(chatTimer);updateChatButtons()}}
+ catch(e){document.getElementById('chatStatus').innerHTML='<span class="err">聊天狀態讀取失敗：'+escapeHtml(e.message)+'</span>'}}
+function chatLineHtml(l){const only=document.getElementById('chatOnlyTranslated').value==='1';
+ const pri=l.kind_label?`<span class="pri">${escapeHtml(l.kind_label)}</span> `:'';
+ const repeat=l.repeat_count>1?` <span class="repeat">×${l.repeat_count}</span>`:'';
+ const tag=l.lang_label?`<span class="langtag">[${escapeHtml(l.lang_label)}]</span> `:'';
+ let main='',orig='';
+ if(l.status==='deleted'){main='<span class="mut">（已被版主刪除）</span>'}
+ else if(l.translated){main=tag+escapeHtml(l.translated);
+  if(!only)orig=`<div class="orig">${escapeHtml(l.text)}</div>`}
+ else{main=escapeHtml(l.text);
+  if(l.note)orig=`<div class="orig">${escapeHtml(l.note)}</div>`}
+ return `<span class="author">${escapeHtml(l.author||'')}</span> ${pri}${main}${repeat}${orig}`}
+function renderChatLine(l){const list=document.getElementById('chatList');
+ const nearBottom=list.scrollHeight-list.scrollTop-list.clientHeight<120;
+ let el=document.getElementById('chatmsg-'+l.index);
+ if(!el){el=document.createElement('div');el.className='chatmsg';el.id='chatmsg-'+l.index;
+  list.appendChild(el);
+  while(list.children.length>200)list.removeChild(list.firstChild)}
+ el.innerHTML=chatLineHtml(l);
+ if(nearBottom)list.scrollTop=list.scrollHeight}
+function renderAllChat(){[...chatLines.values()].sort((a,b)=>a.index-b.index).forEach(renderChatLine)}
+
+
 init().catch(e=>document.getElementById('pipeStatus').textContent='初始化失敗：'+e.message);
 </script></body></html>"""
+
+HTML = HTML.replace("__VERSION__", VERSION)  # 版號單一真相來源
 
 # ---------- HTTP 伺服器 ----------
 class App:
@@ -3300,7 +4229,10 @@ def make_handler(app):
                                  "/api/extension/transcribe", "/api/status",
                                  "/api/extension/stream/start",
                                  "/api/extension/stream/subtitles",
-                                 "/api/extension/stream/stop"}
+                                 "/api/extension/stream/stop",
+                                 "/api/extension/chat/start",
+                                 "/api/extension/chat/messages",
+                                 "/api/extension/chat/stop"}
         def _cors_origin(self):
             origin = self.headers.get("Origin") or ""
             if not origin:
@@ -3529,8 +4461,58 @@ def make_handler(app):
                 PIPE.stop()  # 保留 session/cues，停止後仍可讀完剩餘字幕
             return self._json({"ok": True, "session_id": PIPE.session, "status": PIPE.status,
                                "diagnostics": PIPE.diagnostics()})
+        def _chat_messages(self, qs, extension=False):
+            if extension and not load_config().get("space_stream_enabled", True):
+                return self._json({"ok": False,
+                                   "error": "本地串流已在本地版「配對」頁關閉，請開啟後再輪詢聊天"}, 403)
+            session_id = (qs.get("session_id") or [""])[0]
+            if session_id and session_id != CHAT.session:
+                return self._json({"ok": False,
+                                   "error": "找不到這個聊天工作階段（session_id 不符目前／最近的工作階段），請重新開始"}, 404)
+            raw_since = (qs.get("since") or ["0"])[0]
+            try: since = max(0, int(raw_since))
+            except (TypeError, ValueError):
+                return self._json({"ok": False, "error": "since 必須是整數（上次回應的 next 游標）"}, 400)
+            result = CHAT.messages_since(since)
+            snap = CHAT.snapshot()
+            return self._json({"ok": True, "session_id": CHAT.session or "",
+                               "running": snap["running"], "paused": snap["paused"],
+                               "status": snap["status"], "error": snap["error"],
+                               "next": result["next"], "reset": result["reset"],
+                               "lines": result["lines"], "stats": snap["stats"],
+                               "chat": snap})
+        def _chat_start(self, body, cfg, extension=False):
+            url = (body.get("url") or "").strip()
+            if not valid_url(url):
+                return self._json({"ok": False, "error": "連結格式不正確：請貼 YouTube／Twitch 公開直播連結"}, 400)
+            try: cfg = self._ext_cfg(body, cfg)
+            except ValueError as e: return self._json({"ok": False, "error": str(e)}, 400)
+            if extension and CHAT.running:
+                return self._json({"ok": False,
+                                   "error": "已有一場聊天翻譯進行中，請先停止後再開始",
+                                   "session_id": CHAT.session, "chat": CHAT.snapshot()}, 409)
+            try:
+                session = CHAT.start(url, cfg)
+            except ChatSourceError as e:
+                return self._json({"ok": False, "error": str(e)}, 400)
+            add_history("chat", url=url)
+            return self._json({"ok": True, "session_id": session, "chat": CHAT.snapshot()})
+        def _chat_stop(self, body, extension=False):
+            session_id = body.get("session_id") or ""
+            if extension:
+                if not session_id:
+                    return self._json({"ok": False, "error": "缺少 session_id"}, 400)
+                if not CHAT.session or session_id != CHAT.session:
+                    return self._json({"ok": False,
+                                       "error": "找不到這個聊天工作階段（session_id 不符目前／最近的工作階段）"}, 404)
+            CHAT.stop()
+            return self._json({"ok": True, "session_id": CHAT.session, "chat": CHAT.snapshot()})
         def do_GET(self):
             u = urllib.parse.urlparse(self.path); qs = urllib.parse.parse_qs(u.query)
+            if u.path == "/api/extension/chat/messages":
+                if not self._ext_authed():
+                    return self._json({"ok": False, "error": "區網 token 錯誤或未填：請把本地版以 --lan 啟動時主控台顯示的 token 填入 App／插件的本地版設定"}, 401)
+                return self._chat_messages(qs, extension=True)
             if u.path == "/api/extension/stream/subtitles":
                 if not self._ext_authed():
                     return self._json({"ok": False, "error": "區網 token 錯誤或未填：請把本地版以 --lan 啟動時主控台顯示的 token 填入 App 的本地版設定"}, 401)
@@ -3548,7 +4530,12 @@ def make_handler(app):
                                        "missing": provider_readiness(cfg),
                                        "features": feature_status(cfg),
                                        "pipeline": {"running": PIPE.running, "status": PIPE.status,
-                                                    "diagnostics": PIPE.diagnostics()}})
+                                                    "diagnostics": PIPE.diagnostics()},
+                                       "chat": CHAT.snapshot()})
+                if u.path == "/api/chat/status":
+                    return self._json({"ok": True, "chat": CHAT.snapshot()})
+                if u.path == "/api/chat/messages":
+                    return self._chat_messages(qs)
                 if u.path == "/api/features/status":
                     return self._json(feature_status(cfg))
                 if u.path == "/api/recommend":
@@ -3719,7 +4706,8 @@ def make_handler(app):
         def do_POST(self):
             u = urllib.parse.urlparse(self.path); qs = urllib.parse.parse_qs(u.query)
             if u.path in ("/api/extension/translate", "/api/extension/transcribe",
-                          "/api/extension/stream/start", "/api/extension/stream/stop"):
+                          "/api/extension/stream/start", "/api/extension/stream/stop",
+                          "/api/extension/chat/start", "/api/extension/chat/stop"):
                 if not self._ext_authed():
                     return self._json({"error": "區網 token 錯誤或未填：請把本地版以 --lan 啟動時主控台顯示的 token 填入 App／插件設定的 localToken"}, 401)
                 body = self._body(); cfg = load_config()
@@ -3729,6 +4717,10 @@ def make_handler(app):
                     return self._ext_stream_start(body, cfg)
                 if u.path == "/api/extension/stream/stop":
                     return self._ext_stream_stop(body)
+                if u.path == "/api/extension/chat/start":
+                    return self._chat_start(body, cfg, extension=True)
+                if u.path == "/api/extension/chat/stop":
+                    return self._chat_stop(body, extension=True)
                 return self._ext_transcribe(body, cfg)
             if not self._authed(qs):
                 return self._json({"error": "需要區網 token"}, 401)
@@ -3834,6 +4826,13 @@ def make_handler(app):
                                        "diagnostics": PIPE.diagnostics()})
                 if u.path == "/api/session/stop":
                     PIPE.stop(); return self._json({"ok": True})
+                if u.path == "/api/chat/start":
+                    return self._chat_start(body, cfg)
+                if u.path == "/api/chat/stop":
+                    return self._chat_stop(body)
+                if u.path == "/api/chat/pause":
+                    CHAT.set_paused(bool(body.get("paused")))
+                    return self._json({"ok": True, "chat": CHAT.snapshot()})
                 if u.path == "/api/components/download":
                     tool = body.get("tool")
                     if tool not in DOWNLOADS: return self._json({"error": "未知元件"}, 400)
@@ -3939,6 +4938,7 @@ def main():
         print(f"瀏覽器插件後端：插件設定選「本地版」，位址填 http://{lan_ip()}:{args.port}，localToken 填上方 token")
         print(f"App 本地版串流模式：App 位址填 http://{lan_ip()}:{args.port}，token 填上方 token，貼直播連結即可（不用麥克風）")
         print(f"空間版連本地版 Whisper：空間版設定填位址 http://{lan_ip()}:{args.port} 與上方 token（瀏覽器直連，CORS/PNA 已開放，token 一律驗證）")
+        print("聊天室翻譯：在影片頁貼 YouTube/Twitch 公開直播連結，按「開啟聊天室翻譯」（免登入免金鑰）；空間/App/插件可輪詢 /api/extension/chat/messages（帶 token）")
     print("按 Ctrl+C 結束")
     try:
         server.serve_forever()

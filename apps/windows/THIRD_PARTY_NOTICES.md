@@ -46,3 +46,9 @@
 
 OpenAI 相容端點（OpenAI、OpenRouter、Ollama、LM Studio 或自訂服務）由使用者
 自行設定與付費（若有），資料送往使用者指定的服務；本程式不內含任何金鑰。
+
+## 聊天室讀取（v1.6.0）
+
+YouTube 聊天為本程式自寫的最小 Innertube live chat 用戶端（continuation 輪詢），
+Twitch 聊天為自寫的匿名唯讀 IRC 用戶端（justinfan）；兩者皆只用 Python 標準函式庫，
+未引入任何第三方聊天函式庫、未複製 GPL 程式碼，只讀公開聊天、不登入、不繞限制。
