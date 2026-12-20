@@ -55,10 +55,15 @@ public class SubtitlePipelineTest {
         assertTrue(instr.contains("彼は来ました"));
         assertTrue(instr.contains("只輸出新句"));
         assertTrue(instr.contains("不要加句尾句點"));
-        // partial 去假句點後合併
+        // partial 顯示去假句點；碎片合併時前段假句點不夾在句中
         SubtitlePipeline.Segmenter seg2 = new SubtitlePipeline.Segmenter();
-        seg2.ingest("今日は。", false, 0);
-        assertEquals("今日は", seg2.partialText());
+        seg2.ingest("今日は。", true, 0);
+        assertEquals("今日は", SubtitlePipeline.SubtitlePunctuation
+                .display(seg2.partialText()));
+        List<SubtitlePipeline.Segment> merged =
+                seg2.ingest("いい天気ですね。", true, 1.0);
+        assertEquals(1, merged.size());
+        assertEquals("今日はいい天気ですね。", merged.get(0).text);
     }
 
     @Test public void subtitlePunctuationDisplay() {
