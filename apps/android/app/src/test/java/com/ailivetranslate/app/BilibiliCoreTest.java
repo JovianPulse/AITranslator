@@ -65,7 +65,9 @@ public class BilibiliCoreTest {
         r.cid = "44434917132";
         u = BilibiliCore.embedUrl(r, true, true);
         assertTrue(u.contains("cid=44434917132"));
-        assertFalse(u.contains("p=2")); // 有 cid 時 p 不生效，不送
+        // v1.6.20 官方分享格式：isOutside/aid/bvid/cid/p 齊全
+        assertTrue(u.contains("isOutside=true"));
+        assertTrue(u.contains("p=2"));
         assertTrue(u.contains("danmaku=1"));
         BilibiliCore.Ref live = BilibiliCore.parse("https://live.bilibili.com/1");
         assertTrue(BilibiliCore.embedUrl(live, false, true)
@@ -249,5 +251,68 @@ public class BilibiliCoreTest {
         assertNull(BilibiliCore.parseNumbered("1. 晚安\n2. 笑死", 3));
         assertEquals("譯文", BilibiliCore.stripThink(
                 "<think>思考</think>譯文"));
+    }
+
+    @Test public void officialEmbedFormatAndVerdict() throws Exception {
+        BilibiliCore.Ref r = BilibiliCore.parse(
+                "https://www.bilibili.com/video/BV19AngzXEaF/");
+        r.aid = "12345"; r.cid = "67890"; r.p = 1;
+        String u = BilibiliCore.embedUrl(r, false, true);
+        assertTrue(u.contains("isOutside=true"));
+        assertTrue(u.contains("aid=12345"));
+        assertTrue(u.contains("bvid=BV19AngzXEaF"));
+        assertTrue(u.contains("cid=67890"));
+        assertTrue(u.contains("p=1"));
+        // 番劇帶 episodeId/seasonId
+        BilibiliCore.Ref ep = BilibiliCore.parse(
+                "https://www.bilibili.com/bangumi/play/ep267851");
+        ep.ssId = "26801"; ep.cid = "999";
+        String eu = BilibiliCore.embedUrl(ep, false, true);
+        assertTrue(eu.contains("episodeId=267851"));
+        assertTrue(eu.contains("seasonId=26801"));
+        // 禁止轉載 → 官方頁面；官方頁 URL 多 P
+        JSONObject view = new JSONObject("{\"code\":0,\"data\":{"
+                + "\"bvid\":\"BV19AngzXEaF\",\"aid\":12345,\"cid\":67890,"
+                + "\"state\":0,\"title\":\"t\","
+                + "\"rights\":{\"no_reprint\":1},"
+                + "\"pages\":[{\"cid\":67890,\"page\":1,\"part\":\"P1\"}]}}");
+        BilibiliCore.ViewInfo info = BilibiliCore.parseView(view);
+        assertTrue(info.noReprint);
+        BilibiliCore.Verdict v = BilibiliCore.verdict(0, "", info);
+        assertEquals(BilibiliCore.VERDICT_OFFICIAL_PAGE, v.kind);
+        assertTrue(v.message.contains("禁止轉載"));
+        assertTrue(v.message.contains("在 Bilibili 開啟"));
+        r.p = 2;
+        assertEquals("https://www.bilibili.com/video/BV19AngzXEaF/?p=2",
+                BilibiliCore.officialPageUrl(r));
+        // 允許轉載 → 嵌入
+        JSONObject ok = new JSONObject("{\"code\":0,\"data\":{"
+                + "\"bvid\":\"BV1\",\"aid\":1,\"cid\":2,\"state\":0,"
+                + "\"rights\":{\"no_reprint\":0},"
+                + "\"pages\":[{\"cid\":2,\"page\":1,\"part\":\"P1\"}]}}");
+        assertEquals(BilibiliCore.VERDICT_EMBED,
+                BilibiliCore.verdict(0, "",
+                        BilibiliCore.parseView(ok)).kind);
+        // 刪除/地區/登入 → 不可播明示
+        assertEquals(BilibiliCore.VERDICT_BLOCKED,
+                BilibiliCore.verdict(-404, "啥都木有", null).kind);
+        assertEquals(BilibiliCore.VERDICT_BLOCKED,
+                BilibiliCore.verdict(-10403, "", null).kind);
+        assertEquals(BilibiliCore.VERDICT_BLOCKED,
+                BilibiliCore.verdict(-101, "", null).kind);
+        assertTrue(BilibiliCore.verdict(-10403, "", null)
+                .message.contains("地區"));
+        // 無 cid → 不可播；查不到 → unknown 照常嘗試
+        JSONObject noCid = new JSONObject("{\"code\":0,\"data\":{"
+                + "\"bvid\":\"BV1\",\"aid\":1,\"cid\":0,\"state\":0,"
+                + "\"rights\":{\"no_reprint\":0},\"pages\":[]}}");
+        assertEquals(BilibiliCore.VERDICT_BLOCKED,
+                BilibiliCore.verdict(0, "",
+                        BilibiliCore.parseView(noCid)).kind);
+        assertEquals(BilibiliCore.VERDICT_UNKNOWN,
+                BilibiliCore.verdict(0, "", null).kind);
+        // 字幕 prompt 不補句尾句點
+        assertTrue(BilibiliCore.indexPrompt("subtitle", "zh-TW", "繁體中文",
+                null, null).contains("不要在句尾加句點"));
     }
 }
