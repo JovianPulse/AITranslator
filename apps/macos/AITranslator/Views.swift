@@ -355,10 +355,10 @@ struct VideoView: View {
                         .toggleStyle(.checkbox)
                 }
                 Text(systemAudio.statusText).font(.footnote)
+                    .foregroundColor(.secondary)
                 if !systemAudio.segmentDiagnostic.isEmpty {
                     Text(systemAudio.segmentDiagnostic).font(.caption).foregroundColor(.secondary)
                 }
-                    .foregroundColor(.secondary)
                 if !systemAudio.transcript.isEmpty {
                     Text("辨識中：\(systemAudio.transcript)")
                         .font(.footnote).lineLimit(2)

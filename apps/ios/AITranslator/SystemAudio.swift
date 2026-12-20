@@ -309,11 +309,11 @@ struct SystemAudioSection: View {
                 Spacer()
             }
             Text(service.statusText)
+                .font(.footnote)
+                .frame(maxWidth: .infinity, alignment: .leading)
             if !service.segmentDiagnostic.isEmpty {
                 Text(service.segmentDiagnostic).font(.caption).foregroundColor(.secondary)
             }
-                .font(.footnote)
-                .frame(maxWidth: .infinity, alignment: .leading)
             if service.isCapturing || service.receivedSamples > 0 {
                 Text("已接收 \(service.receivedSamples / 16000) 秒音訊・丟棄 \(service.droppedSamples) 樣本（落後覆寫會誠實顯示）")
                     .font(.caption).foregroundColor(.secondary)
