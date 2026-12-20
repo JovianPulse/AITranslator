@@ -3,3 +3,16 @@
 #ailt-trans{font-weight:700}
 #ailt-orig{font-size:.75em;color:#ddd}
 #ailt-toggle{position:fixed;right:14px;bottom:22%;z-index:2147483647;width:52px;height:52px;border-radius:50%;border:2px solid #fff;background:#1a73e8;color:#fff;font-size:22px;font-weight:700;box-shadow:0 2px 8px rgba(0,0,0,.4);touch-action:manipulation}
+#ailt-chat-btn{position:fixed;right:14px;bottom:calc(22% + 62px);z-index:2147483647;width:52px;height:52px;border-radius:50%;border:2px solid #fff;background:#555;color:#fff;font-size:22px;font-weight:700;box-shadow:0 2px 8px rgba(0,0,0,.4);touch-action:manipulation}
+#ailt-chat-btn.ailt-on{background:#7b1fa2}
+#ailt-chat-panel{position:fixed;right:10px;top:64px;z-index:2147483646;width:min(340px,86vw);max-height:58vh;display:flex;flex-direction:column;background:rgba(18,18,18,.88);color:#fff;border-radius:12px;padding:8px 10px;font-family:system-ui,sans-serif;font-size:14px;line-height:1.45;box-shadow:0 4px 16px rgba(0,0,0,.45)}
+#ailt-chat-head{display:flex;gap:6px;align-items:center;margin-bottom:4px}
+#ailt-chat-head strong{flex:1}
+#ailt-chat-head button{background:#333;color:#fff;border:1px solid #666;border-radius:8px;padding:4px 8px;cursor:pointer;font-size:13px;touch-action:manipulation}
+#ailt-chat-status{font-size:12px;color:#ffd166;margin-bottom:6px;word-break:break-word}
+#ailt-chat-list{overflow-y:auto;min-height:40px}
+.ailt-chat-row{border-top:1px solid rgba(255,255,255,.15);padding:5px 0}
+.ailt-chat-author{font-size:12px;color:#9ecbff;font-weight:700}
+.ailt-chat-orig{color:#ddd;font-size:13px;word-break:break-word}
+.ailt-chat-trans{font-weight:700;word-break:break-word}
+#ailt-chat-panel.ailt-only-translated .ailt-chat-orig{display:none}

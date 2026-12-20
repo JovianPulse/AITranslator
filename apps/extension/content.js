@@ -4,6 +4,7 @@
 // 只處理使用者正在播放的公開影片；不自動化登入、不繞 DRM/付費牆、不讀帳號資料。
 "use strict";
 (function () {
+  if (window.top !== window.self) return; // 聊天 iframe 只跑 chat.js 解析，不疊字幕 UI
   const api = (typeof browser !== "undefined") ? browser : chrome;
   let settings = null;
   let overlay, lineOrig, lineTrans, statusEl, toggleBtn;

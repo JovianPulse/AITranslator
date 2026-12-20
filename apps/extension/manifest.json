@@ -21,7 +21,8 @@
         "content.css"
       ],
       "js": [
-        "content.js"
+        "content.js",
+        "chat.js"
       ],
       "matches": [
         "*://www.youtube.com/*",
@@ -29,13 +30,15 @@
         "*://www.twitch.tv/*",
         "*://m.twitch.tv/*"
       ],
-      "run_at": "document_idle"
+      "run_at": "document_idle",
+      "all_frames": true
     }
   ],
-  "description": "愛翻譯（AI 翻譯）：YouTube／Twitch 即時翻譯字幕、文字與圖片翻譯、語音／對話翻譯。需自備雲端或 Windows 本地後端，插件本身不含模型、不能連 Muse。",
+  "description": "愛翻譯（AI 翻譯）：YouTube／Twitch 即時翻譯字幕與公開直播聊天室、文字與圖片翻譯、語音／對話翻譯。需自備雲端或 Windows 本地後端，插件本身不含模型、不能連 Muse。",
   "host_permissions": [
     "*://*.youtube.com/*",
-    "*://*.twitch.tv/*"
+    "*://*.twitch.tv/*",
+    "*://irc-ws.chat.twitch.tv/*"
   ],
   "manifest_version": 3,
   "name": "愛翻譯（AI 翻譯）",
@@ -47,5 +50,5 @@
   "permissions": [
     "storage"
   ],
-  "version": "0.3.1"
+  "version": "0.4.0"
 }

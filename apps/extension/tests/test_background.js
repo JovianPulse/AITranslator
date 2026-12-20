@@ -109,6 +109,37 @@ function send(msg) {
   const bs=m.backendStatus({backend:"local",localUrl:"http://a",localToken:"SECRET",translateEndpoint:"x",translateModel:"m",translateKey:"SECRET"});
   assert.ok(!JSON.stringify(bs).includes("SECRET"));
   assert.strictEqual(bs.local.hasToken,true);
+  // v0.4.0 聊天批次翻譯：雲端合併一次請求、JSON 陣列解析、簡轉繁
+  assert.deepStrictEqual(m.parseBatchJson('["甲","乙"]',2),["甲","乙"]);
+  assert.deepStrictEqual(m.parseBatchJson('```json\n["甲"]\n```',1),["甲"]);
+  assert.strictEqual(m.parseBatchJson('["甲"]',2),null);
+  assert.strictEqual(m.parseBatchJson('不是JSON',1),null);
+  let batchCalls=0;
+  global.fetch=async(url,opts)=>{batchCalls+=1;
+    const body=JSON.parse(opts.body);
+    assert.ok(/JSON/.test(body.messages[0].content));
+    return {ok:true,text:async()=>JSON.stringify({choices:[{message:{content:'["我认为这是软件","谢谢大家"]'}}]})};};
+  let br=await send({type:"translateBatch",texts:["すごい","ありがとう"]});
+  assert.strictEqual(br.ok,true);
+  assert.strictEqual(batchCalls,1); // 合併成一次請求
+  assert.strictEqual(br.results[0].translated,"我認為這是軟體"); // 簡轉繁沿用
+  assert.strictEqual(br.results[1].translated,"謝謝大家");
+  // 批次格式不符 → 退回逐則；單則失敗不卡整體
+  let call=0;
+  global.fetch=async()=>{call+=1;
+    if(call===1)return {ok:true,text:async()=>JSON.stringify({choices:[{message:{content:'格式錯誤'}}]})};
+    if(call===2)return {ok:true,text:async()=>JSON.stringify({choices:[{message:{content:'第一則譯文'}}]})};
+    return {ok:false,status:500,text:async()=>JSON.stringify({error:{message:"boom"}})};};
+  br=await send({type:"translateBatch",texts:["one","two"]});
+  assert.strictEqual(br.ok,true);
+  assert.strictEqual(br.results[0].ok,true);
+  assert.strictEqual(br.results[1].ok,false);
+  assert.ok(/500|boom/.test(br.results[1].error));
+  // 聊天預設：關閉、已是目標語言不翻、選定語系預設日英韓
+  assert.strictEqual(m.DEFAULTS.chatEnabled,false);
+  assert.strictEqual(m.DEFAULTS.chatLangMode,"skip-target");
+  assert.deepStrictEqual(m.DEFAULTS.chatLangs,["ja","en","ko"]);
+  assert.strictEqual(m.normalizeSettings({chatLangMode:"bogus"}).chatLangMode,"skip-target");
   console.log("extension background tests OK");
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });

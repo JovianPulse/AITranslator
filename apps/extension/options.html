@@ -13,6 +13,18 @@
 <label>來源語言</label><select id="sourceLang"><option value="auto">自動偵測</option><option value="zh-TW">繁體中文</option><option value="zh-CN">簡體中文</option><option value="en">English</option><option value="ja">日本語</option><option value="ko">한국어</option><option value="es">español</option><option value="fr">français</option><option value="de">Deutsch</option><option value="vi">tiếng Việt</option><option value="th">ภาษาไทย</option><option value="id">Bahasa Indonesia</option></select>
 <label>字幕模式</label><select id="mode"><option value="auto">自動（先字幕軌，無字幕擷取音訊）</option><option value="captionsOnly">只翻既有字幕軌</option></select>
 <label><input type="checkbox" id="bilingual" style="width:auto"> 雙語顯示</label>
+<label>聊天室翻譯語系模式（YouTube／Twitch 公開聊天，頁面「聊」按鈕開關）</label><select id="chatLangMode"><option value="skip-target">已是目標語言只顯示原文，其他語系才翻（預設）</option><option value="only-selected">只翻選定語系</option><option value="all">全翻（含已是目標語言）</option></select>
+<label>只翻選定語系時要翻的語系</label><div id="chatLangs">
+<label style="display:inline-block;margin-right:10px"><input type="checkbox" class="chatLang" value="ja" style="width:auto"> 日文</label>
+<label style="display:inline-block;margin-right:10px"><input type="checkbox" class="chatLang" value="en" style="width:auto"> 英文</label>
+<label style="display:inline-block;margin-right:10px"><input type="checkbox" class="chatLang" value="ko" style="width:auto"> 韓文</label>
+<label style="display:inline-block;margin-right:10px"><input type="checkbox" class="chatLang" value="zh-CN" style="width:auto"> 簡中</label>
+<label style="display:inline-block;margin-right:10px"><input type="checkbox" class="chatLang" value="es" style="width:auto"> 西文</label>
+<label style="display:inline-block;margin-right:10px"><input type="checkbox" class="chatLang" value="th" style="width:auto"> 泰文</label>
+<label style="display:inline-block;margin-right:10px"><input type="checkbox" class="chatLang" value="vi" style="width:auto"> 越文</label>
+<label style="display:inline-block;margin-right:10px"><input type="checkbox" class="chatLang" value="id" style="width:auto"> 印尼文</label>
+</div>
+<div class="note">聊天翻譯：純表情／連結／數字／重複刷屏不送翻譯（重複合併計數）；熱門台抽樣只翻最新幾則並顯示丟棄數；Super Chat／會員／置頂／版主訊息優先翻譯。會員限定或聊天關閉讀不到，不繞限制。</div>
 </fieldset>
 <fieldset><legend>Windows 本地版（推薦理由）</legend>
 <p class="note">為什麼推薦：音訊與文字只送到你自己的電腦、<b>無雲端費用、隱私較佳</b>，辨識與翻譯用本地版已設定的模型；缺點是電腦要開著且與手機／瀏覽器同一區網。有字幕軌時仍優先翻字幕軌。</p>

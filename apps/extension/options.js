@@ -3,14 +3,14 @@ const api = (typeof browser !== "undefined") ? browser : chrome;
 const $ = (id) => document.getElementById(id);
 const FIELDS = ["mode","backend","fallbackOrder","providerPreset",
   "sttEndpoint","sttModel","sttKey","translateEndpoint","translateModel","translateKey",
-  "visionEndpoint","visionModel","visionKey","localUrl","localToken","targetLang","sourceLang"];
+  "visionEndpoint","visionModel","visionKey","localUrl","localToken","targetLang","sourceLang","chatLangMode"];
 const NUM_FIELDS = ["translateTimeoutSec","sttTimeoutSec","retryCount","temperature","fontSize","bgOpacity"];
 const DEFAULTS = {mode:"auto",backend:"none",fallbackOrder:"primary-first",providerPreset:"openai",
   sttEndpoint:"https://api.openai.com/v1",sttModel:"whisper-1",sttKey:"",
   translateEndpoint:"https://api.openai.com/v1",translateModel:"gpt-4o-mini",translateKey:"",
   visionEndpoint:"",visionModel:"",visionKey:"",
   localUrl:"http://192.168.1.10:8772",localToken:"",targetLang:"zh-TW",sourceLang:"auto",
-  bilingual:true,fontSize:20,bgOpacity:0.65,enabled:true,
+  bilingual:true,fontSize:20,bgOpacity:0.65,enabled:true,chatLangMode:"skip-target",chatLangs:["ja","en","ko"],
   translateTimeoutSec:10,sttTimeoutSec:30,retryCount:0,temperature:0.2,streamEnabled:false};
 let presets = {};
 function send(msg){return new Promise((res)=>{const p=api.runtime.sendMessage(msg,res);if(p&&p.catch)p.catch((e)=>res({ok:false,error:String(e)}));});}
@@ -19,6 +19,7 @@ function readForm(){
   for(const f of FIELDS)s[f]=$(f).value.trim();
   for(const f of NUM_FIELDS){const n=Number($(f).value);s[f]=isNaN(n)?DEFAULTS[f]:n;}
   s.bilingual=$("bilingual").checked;
+  s.chatLangs=Array.from(document.querySelectorAll(".chatLang")).filter((c)=>c.checked).map((c)=>c.value);
   s.streamEnabled=$("streamEnabled").checked;
   s.fallback=s.fallbackOrder==="none"?"none":"auto";
   return s;
@@ -27,6 +28,7 @@ function fillForm(s){
   for(const f of FIELDS)$(f).value=s[f]!=null?s[f]:"";
   for(const f of NUM_FIELDS)$(f).value=s[f]!=null?s[f]:DEFAULTS[f];
   $("bilingual").checked=!!s.bilingual;
+  document.querySelectorAll(".chatLang").forEach((c)=>{c.checked=(s.chatLangs||["ja","en","ko"]).includes(c.value);});
   $("streamEnabled").checked=!!s.streamEnabled;
   showPresetNote();
 }

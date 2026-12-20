@@ -32,7 +32,11 @@ const DEFAULTS = {
   retryCount: 0,           // 非逾時失敗重試次數（0–3）；逾時跳句不重試
   temperature: 0.2,
   streamEnabled: false,    // 串流回應（SSE）；字幕仍整句顯示，僅相容性選項
-  voiceLangA: "zh-TW", voiceLangB: "ja", tts: false
+  voiceLangA: "zh-TW", voiceLangB: "ja", tts: false,
+  chatEnabled: false,      // 公開直播聊天室翻譯（頁面「聊」按鈕開關，預設關避免額外費用）
+  chatOnlyTranslated: false,
+  chatLangMode: "skip-target", // skip-target（已是目標語言不翻）| only-selected | all（全翻）
+  chatLangs: ["ja", "en", "ko"] // only-selected 時要翻的語系
 };
 
 
@@ -65,6 +69,9 @@ function normalizeSettings(s) {
   out.retryCount = Math.round(clampNum(out.retryCount, 0, 3, 0));
   out.temperature = clampNum(out.temperature, 0, 1, 0.2);
   out.streamEnabled = !!out.streamEnabled;
+  if (!["skip-target", "only-selected", "all"].includes(out.chatLangMode)) out.chatLangMode = "skip-target";
+  if (!Array.isArray(out.chatLangs)) out.chatLangs = ["ja", "en", "ko"];
+  out.chatLangs = out.chatLangs.filter((x) => typeof x === "string").slice(0, 12);
   return out;
 }
 function sanitizeExport(s) {
@@ -310,6 +317,79 @@ async function translate(s, text, opts) {
   throw lastErr;
 }
 
+
+// ---------- 聊天批次翻譯（v0.4.0） ----------
+// 雲端：多則合併成一次請求，要求回 JSON 字串陣列；解析失敗或則數不符就退回逐則，
+// 單則失敗只標該則、不卡整批。本地版無批次端點：逐則送 /api/extension/translate，
+// 同樣逐則捕捉錯誤。目標語言沿用設定（預設繁體中文，簡轉繁沿用 maybeTraditional）。
+function parseBatchJson(out, expected) {
+  if (!out) return null;
+  let t = String(out).trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+  const start = t.indexOf("["), end = t.lastIndexOf("]");
+  if (start < 0 || end <= start) return null;
+  let arr;
+  try { arr = JSON.parse(t.slice(start, end + 1)); } catch (e) { return null; }
+  if (!Array.isArray(arr) || arr.length !== expected) return null;
+  if (!arr.every((x) => typeof x === "string" && x.trim())) return null;
+  return arr.map((x) => x.trim());
+}
+async function translateBatchOpenAI(s, texts, targetLang) {
+  const target = LANG_NAMES[targetLang || s.targetLang] || targetLang || s.targetLang;
+  const out = await fetchChat(s, s.translateEndpoint, s.translateKey, {
+    model: s.translateModel, temperature: s.temperature,
+    messages: [
+      { role: "system", content: "你是直播聊天室翻譯。把使用者給的 JSON 字串陣列逐則翻成" + target +
+        "，只輸出 JSON 字串陣列（則數與順序與輸入相同），不要解釋。⟦數字⟧ 是表情/連結佔位符，原樣保留。" },
+      { role: "user", content: JSON.stringify(texts) }
+    ]
+  }, Math.max(s.translateTimeoutSec, 15) * 1000, "聊天翻譯");
+  const arr = parseBatchJson(out, texts.length);
+  if (!arr) throw new Error("批次翻譯回傳格式不符（非等長 JSON 陣列）");
+  return arr.map((x) => maybeTraditional(x, targetLang || s.targetLang));
+}
+async function translateBatch(s, texts, opts) {
+  opts = opts || {};
+  const list = (texts || []).map((t) => String(t || "")).filter((t) => t.trim());
+  if (!list.length) return { results: [], backend: "" };
+  const order = backendOrder(s);
+  if (!order.length) throw new Error("尚未設定翻譯後端：請開啟設定，選 Windows 本地版或填雲端端點與金鑰。插件不能連 Muse、本身不含模型。");
+  let lastErr = null;
+  for (let i = 0; i < order.length; i++) {
+    const backend = order[i];
+    DIAG.translate_status = backend + (i ? "（備援）" : "") + "聊天批次";
+    try {
+      if (backend === "openai" && list.length > 1) {
+        try {
+          const arr = await translateBatchOpenAI(s, list, opts.targetLang);
+          return { results: arr.map((t) => ({ ok: true, translated: t })), backend, fallbackUsed: i > 0 };
+        } catch (e) {
+          if (e && e.timeout) throw e; // 逾時不逐則重送，避免聊天更落後
+          lastErr = e; // 格式不符等：退回下方逐則，單則失敗不卡整體
+        }
+      }
+      const results = [];
+      for (const text of list) {
+        try {
+          const out = backend === "local"
+            ? await translateLocal(s, text, opts.targetLang, opts.sourceLang)
+            : await translateOpenAI(s, text, opts.targetLang);
+          results.push({ ok: true, translated: out });
+        } catch (e) {
+          results.push({ ok: false, error: String(e && e.message || e) });
+          lastErr = e;
+        }
+      }
+      if (results.some((r) => r.ok)) return { results, backend, fallbackUsed: i > 0 };
+      throw lastErr || new Error("聊天翻譯全部失敗");
+    } catch (e) {
+      lastErr = e;
+      if (e && e.timeout) { DIAG.translate_timeouts += 1; break; }
+      DIAG.last_error = String(e && e.message || e);
+    }
+  }
+  throw lastErr;
+}
+
 function base64ToBlob(b64, mime) {
   const bin = atob(b64);
   const bytes = new Uint8Array(bin.length);
@@ -444,6 +524,17 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const t0 = Date.now();
         const r = await translate(s, msg.text, { targetLang: msg.targetLang, sourceLang: msg.sourceLang });
         sendResponse({ ok: true, translated: r.text, ms: Date.now() - t0, backend: r.backend, fallbackUsed: r.fallbackUsed, diagnostics: diagSnapshot() });
+      } else if (msg.type === "translateBatch") {
+        const t0 = Date.now();
+        const r = await translateBatch(s, msg.texts || [], { targetLang: msg.targetLang, sourceLang: msg.sourceLang });
+        sendResponse({ ok: true, results: r.results, ms: Date.now() - t0, backend: r.backend, fallbackUsed: r.fallbackUsed, diagnostics: diagSnapshot() });
+      } else if (msg.type === "setChatPrefs") {
+        const cur = await api.storage.local.get("settings");
+        const merged = normalizeSettings(Object.assign({}, cur.settings || {}));
+        if (typeof msg.chatEnabled === "boolean") merged.chatEnabled = msg.chatEnabled;
+        if (typeof msg.chatOnlyTranslated === "boolean") merged.chatOnlyTranslated = msg.chatOnlyTranslated;
+        await api.storage.local.set({ settings: merged });
+        sendResponse({ ok: true, chatEnabled: merged.chatEnabled, chatOnlyTranslated: merged.chatOnlyTranslated });
       } else if (msg.type === "recommend") {
         sendResponse({ ok: true, recommend: recommendPath(s, !!msg.hasCaptions), order: backendOrder(s), status: backendStatus(s) });
       } else if (msg.type === "providerPresets") {
@@ -511,5 +602,5 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { toTraditional, maybeTraditional, DIAG, diagSnapshot, fetchJson, TRANSLATE_TIMEOUT_MS, STT_TIMEOUT_MS, recommendPath, backendOrder, backendReadyFor, DEFAULTS, PROVIDER_PRESETS, normalizeSettings, sanitizeExport, mergeImport, backendStatus, parseStreamText, listModels, testConnection };
+  module.exports = { toTraditional, maybeTraditional, DIAG, diagSnapshot, fetchJson, TRANSLATE_TIMEOUT_MS, STT_TIMEOUT_MS, recommendPath, backendOrder, backendReadyFor, DEFAULTS, PROVIDER_PRESETS, normalizeSettings, sanitizeExport, mergeImport, backendStatus, parseStreamText, listModels, testConnection, parseBatchJson, translateBatch };
 }
