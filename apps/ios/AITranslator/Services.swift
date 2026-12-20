@@ -91,7 +91,7 @@ public enum BackendType: String, CaseIterable {
         case .openAICompatible: return "OpenAI 相容端點"
         case .windowsLocal: return "Windows 本地版（區網）"
         case .indexTranslate:
-            return "Bilibili Index-Translate（免費公開 API）"
+            return BilibiliCore.indexTranslateTemplateName
         }
     }
 }
@@ -200,6 +200,11 @@ public final class SettingsStore: ObservableObject {
         didSet { UserDefaults.standard.set(biliSearchTypeIdx,
                                            forKey: "biliSearchTypeIdx") }
     }
+    // 翻譯術語表（每行「原文=譯文」），字幕／聊天 prompt 套用
+    @Published public var translationGlossary: String {
+        didSet { UserDefaults.standard.set(translationGlossary,
+                                           forKey: "translationGlossary") }
+    }
 
     public init() {
         let d = UserDefaults.standard
@@ -235,6 +240,7 @@ public final class SettingsStore: ObservableObject {
         searchCollapsed = d.object(forKey: "searchCollapsed") as? Bool ?? true
         biliDanmaku = d.object(forKey: "biliDanmaku") as? Bool ?? true
         biliSearchTypeIdx = d.object(forKey: "biliSearchTypeIdx") as? Int ?? 0
+        translationGlossary = d.string(forKey: "translationGlossary") ?? ""
     }
 
     // 字幕開關標籤（與 Android/Windows/空間版一致）
@@ -323,7 +329,9 @@ public struct TranslationService {
     public let settings: SettingsStore
 
     public func translate(_ text: String, sourceLang: String? = nil,
-                          targetLang: String? = nil) async throws -> String {
+                          targetLang: String? = nil,
+                          purpose: BilibiliCore.IndexPurpose = .chat)
+        async throws -> String {
         let target = targetLang ?? settings.targetLang
         // 簡體→繁體本地轉換，不送後端
         if target == "zh-TW" && LiveChatCore.detectLang(text) == "zh-CN" {
@@ -343,7 +351,8 @@ public struct TranslationService {
                         text, target: target,
                         baseOverride: BilibiliCore.indexTranslateBaseURL,
                         modelOverride: BilibiliCore.indexTranslateModel,
-                        useKey: false, indexTemplate: true)
+                        useKey: false, indexTemplate: true,
+                        purpose: purpose)
                 }
             } catch {
                 // 失敗退回既有後端（有設定時），不假裝成功
@@ -368,7 +377,8 @@ public struct TranslationService {
                                  baseOverride: String? = nil,
                                  modelOverride: String? = nil,
                                  useKey: Bool = true,
-                                 indexTemplate: Bool = false)
+                                 indexTemplate: Bool = false,
+                                 purpose: BilibiliCore.IndexPurpose = .chat)
         async throws -> String {
         if baseOverride == nil {
             guard settings.hasBackend else {
@@ -398,9 +408,11 @@ public struct TranslationService {
             "messages": [
                 ["role": "system",
                  "content": indexTemplate
-                     ? BilibiliCore.indexTranslateSystemPrompt(
+                     ? BilibiliCore.indexPrompt(
+                         purpose: purpose,
                          targetLang: target == "zh-TW"
-                             ? "zh-TW" : languageName(target))
+                             ? "zh-TW" : languageName(target),
+                         glossary: settings.translationGlossary)
                      : "你是即時翻譯。把使用者給的文字翻成\(languageName(target))，只輸出譯文，不要解釋、不要加引號。表情符號、連結與 @提及保留原文。"],
                 ["role": "user", "content": text],
             ],
@@ -421,6 +433,141 @@ public struct TranslationService {
         var out = content.trimmingCharacters(in: .whitespacesAndNewlines)
         if target == "zh-TW" { out = LiveChatCore.simplifiedToTraditional(out) }
         return out
+    }
+
+
+    // 字幕批次翻譯（Index-Translate 併發 1、編號行保留行數順序）：
+    // 批次回傳行數不一致時逐句重試；非 Index 後端直接逐句。
+    // 任一句失敗該句回原文，不整批假裝成功。
+    public func translateBatch(_ lines: [String],
+                               targetLang: String? = nil)
+        async -> [String] {
+        let target = targetLang ?? settings.targetLang
+        if settings.backendType == .indexTranslate, lines.count > 1 {
+            let numbered = BilibiliCore.numberedBatchText(lines)
+            if let out = try? await IndexTranslateQueue.shared.enqueue({
+                try await translateOpenAI(
+                    numbered, target: target,
+                    baseOverride: BilibiliCore.indexTranslateBaseURL,
+                    modelOverride: BilibiliCore.indexTranslateModel,
+                    useKey: false, indexTemplate: true,
+                    purpose: .subtitle)
+            }), let parsed = BilibiliCore.parseNumberedBatch(
+                out, count: lines.count) {
+                return parsed
+            }
+            // 批次不一致／失敗：逐句重試（translate 內含退回後端）
+        }
+        var results: [String] = []
+        for line in lines {
+            if let out = try? await translate(
+                line, targetLang: target, purpose: .subtitle) {
+                results.append(out)
+            } else {
+                results.append(line)
+            }
+        }
+        return results
+    }
+
+    // 圖文視覺翻譯（Index-Translate，圖片以 base64 data URL 送
+    // Bilibili；只接受 data URL，不送圖片網址）。OCR 本機辨識
+    // 不受影響，STT 不改。失敗 throw，呼叫端退回本機 OCR 路徑。
+    public func translateImageIndex(jpegData: Data,
+                                    targetLang: String? = nil)
+        async throws -> String {
+        let target = targetLang ?? settings.targetLang
+        return try await IndexTranslateQueue.shared.enqueue {
+            let base = BilibiliCore.indexTranslateBaseURL
+            guard let url = URL(string: base + "/chat/completions")
+            else { throw TranslationError.badURL }
+            var req = URLRequest(url: url)
+            req.httpMethod = "POST"
+            req.timeoutInterval = 60
+            req.setValue("application/json",
+                         forHTTPHeaderField: "Content-Type")
+            req.setValue(BilibiliCore.indexTranslateUserAgent,
+                         forHTTPHeaderField: "User-Agent")
+            let dataURL = "data:image/jpeg;base64,"
+                + jpegData.base64EncodedString()
+            let body: [String: Any] = [
+                "model": BilibiliCore.indexTranslateModel,
+                "temperature": 0,
+                "chat_template_kwargs": ["enable_thinking": false],
+                "messages": [
+                    ["role": "system",
+                     "content": BilibiliCore.indexPrompt(
+                         purpose: .image,
+                         targetLang: target == "zh-TW"
+                             ? "zh-TW" : languageName(target),
+                         glossary: settings.translationGlossary)],
+                    ["role": "user", "content": [
+                        ["type": "image_url",
+                         "image_url": ["url": dataURL]],
+                        ["type": "text",
+                         "text": "請翻譯圖片中的文字。"],
+                    ]],
+                ],
+            ]
+            req.httpBody = try JSONSerialization.data(
+                withJSONObject: body)
+            let data = try await perform(req)
+            guard let json = LiveChatCore.parseJSON(data),
+                  let choices = json["choices"] as? [Any],
+                  let first = choices.first as? [String: Any],
+                  let message = first["message"] as? [String: Any],
+                  let content = message["content"] as? String,
+                  !content.trimmingCharacters(
+                      in: .whitespacesAndNewlines).isEmpty else {
+                throw TranslationError.badResponse
+            }
+            var out = content.trimmingCharacters(
+                in: .whitespacesAndNewlines)
+            if target == "zh-TW" {
+                out = LiveChatCore.simplifiedToTraditional(out)
+            }
+            return out
+        }
+    }
+
+    // 連線測試（設定頁一鍵驗證）：文字與圖文分開測，
+    // 回傳白話結果含延遲；不要求假金鑰。
+    public func testIndexText() async -> String {
+        let start = Date()
+        do {
+            let out = try await IndexTranslateQueue.shared.enqueue {
+                try await translateOpenAI(
+                    "こんにちは、今日の配信へようこそ！",
+                    target: "zh-TW",
+                    baseOverride: BilibiliCore.indexTranslateBaseURL,
+                    modelOverride: BilibiliCore.indexTranslateModel,
+                    useKey: false, indexTemplate: true, purpose: .chat)
+            }
+            let sec = Date().timeIntervalSince(start)
+            return String(
+                format: "文字測試成功（%.1f 秒）：%@", sec, out)
+        } catch {
+            let msg = (error as? LocalizedError)?.errorDescription
+                ?? error.localizedDescription
+            return "文字測試失敗：\(msg)"
+                + "（免費公開端點無可用性保證，翻譯會退回既有後端）"
+        }
+    }
+
+    public func testIndexImage(jpegData: Data) async -> String {
+        let start = Date()
+        do {
+            let out = try await translateImageIndex(
+                jpegData: jpegData, targetLang: "zh-TW")
+            let sec = Date().timeIntervalSince(start)
+            return String(
+                format: "圖文測試成功（%.1f 秒）：%@", sec, out)
+        } catch {
+            let msg = (error as? LocalizedError)?.errorDescription
+                ?? error.localizedDescription
+            return "圖文測試失敗：\(msg)"
+                + "（可改用本機 OCR＋文字翻譯）"
+        }
     }
 
     private func translateWindows(_ text: String, sourceLang: String?,

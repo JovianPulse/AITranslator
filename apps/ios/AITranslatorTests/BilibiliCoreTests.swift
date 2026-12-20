@@ -406,6 +406,30 @@ final class BilibiliCoreTests: XCTestCase {
         XCTAssertTrue(prompt.contains("不要使用簡體字"))
         XCTAssertEqual(BilibiliCore.indexTranslateUserAgent,
                        "Index-Translate-Client/1.0")
+        XCTAssertEqual(BilibiliCore.indexTranslateTemplateName,
+                       "Bilibili Index-Translate（免費公開 API，免申請）")
+        // 用途分開 prompt＋術語表
+        let sub = BilibiliCore.indexPrompt(
+            purpose: .subtitle, targetLang: "zh-TW",
+            glossary: "配信=直播")
+        XCTAssertTrue(sub.contains("保留行數與順序"))
+        XCTAssertTrue(sub.contains("配信=直播"))
+        XCTAssertTrue(BilibiliCore.indexPrompt(
+            purpose: .chat, targetLang: "zh-TW").contains("彈幕"))
+        XCTAssertTrue(BilibiliCore.indexPrompt(
+            purpose: .image, targetLang: "zh-TW").contains("圖片"))
+        // 字幕批次編號行解析：一致才接受，不一致回 nil 逐句重試
+        XCTAssertEqual(
+            BilibiliCore.numberedBatchText(["你好", "世界"]),
+            "1. 你好\n2. 世界")
+        XCTAssertEqual(
+            BilibiliCore.parseNumberedBatch("1. 哈囉\n2. 世界啊",
+                                            count: 2),
+            ["哈囉", "世界啊"])
+        XCTAssertNil(BilibiliCore.parseNumberedBatch(
+            "只有一行沒有編號", count: 2))
+        XCTAssertNil(BilibiliCore.parseNumberedBatch(
+            "1. 只有第一句", count: 2))
         // 非預設：新安裝預設後端不是 Index-Translate
         let d = UserDefaults.standard
         let old = d.object(forKey: "backendType")

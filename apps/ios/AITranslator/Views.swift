@@ -459,6 +459,7 @@ final class BiliSubtitleViewModel: ObservableObject {
     private var settings: SettingsStore?
     private var translations: [String: String] = [:]
     private var translating: Set<String> = []
+    private var batchInFlight: Set<Int> = []
     private var loadGeneration = 0
 
     func configure(settings: SettingsStore) {
@@ -605,14 +606,46 @@ final class BiliSubtitleViewModel: ObservableObject {
                   let cached = translations[original] {
             currentTranslated = cached
         }
-        // 預翻下一句，減少切換延遲
-        if let cue = cue,
-           let idx = cues.firstIndex(of: cue), idx + 1 < cues.count {
-            translate(cues[idx + 1].content)
+        // 預翻：Index-Translate 用批次（15 句編號行，保留行數
+        // 順序，不一致逐句重試）；其他後端預翻下一句。
+        if let cue = cue, let idx = cues.firstIndex(of: cue) {
+            if settings?.backendType == .indexTranslate {
+                batchWindow(from: idx)
+            } else if idx + 1 < cues.count {
+                translate(cues[idx + 1].content)
+            }
         }
     }
 
     private(set) var lastReportedTime: Double?
+
+    private func batchWindow(from idx: Int) {
+        guard let settings = settings,
+              !batchInFlight.contains(idx) else { return }
+        let end = min(cues.count, idx + 15)
+        let window = Array(cues[idx..<end])
+        let pending = window.filter {
+            translations[$0.content] == nil
+                && !translating.contains($0.content)
+        }
+        if pending.isEmpty { return }
+        batchInFlight.insert(idx)
+        for cue in pending { translating.insert(cue.content) }
+        let service = TranslationService(settings: settings)
+        let lines = pending.map { $0.content }
+        Task {
+            let results = await service.translateBatch(
+                lines, targetLang: settings.targetLang)
+            for (cue, out) in zip(pending, results) {
+                translations[cue.content] = out
+                translating.remove(cue.content)
+                if currentOriginal == cue.content {
+                    currentTranslated = out
+                }
+            }
+            batchInFlight.remove(idx)
+        }
+    }
 
     private func translate(_ text: String) {
         guard let settings = settings, !text.isEmpty,
@@ -632,7 +665,8 @@ final class BiliSubtitleViewModel: ObservableObject {
             do {
                 let out = try await service.translate(
                     text, sourceLang: lang,
-                    targetLang: settings.targetLang)
+                    targetLang: settings.targetLang,
+                    purpose: .subtitle)
                 translations[text] = out
                 if currentOriginal == text { currentTranslated = out }
             } catch {
@@ -2452,6 +2486,7 @@ struct TextImageView: View {
     @State private var errorText: String?
     @State private var pickerItem: PhotosPickerItem?
     @State private var busy: Bool = false
+    @State private var pickedImageData: Data?
 
     var body: some View {
         NavigationStack {
@@ -2472,6 +2507,13 @@ struct TextImageView: View {
                     if !ocrText.isEmpty {
                         Text(ocrText).font(.subheadline)
                         Button("翻譯 OCR 文字") { translate(ocrText) }
+                    }
+                    if settings.backendType == .indexTranslate {
+                        Button("圖文視覺翻譯（圖片送 Bilibili）") {
+                            translateImage()
+                        }
+                        .disabled(pickedImageData == nil || busy)
+                        BoundaryNote(text: "用途：OCR／圖文視覺翻譯同步套用 Index-Translate 範本，圖片會送到 Bilibili 伺服器（額度／限流／可用性無保證）；失敗自動退回本機 Apple Vision OCR＋文字翻譯。不改語音辨識（STT）。")
                     }
                     BoundaryNote(text: "原型用相簿選圖做 OCR，不做 ReplayKit 螢幕擷取；即時畫面翻譯請用 Windows 本地版。")
                 }
@@ -2507,8 +2549,9 @@ struct TextImageView: View {
         let service = TranslationService(settings: settings)
         Task {
             do {
-                let out = try await service.translate(trimmed,
-                                                      targetLang: settings.targetLang)
+                let out = try await service.translate(
+                    trimmed, targetLang: settings.targetLang,
+                    purpose: .image)
                 await MainActor.run { translated = out }
             } catch {
                 await MainActor.run {
@@ -2529,6 +2572,7 @@ struct TextImageView: View {
                 await MainActor.run { errorText = "讀不到這張圖片，請換一張。" }
                 return
             }
+            await MainActor.run { pickedImageData = data }
             let text = try await recognizeText(cgImage: cgImage)
             await MainActor.run {
                 ocrText = text
@@ -2539,6 +2583,50 @@ struct TextImageView: View {
         } catch {
             await MainActor.run {
                 errorText = "OCR 失敗：\(error.localizedDescription)"
+            }
+        }
+    }
+
+    // 圖文視覺翻譯（Index-Translate）：壓縮 JPEG 後 base64 送出，
+    // 圖片送 Bilibili；失敗退回本機 OCR 文字翻譯並明示。
+    private func translateImage() {
+        guard let data = pickedImageData,
+              let image = UIImage(data: data) else { return }
+        busy = true
+        errorText = nil
+        let service = TranslationService(settings: settings)
+        Task {
+            // 壓到最長邊 1280，減少流量
+            let maxSide: CGFloat = 1280
+            let scale = min(1, maxSide / max(image.size.width,
+                                             image.size.height))
+            let target = CGSize(width: image.size.width * scale,
+                                height: image.size.height * scale)
+            let resized = UIGraphicsImageRenderer(size: target)
+                .image { _ in
+                    image.draw(in: CGRect(origin: .zero, size: target))
+                }
+            let jpeg = resized.jpegData(compressionQuality: 0.8)
+                ?? data
+            do {
+                let out = try await service.translateImageIndex(
+                    jpegData: jpeg,
+                    targetLang: settings.targetLang)
+                await MainActor.run {
+                    busy = false
+                    translated = out
+                }
+            } catch {
+                let msg = (error as? LocalizedError)?.errorDescription
+                    ?? error.localizedDescription
+                await MainActor.run {
+                    busy = false
+                    errorText = "圖文視覺翻譯失敗：\(msg)"
+                        + "已退回本機 OCR，請按「翻譯 OCR 文字」。"
+                    if !ocrText.isEmpty {
+                        translate(ocrText)
+                    }
+                }
             }
         }
     }
@@ -2571,6 +2659,8 @@ struct TextImageView: View {
 struct SettingsView: View {
     @EnvironmentObject var settings: SettingsStore
     @State private var wizardPlatform: String?
+    @State private var indexTestStatus: String = ""
+    @State private var indexTesting: Bool = false
     @StateObject private var authHolder = AuthHolder()
 
     final class AuthHolder: ObservableObject {
@@ -2609,15 +2699,49 @@ struct SettingsView: View {
                                     text: $settings.lanToken)
                         BoundaryNote(text: "電腦以 --lan 啟動 Windows 本地版，填主控台顯示的區網位址與 token（token 存 Keychain）。手機與電腦需同一個 Wi-Fi。")
                     }
+                    // 一鍵範本（正式支援、非預設）：只設定翻譯端點
+                    // 與模型，不改 STT／OCR 本機辨識，不要求假金鑰。
+                    Button(settings.backendType == .indexTranslate
+                           ? "已套用：\(BilibiliCore.indexTranslateTemplateName)"
+                           : "一鍵套用：\(BilibiliCore.indexTranslateTemplateName)") {
+                        settings.backendType = .indexTranslate
+                    }
+                    .disabled(settings.backendType == .indexTranslate)
+                    BoundaryNote(text: settings.backendType == .indexTranslate
+                        ? "免金鑰公開端點狀態：已套用。端點 \(BilibiliCore.indexTranslateBaseURL)・模型 \(BilibiliCore.indexTranslateModel)，不需申請、不填金鑰。用途：聊天／彈幕、字幕、OCR 圖文視覺翻譯（文字／圖片送 Bilibili）；不改語音辨識（STT）。"
+                        : "免金鑰公開端點狀態：未套用（不自動預設）。一鍵只設定翻譯端點與模型，不改語音辨識（STT）。")
                     if settings.backendType == .indexTranslate {
                         BoundaryNote(text: BilibiliCore.indexTranslateNote)
-                        BoundaryNote(text: "預填：\(BilibiliCore.indexTranslateBaseURL)・模型 \(BilibiliCore.indexTranslateModel)，免金鑰。退回用的既有後端就是上方 OpenAI 相容端點／模型或 Windows 本地版位址（有填才退回）。")
+                        BoundaryNote(text: "退回用的既有後端就是上方 OpenAI 相容端點／模型或 Windows 本地版位址（有填才退回，一鍵套用不會覆寫它們）。")
+                        HStack(spacing: 8) {
+                            Button("連線測試：文字") {
+                                runIndexTest(image: false)
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(indexTesting)
+                            Button("連線測試：圖文") {
+                                runIndexTest(image: true)
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(indexTesting)
+                            if indexTesting { ProgressView() }
+                        }
+                        if !indexTestStatus.isEmpty {
+                            Text(indexTestStatus).font(.footnote)
+                                .frame(maxWidth: .infinity,
+                                       alignment: .leading)
+                        }
                     }
                     BoundaryNote(text: settings.backendDescription)
                     BoundaryNote(text: "可選範本（非預設）：Bilibili Index-Translate 免費公開 API，選它免填金鑰。iOS 版不能直接連 Muse：Muse 沒有給 App 用的公開 API，翻譯必須用上面的後端。")
                 }
                 Section("語言與聊天翻譯") {
                     LanguagePicker(title: "目標語言", code: $settings.targetLang)
+                    TextField("術語表（每行 原文=譯文，字幕／聊天套用）",
+                              text: $settings.translationGlossary,
+                              axis: .vertical)
+                        .lineLimit(2...4)
+                        .autocorrectionDisabled()
                     Picker("聊天翻譯模式", selection: $settings.chatMode) {
                         ForEach(ChatTranslateMode.allCases, id: \.self) { mode in
                             Text(mode.label).tag(mode)
@@ -2692,5 +2816,43 @@ struct SettingsView: View {
                 }
             }
         }
+    }
+
+    // Index-Translate 連線測試：文字與圖文分開測。
+    // 圖文測試圖在本機產生（含日文文字），圖片會送 Bilibili。
+    private func runIndexTest(image: Bool) {
+        indexTesting = true
+        indexTestStatus = image
+            ? "圖文測試中（測試圖片送 Bilibili）…"
+            : "文字測試中（測試文字送 Bilibili）…"
+        let service = TranslationService(settings: settings)
+        Task {
+            let result: String
+            if image {
+                result = await service.testIndexImage(
+                    jpegData: Self.makeTestImageJPEG())
+            } else {
+                result = await service.testIndexText()
+            }
+            await MainActor.run {
+                indexTesting = false
+                indexTestStatus = result
+            }
+        }
+    }
+
+    private static func makeTestImageJPEG() -> Data {
+        let size = CGSize(width: 600, height: 200)
+        let renderer = UIGraphicsImageRenderer(size: size)
+        let image = renderer.image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+            let text = "こんにちは、世界！" as NSString
+            text.draw(at: CGPoint(x: 30, y: 70), withAttributes: [
+                .font: UIFont.systemFont(ofSize: 48),
+                .foregroundColor: UIColor.black,
+            ])
+        }
+        return image.jpegData(compressionQuality: 0.85) ?? Data()
     }
 }

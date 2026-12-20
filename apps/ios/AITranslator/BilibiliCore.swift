@@ -787,6 +787,72 @@ public enum BilibiliCore {
     public static let indexTranslateModel = "Index-Translate-35B-A3B"
     public static let indexTranslateUserAgent =
         "Index-Translate-Client/1.0"
+    public static let indexTranslateTemplateName =
+        "Bilibili Index-Translate（免費公開 API，免申請）"
+
+    // 用途分開 prompt：聊天／彈幕、字幕、圖文各自模板。
+    public enum IndexPurpose: String {
+        case chat       // 聊天／彈幕：短句、保留表情與提及
+        case subtitle   // 字幕：保留行數／順序／專名／術語表
+        case image      // 圖文：保留版面順序
+    }
+
+    public static func indexPrompt(purpose: IndexPurpose,
+                                   targetLang: String,
+                                   glossary: String = "") -> String {
+        let target = targetLang == "zh-TW"
+            ? "繁體中文（台灣用語，使用台灣慣用詞彙與標點，"
+                + "不要使用簡體字或中國大陸用語）"
+            : targetLang
+        var prompt: String
+        switch purpose {
+        case .chat:
+            prompt = "請將以下聊天／彈幕文本翻譯為\(target)，"
+                + "只輸出譯文，不要解釋、不要加引號；"
+                + "保留表情符號、連結與 @提及，語氣口語自然。"
+        case .subtitle:
+            prompt = "請將以下字幕翻譯為\(target)，只輸出譯文，"
+                + "不要解釋；保留行數與順序、專有名詞與人名，"
+                + "每行一句、行首編號與原文一致。"
+        case .image:
+            prompt = "請辨識圖片中的文字並翻譯為\(target)，"
+                + "只輸出譯文，不要解釋；保留版面閱讀順序與專有名詞，"
+                + "沒有文字時只輸出「（圖片中沒有可翻譯文字）」。"
+        }
+        let g = glossary.trimmingCharacters(
+            in: .whitespacesAndNewlines)
+        if !g.isEmpty {
+            prompt += "術語表（原文=譯文，必須照用）：\n\(g)"
+        }
+        return prompt
+    }
+
+    // 字幕批次：編號行送出，解析回同行數；不一致回 nil，
+    // 呼叫端逐句重試或退回既有後端。
+    public static func numberedBatchText(_ lines: [String]) -> String {
+        lines.enumerated()
+            .map { "\($0.offset + 1). \($0.element)" }
+            .joined(separator: "\n")
+    }
+
+    public static func parseNumberedBatch(_ text: String,
+                                          count: Int) -> [String]? {
+        var out: [Int: String] = [:]
+        for rawLine in text.split(separator: "\n",
+                                  omittingEmptySubsequences: true) {
+            let line = String(rawLine)
+                .trimmingCharacters(in: .whitespaces)
+            guard let dot = line.firstIndex(of: "."),
+                  let n = Int(line[line.startIndex..<dot]
+                      .trimmingCharacters(in: .whitespaces)),
+                  n >= 1, n <= count else { continue }
+            let rest = String(line[line.index(after: dot)...])
+                .trimmingCharacters(in: .whitespaces)
+            if !rest.isEmpty { out[n] = rest }
+        }
+        guard out.count == count else { return nil }
+        return (1...count).map { out[$0] ?? "" }
+    }
 
     // 範本內建 prompt 模板（不能只預填 URL＋模型名）：官方範例只寫
     // 「中文」會輸出簡體；目標繁中時必須明寫繁體中文（台灣用語）。
@@ -794,21 +860,15 @@ public enum BilibiliCore {
     // 由呼叫端套用；無官方限流／條款／SLA 明示。
     public static func indexTranslateSystemPrompt(
         targetLang: String) -> String {
-        if targetLang == "zh-TW" {
-            return "請將以下文本翻譯為繁體中文（台灣用語，"
-                + "使用台灣慣用詞彙與標點，不要使用簡體字或"
-                + "中國大陸用語），直接輸出翻譯結果，不要進行任何解釋。"
-                + "表情符號、連結與 @提及保留原文。"
-        }
-        return "請將以下文本翻譯為\(targetLang)，直接輸出翻譯結果，"
-            + "不要進行任何解釋。表情符號、連結與 @提及保留原文。"
+        indexPrompt(purpose: .chat, targetLang: targetLang)
     }
     public static let indexTranslateNote =
         "Bilibili Index-Translate（免費公開 API，文字會送 Bilibili）："
         + "免金鑰、非 SLA（無官方限流／條款明示，可能限流／變慢／"
         + "下線；評估單句約 1.3～2.2 秒、本沙盒實測約 7～8 秒，"
         + "併發固定 1），"
-        + "要翻譯的文字會送到 Bilibili 伺服器，請勿送敏感內容。"
+        + "要翻譯的文字／圖片會送到 Bilibili 伺服器，請勿送敏感內容；"
+        + "額度／限流／可用性無保證。"
         + "它只能翻譯文字，不能取得站內 AI 字幕或影片音訊。"
         + "失敗時自動退回你既有的 OpenAI 相容／Windows 本地後端"
         + "（有設定時）；不設為預設，需自行在設定選用。"

@@ -13,10 +13,14 @@ SwiftUI 原型，bundle id `com.ailivetranslate.app`，繁體中文介面，
 不要求貼 SESSDATA、不讀 Cookie），無字幕用既有 ReplayKit 系統
 音訊／Apple Speech 路徑。登入不實作主站 Cookie：官方開放平台
 OAuth 需合作審核、沒有給一般第三方 App 的公開登入，介面明示；
-地區／會員／付費以官方播放器如實顯示，不繞過。另加可選雲端
-翻譯範本 **Bilibili Index-Translate（免費公開 API，文字會送
-Bilibili）**：預填 `https://index-translate.bilibili.com/v1` 與
-模型 `Index-Translate-35B-A3B`、免金鑰、非 SLA、內建繁體中文
+地區／會員／付費以官方播放器如實顯示，不繞過。另加一鍵雲端
+翻譯範本 **Bilibili Index-Translate（免費公開 API，免申請）**：預填 `https://index-translate.bilibili.com/v1` 與
+模型 `Index-Translate-35B-A3B`、免金鑰（不要求假金鑰）、非 SLA
+（額度／限流／可用性無保證）、一鍵只設定翻譯端點與模型（不改
+STT）、聊天／彈幕與字幕與圖文分開 prompt、字幕批次編號行保留
+行數順序（不一致逐句重試）、OCR 圖文視覺可同步套用（圖片送
+Bilibili，失敗退回本機 OCR）、設定頁連線測試分文字／圖文、
+內建繁體中文
 （台灣用語）prompt 模板＋temperature 0＋enable_thinking=false
 ＋自訂 UA＋併發 1、失敗退回既有
 後端，**不設為預設**；它只能翻譯文字，不能取得站內 AI 字幕
@@ -131,7 +135,7 @@ Swift 自行實作，不引入 NewPipeExtractor 或任何 GPL 程式碼。
   區網端點（`POST /api/extension/translate`＋`X-Lan-Token`）。
   金鑰與 token 只存 Keychain、遮罩顯示，不進 repo。
   無後端時明講只顯示原文並引導設定。另有可選範本（非預設）
-  Bilibili Index-Translate 免費公開 API（免金鑰、非 SLA、文字
+  Bilibili Index-Translate（免費公開 API，免申請）（免金鑰、非 SLA、文字
   會送 Bilibili、失敗退回既有後端）。**iOS 版不能直接連 Muse**
   （Muse 沒有給 App 用的公開 API）。
 
