@@ -4,7 +4,10 @@ import Vision
 import PhotosUI
 import UIKit
 
-// 愛翻譯 iOS 原型 v0.2.1 — 繁體中文介面，四入口順序：
+// 愛翻譯 iOS 原型 v0.2.2 — 繁體中文介面，四入口順序：
+// v0.2.2 同步 Android v1.6.15：Twitch 搜尋兩層（未登入免金鑰公開
+// 目錄備援、非全站明講；官方登入共用 token 走 Helix 完整搜尋）＋
+// 搜尋頁直接給 Twitch 官方登入逐步引導入口。
 // v0.2.1 同步 Android v1.6.14：翻譯字幕隱藏開關（播放器左上
 // 「字幕：開/關」＋控制列同步、記住偏好、聊天不受影響；WKWebView
 // 系統全螢幕無法疊加/切換，橫向 App 內畫面可切，介面明講）、
@@ -674,6 +677,13 @@ struct VideoView: View {
                 }
                 Text(searchStatus).font(.footnote)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                // v0.2.2 同步 Android v1.6.15：搜尋頁直接給 Twitch 官方
+                // 登入引導入口（未設定不用去發言框找）；登入後搜尋共用
+                // token 走 Helix 完整搜尋，未登入走免金鑰公開目錄備援。
+                Button("Twitch 官方登入搜尋（逐步引導 5 步）") {
+                    showWizard = "twitch"
+                }
+                .frame(maxWidth: .infinity, minHeight: 44)
                 ForEach(SearchCore.sortResults(searchResults,
                                                sortIdx: settings.searchSortIdx)) { r in
                     Button {
@@ -700,7 +710,7 @@ struct VideoView: View {
                         .frame(maxWidth: .infinity)
                         .disabled(searching)
                 }
-                BoundaryNote(text: "YouTube 免金鑰自寫 Innertube 解析；Twitch 免金鑰可能被擋（integrity check），被擋會明講並給平台搜尋／登入官方搜尋備援，不假裝結果。官方 API 金鑰備援在「設定」選填。")
+                BoundaryNote(text: "YouTube 免金鑰自寫 Innertube 解析。Twitch 兩層：未登入走免金鑰公開目錄（精確頻道／分類＋熱門與中／日／英／韓目錄首頁過濾，非全站搜尋、找不到不代表 Twitch 上沒有）；完成上方 Twitch 官方登入後，搜尋共用登入走官方完整搜尋（可分頁）。官方 API 金鑰備援在「設定」選填。")
             }
         }
         .padding(10)
@@ -760,7 +770,9 @@ struct VideoView: View {
                     searchContinuation = result.page.continuation
                     searching = false
                     searchStatus = searchResults.isEmpty
-                        ? "沒有找到\(liveOnly ? "直播" : "")結果：「\(kw)」。下一步：換關鍵字\(liveOnly ? "、關閉「只看直播」" : "")，或按「開平台搜尋」。"
+                        ? (twitch && result.source.contains("公開目錄")
+                            ? "公開目錄裡沒有找到\(liveOnly ? "直播" : "")結果：「\(kw)」。這是非全站搜尋的免金鑰備援，不代表 Twitch 上沒有。下一步：換關鍵字\(liveOnly ? "、關閉「只看直播」" : "")、輸入精確頻道 ID 或分類名（如 VALORANT）、按「開平台搜尋」，或完成上方 Twitch 官方登入用完整搜尋。"
+                            : "沒有找到\(liveOnly ? "直播" : "")結果：「\(kw)」。下一步：換關鍵字\(liveOnly ? "、關閉「只看直播」" : "")，或按「開平台搜尋」。")
                         : "找到 \(searchResults.count) 個結果（\(result.source)），點結果直接播放並連聊天。"
                 }
             } catch {
@@ -771,7 +783,7 @@ struct VideoView: View {
                         ?? error.localizedDescription
                     searchStatus = "搜尋失敗／被擋：\(msg)。這不代表沒有結果。下一步：按「開平台搜尋」，"
                         + (twitch
-                            ? "或完成 Twitch 登入設定後用官方搜尋（發言框旁逐步引導）。"
+                            ? "或完成上方 Twitch 官方登入設定後用完整搜尋。"
                             : "或在「設定」填 YouTube Data API 金鑰備援後重搜。")
                 }
             }
@@ -1912,7 +1924,7 @@ struct SettingsView: View {
                     BoundaryNote(text: "橫向使用 App 內畫面時，聊天疊加在播放器右上（避開底部官方字幕與控制列），透明度與字體在影片頁聊天面板「疊加」選單調整。WKWebView 系統全螢幕（播放器全螢幕按鈕）由 iOS 接管畫面，App 無法在上面疊加介面；要看疊加請橫向使用 App 內畫面，不要按播放器全螢幕。")
                 }
                 Section("邊界與版本") {
-                    BoundaryNote(text: "愛翻譯 iOS 原型 v0.2.1（同步 Android v1.6.14 字幕開關／頁面順序／依裝置閱讀；沿用 v0.2.0 聊天重播三狀態、發言三條路、免金鑰搜尋、聊天疊加）。iOS 沒有 Android 的內部音訊擷取，原型不做 ReplayKit：影片字幕靠官方字幕／聊天翻譯／麥克風或 Windows 本地版。")
+                    BoundaryNote(text: "愛翻譯 iOS 原型 v0.2.2（同步 Android v1.6.15 Twitch 搜尋兩層＋搜尋頁登入引導；沿用 v0.2.1 字幕開關／頁面順序、v0.2.0 聊天重播三狀態、發言三條路、免金鑰搜尋、聊天疊加）。未簽章版無法直接裝真 iPhone。iOS 沒有 Android 的內部音訊擷取，原型不做 ReplayKit：影片字幕靠官方字幕／聊天翻譯／麥克風或 Windows 本地版。")
                     BoundaryNote(text: "會員限定／私人聊天讀不到，不繞 DRM、會員或地區限制。")
                     BoundaryNote(text: "未簽章 IPA 無法直接裝真 iPhone，需 Apple Developer 簽章／TestFlight；本原型未真機實測（開發者沒有 iPhone），僅模擬器建置與單元測試。")
                 }
