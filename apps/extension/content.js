@@ -25,6 +25,7 @@
   let pendingCaption = "", inFlightChunks = 0, chunkSeq = 0, shownSeq = 0;
   let audioCtx = null, analyser = null, rmsTimer = null, recordStartedAt = 0;
   let segmentSession = "", chunkStartedAt = 0, lastSpeechAt = 0, chunkHadSpeech = false;
+  let chunkSpeechFrames = 0, playbackBlocked = false;
   let pendingFinal = false, lastShownAt = 0, pendingLines = null, pendingLinesTimer = null;
   function stripTerminalPeriod(text) {
     const t = String(text || "").replace(/\s+$/, "");
@@ -348,7 +349,7 @@
         diag.capture_rms = rms;
         diag.capture_rms_max = Math.max(diag.capture_rms_max, rms);
         diag.captured_seconds = (Date.now() - recordStartedAt) / 1000;
-        if (rms > 350) { diag.speech_seconds += 0.25; lastSpeechAt = Date.now(); chunkHadSpeech = true; }
+        if (rms > 350) { diag.speech_seconds += 0.25; lastSpeechAt = Date.now(); chunkHadSpeech = true; chunkSpeechFrames += 1; }
       }, 250);
     } catch (e) {
       diag.last_error = "音量量測不可用：" + e.message;
@@ -392,7 +393,7 @@
     // 每塊停錄再重啟，確保是完整可解碼的檔案。
     const cycle = () => {
       if (!recording) return;
-      chunkStartedAt = Date.now(); lastSpeechAt = 0; chunkHadSpeech = false;
+      chunkStartedAt = Date.now(); lastSpeechAt = 0; chunkHadSpeech = false; chunkSpeechFrames = 0;
       try { recorder.start(); } catch (e) { setStatus("錄音啟動失敗：" + e.message); recording = false; return; }
       const check = () => {
         if (!recording) return;
@@ -400,9 +401,13 @@
         const silence = lastSpeechAt ? now - lastSpeechAt : dur;
         const cut = dur >= 7000 || (dur >= 2000 && chunkHadSpeech && silence >= 800);
         if (!cut) { chunkTimer = setTimeout(check, 250); return; }
+        // 無聲幻覺把關：語音不足約 0.5 秒（2 幀）整塊略過不送辨識
+        const hasSpeech = bili ? bili.chunkHasSpeech(chunkSpeechFrames)
+          : chunkSpeechFrames >= 2;
         chunkMeta = { duration_s: Math.round(dur / 100) / 10,
           pause_after_s: chunkHadSpeech ? Math.round(silence / 100) / 10 : null,
-          silence: !chunkHadSpeech, final: pendingFinal };
+          silence: !hasSpeech, speech_frames: chunkSpeechFrames,
+          final: pendingFinal };
         pendingFinal = false;
         try { recorder.stop(); } catch (e) { /* ignore */ }
         setTimeout(cycle, 50);
@@ -421,8 +426,22 @@
     if (recorder && recorder.state !== "inactive") { try { recorder.stop(); } catch (e) { /* ignore */ } }
   }
 
+  function checkPlaybackError() {
+    if (!isBilibili || !bili || playbackBlocked) return playbackBlocked;
+    const text = document.body ? document.body.innerText : "";
+    if (bili.detectPlaybackErrorText(text)) {
+      playbackBlocked = true;
+      if (recording) stopRecording();
+      setStatus("Bilibili 官方播放器顯示無法播放（連結失效/內容限制/已刪除等）：" +
+        "已停止字幕管線，不產生幻覺字幕。下一步：確認連結，或在 Bilibili 官方頁/App 開啟確認；" +
+        "若官方頁能播，重新整理本頁再試。");
+      return true;
+    }
+    return false;
+  }
   function maybeStartAudio() {
     if (!settings || !settings.enabled) return;
+    if (checkPlaybackError()) return;
     if (settings.mode === "captionsOnly") { setStatus("只翻既有字幕軌模式：等待頁面字幕出現（請先在播放器開啟 CC" + (isBilibili ? "／AI 字幕" : "") + "）。"); return; }
     if (!settings.backendReady) { setStatus("尚未設定後端：點插件圖示→設定，填 OpenAI 相容端點金鑰或 Windows 本地版位址。未設定前不會產生字幕。"); return; }
     const video = document.querySelector("video");
@@ -463,8 +482,9 @@
     if (isBilibili) {
       // Bilibili 為 SPA：換影片/分P/直播房間時重置字幕與音訊擷取。
       setInterval(() => {
+        if (checkPlaybackError()) return;
         if (location.href === lastHref) return;
-        lastHref = location.href;
+        lastHref = location.href; playbackBlocked = false;
         biliParsed = bili ? bili.parseBilibiliUrl(location.href) : null;
         lastCaption = ""; pendingCaption = ""; captionSeenAt = 0;
         startedAt = Date.now(); showLines("", ""); entries = []; refineQueue = []; currentEntryId = null;

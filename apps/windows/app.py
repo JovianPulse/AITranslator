@@ -14,9 +14,13 @@ from pathlib import Path
 BASE = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("AILT_DATA_DIR", BASE / "data"))
 TOOLS = BASE / "tools"
-VERSION = "1.6.8"
+VERSION = "1.6.9"
 SETTINGS_VERSION = 6
 CHANGELOG = [
+    {"version": "1.6.9", "date": "2026-12-21",
+     "items": ["Bilibili 播放狀態查證：播放前以公開 view/season/live API 查 code/message/state/rights，影片不存在/已下架（-404 等）、地區/會員/付費（-403）、UP 主禁止轉載（rights.no_reprint=1，主站可播但外鏈嵌入回錯誤頁，複現 BV19AngzXEaF）、番劇無可播集數時不再載入官方錯誤頁 iframe，白話明示原因＋下一步＋「在 Bilibili 開啟」備援，並停止字幕管線（不啟動音訊辨識）；付費/地區標示但公開介面仍回正常時照常嵌入並警告，以官方播放器判定為準，不繞限制、不讀 Cookie",
+               "Bilibili 嵌入參數校正：多 P 以 view 回傳 pages 的 cid 為準（貼入的錯誤/過期 cid 會被校正、p 超界夾回）、番劇 ss 先解析出第一集 episodeId 再嵌入（官方文件 episodeId 為 OGV 必填，seasonId 單獨嵌入會進錯誤頁）、ep 補 seasonId；b23 短連結解析到非影片頁（專欄/動態等）明示無法播放",
+               "無聲幻覺字幕把關：音訊塊改量測語音秒數（20ms 幀 RMS），整塊語音不足約 0.35 秒不送辨識；faster-whisper/Breeze 段落以 no_speech_prob＋avg_logprob 丟棄低信心段；插件送來的音訊同樣先量測靜音，靜音塊回 0 字不辨識。播放錯誤/無聲時不再產生日文亂碼式幻覺字幕，診斷計數靜音略過"]},
     {"version": "1.6.8", "date": "2026-12-21",
      "items": ["下載分清：介面分「① 語音轉文字（辨識）」「② 文字翻譯」並各顯示引擎與是否需下載；雲端翻譯（含 Index-Translate 範本）明示「不需下載模型，只送文字」；本地 STT 卡標「語音辨識模型，不是翻譯模型」＋大小用途；yt-dlp/ffmpeg 標串流擷取元件、Tesseract 標 OCR 語言包。官方字幕/聊天彈幕/搜尋/純文字/圖文/已設雲端 STT 不被下載提示擋；影片無官方字幕且未設雲端 STT 時三選一（下載本地辨識模型/設定雲端辨識/只看官方字幕與聊天）",
                "斷句改以停頓＋句末標點＋最大等待為主，固定切塊只作上限：短碎片合併、日文助詞/て形與中文連接詞結尾延續、partial 原文先顯示完成定稿替換、翻譯附前 1–2 句上下文（只翻新句）、字幕最短停留與兩行上限；參數停頓約 0.8 秒、最大累積約 7 秒，診斷顯示斷句原因/等待。官方字幕/聊天/搜尋/純文字不套用；對話/語音整段錄音定稿不切塊",
@@ -1282,6 +1286,61 @@ def wav_rms(data):
 
 def should_transcribe(data, threshold=0.008):
     return wav_rms(data) >= threshold
+
+def wav_speech_stats(data, threshold=0.008, frame_ms=20):
+    """量測 wav 的語音活動：回 {rms, peak, duration_s, speech_s,
+    speech_ratio}。整塊 RMS 會被短暫雜訊/點擊聲灌過門檻，改以
+    20ms 幀逐幀判定語音秒數，無聲/錯誤頁音訊 speech_s≈0。"""
+    out = {"rms": 0.0, "peak": 0.0, "duration_s": 0.0,
+           "speech_s": 0.0, "speech_ratio": 0.0}
+    try:
+        with wave.open(io.BytesIO(data)) as w:
+            rate, width, ch = w.getframerate(), w.getsampwidth(), w.getnchannels()
+            frames = w.readframes(w.getnframes())
+    except Exception:
+        return out
+    if width != 2 or not frames or not rate:
+        return out
+    n = len(frames) // 2
+    vals = struct.unpack("<" + "h" * n, frames[: n * 2])
+    if ch > 1:  # 混音單聲道
+        vals = tuple(sum(vals[i:i + ch]) / ch
+                     for i in range(0, n - ch + 1, ch))
+    if not vals:
+        return out
+    out["rms"] = math.sqrt(sum(v * v for v in vals) / len(vals)) / 32768.0
+    out["peak"] = max(abs(v) for v in vals) / 32768.0
+    out["duration_s"] = len(vals) / float(rate)
+    step = max(1, int(rate * frame_ms / 1000))
+    speech = 0
+    for i in range(0, len(vals), step):
+        seg = vals[i:i + step]
+        fr = math.sqrt(sum(v * v for v in seg) / len(seg)) / 32768.0
+        if fr >= threshold:
+            speech += len(seg)
+    out["speech_s"] = speech / float(rate)
+    out["speech_ratio"] = out["speech_s"] / out["duration_s"] \
+        if out["duration_s"] else 0.0
+    return out
+
+# 語音活動下限：低於此秒數視為無聲/錯誤頁，不送辨識（防幻覺字幕）
+MIN_SPEECH_SECONDS = 0.35
+
+def chunk_has_speech(stats):
+    return (stats or {}).get("speech_s", 0) >= MIN_SPEECH_SECONDS
+
+def filter_asr_segments(segs):
+    """丟棄低信心辨識段（Whisper 慣用門檻：no_speech_prob>0.6 且
+    avg_logprob<-1.0）。無信心欄位的引擎段落原樣保留。回 (保留, 丟棄數)。"""
+    kept, dropped = [], 0
+    for sg in segs or []:
+        nsp, alp = sg.get("no_speech_prob"), sg.get("avg_logprob")
+        if nsp is not None and alp is not None \
+                and nsp > 0.6 and alp < -1.0:
+            dropped += 1
+            continue
+        kept.append(sg)
+    return kept, dropped
 
 def chunk_plan(duration, chunk=5.0, overlap=0.5):
     """回傳 (start,end) 切塊計畫；含重疊避免切斷句子。"""
@@ -2736,7 +2795,10 @@ def _stt_transcribe_impl(wav_path, cfg):
         lang = None if cfg.get("source_lang") in ("auto", "", None) else cfg["source_lang"].split("-")[0]
         segments, info = _fw_model[name].transcribe(wav_path, language=lang, vad_filter=True)
         segs = [{"text": sg.text.strip(), "start": float(sg.start or 0),
-                 "end": float(sg.end or 0)} for sg in segments if sg.text.strip()]
+                 "end": float(sg.end or 0),
+                 "no_speech_prob": getattr(sg, "no_speech_prob", None),
+                 "avg_logprob": getattr(sg, "avg_logprob", None)}
+                for sg in segments if sg.text.strip()]
         return segs, getattr(info, "language", lang or "")
     if provider == "breeze-asr":
         if not breeze_language_ok(cfg.get("source_lang")):
@@ -2762,7 +2824,10 @@ def _stt_transcribe_impl(wav_path, cfg):
         lang = "zh" if src in ("zh-TW", "zh-CN", "zh") else ("en" if src == "en" else None)
         segments, info = _fw_model[key].transcribe(wav_path, language=lang, vad_filter=True)
         segs = [{"text": sg.text.strip(), "start": float(sg.start or 0),
-                 "end": float(sg.end or 0)} for sg in segments if sg.text.strip()]
+                 "end": float(sg.end or 0),
+                 "no_speech_prob": getattr(sg, "no_speech_prob", None),
+                 "avg_logprob": getattr(sg, "avg_logprob", None)}
+                for sg in segments if sg.text.strip()]
         return segs, getattr(info, "language", lang or "")
     if provider == "whisper-cpp":
         exe, model = cfg.get("whisper_cpp_path"), cfg.get("whisper_model_path")
@@ -2811,7 +2876,8 @@ def stt_transcribe_segments(wav_path, cfg, seg_seconds=5.0):
     供斷句停頓判定；其他引擎整塊一段（start=0,end=塊長）。"""
     out, lang = _stt_transcribe_impl(wav_path, cfg)
     if isinstance(out, list):
-        return out, lang
+        kept, _dropped = filter_asr_segments(out)
+        return kept, lang
     text = normalize_asr_text(out or "")
     return ([{"text": text, "start": 0.0, "end": float(seg_seconds)}]
             if text else []), lang
@@ -4404,19 +4470,27 @@ class Pipeline:
                 for f in ready:
                     if f.name in processed or not self.running: continue
                     processed.add(f.name); progressed = True
-                    data = f.read_bytes(); rms = int(wav_rms(data) * 32768)
+                    data = f.read_bytes()
+                    stats = wav_speech_stats(data)
+                    rms = int(stats["rms"] * 32768)
                     snap = self.diag.snapshot()
                     self.diag.update(capture_rms=rms,
                                      capture_rms_max=max(rms, snap["capture_rms_max"]))
                     self.diag.add(captured_seconds=float(seg))
-                    if rms / 32768.0 < 0.008:
+                    if not chunk_has_speech(stats):
+                        # 無聲/播放錯誤頁：不送辨識，避免幻覺字幕
+                        self.diag.update(last_error=(
+                            "本塊語音活動不足（語音約 %.2f 秒/RMS %d），"
+                            "已略過不送辨識（防無聲幻覺字幕）；若影片"
+                            "未播放或顯示錯誤頁，請確認播放狀態。"
+                            % (stats["speech_s"], rms)))
                         self.diag.add(chunks_skipped_silence=1)
                         try: f.unlink()
                         except Exception: pass
                         self._put_drop_oldest(
                             stt_q, {"idx": idx, "silence": True}, self.diag)
                         idx += 1; self._diag_event(); continue
-                    self.diag.add(speech_seconds=float(seg))
+                    self.diag.add(speech_seconds=stats["speech_s"])
                     self._put_drop_oldest(stt_q, {"idx": idx, "path": str(f), "t0": time.time()}, self.diag)
                     idx += 1; self._diag_event()
                 if not progressed:
@@ -5754,9 +5828,10 @@ BILI_LOGIN_NOTE = ("Bilibili 不提供主站 Cookie 登入：官方開放平台 
                    "本程式不要求你貼 SESSDATA/Cookie，也不會讀取或外傳 Cookie。")
 
 class BilibiliError(RuntimeError):
-    def __init__(self, message, kind="error"):
+    def __init__(self, message, kind="error", code=None):
         super().__init__(message)
         self.kind = kind  # risk=412/風控, notfound, http, parse
+        self.code = code  # Bilibili API code（查證播放狀態用）
 
 def _bili_throttle():
     with _bili_lock:
@@ -5818,7 +5893,7 @@ def _bili_json(url, timeout=20):
         raise BilibiliError(
             f"Bilibili 風控攔截（code {code}：{data.get('message') or ''}）："
             "本程式不會偽造指紋或繞風控。請稍後再試，或用 Bilibili "
-            "搜尋頁備援連結。", "risk")
+            "搜尋頁備援連結。", "risk", code=code)
     return data
 
 # WBI 簽名（自寫最小實作）：nav 取 img/sub key，依公開的固定重排表
@@ -5971,8 +6046,10 @@ def bilibili_embed_url(info, danmaku=True, t=None):
     if kind == "live":
         return (f"https://live.bilibili.com/blanc/{info.get('room_id')}"
                 "?liteVersion=true")
-    params = {"isOutside": "true", "danmaku": "1" if danmaku else "0",
-              "autoplay": "1"}
+    # 官方分享嵌入碼格式：isOutside=true&aid=&bvid=&cid=&p=
+    # 實證只給 bvid（缺 aid/cid）嵌入會進官方錯誤頁，aid/cid/p 必帶
+    # （cid 由 view 回傳校正）；番劇 episodeId 必填、seasonId 輔助。
+    params = {"isOutside": "true"}
     if kind == "bangumi" and info.get("episode_id"):
         params["episodeId"] = info["episode_id"]
         if info.get("season_id"):
@@ -5980,13 +6057,15 @@ def bilibili_embed_url(info, danmaku=True, t=None):
     elif kind == "bangumi" and info.get("season_id"):
         params["seasonId"] = info["season_id"]
     else:
-        if info.get("bvid"):
-            params["bvid"] = info["bvid"]
         if info.get("aid"):
             params["aid"] = info["aid"]
+        if info.get("bvid"):
+            params["bvid"] = info["bvid"]
         if info.get("cid"):
             params["cid"] = info["cid"]
         params["p"] = max(1, _bili_int(info.get("p"), 1))
+    params["danmaku"] = "1" if danmaku else "0"
+    params["autoplay"] = "1"
     if start > 0:
         params["t"] = start
     return ("https://player.bilibili.com/player.html?"
@@ -6013,6 +6092,11 @@ def _bili_follow_short(short_url):
         parsed = _parse_bilibili_url(url)
         if parsed and parsed.get("kind") != "short":
             return parsed
+        if status in (301, 302, 303, 307, 308) or status == 200:
+            raise BilibiliError(
+                "b23.tv 短連結指向的不是影片/直播/番劇頁（可能是專欄、"
+                "動態或已下架內容），無法嵌入播放。下一步：按「在 "
+                "Bilibili 開啟」確認，或貼影片頁完整連結。", "notfound")
         raise BilibiliError(
             f"b23.tv 短連結無法解析（HTTP {status}，可能已失效或被風控）",
             "risk" if status == 412 else "notfound")
@@ -6045,11 +6129,28 @@ def resolve_bilibili(text, enrich=True, p_override=None):
                 _bili_enrich_live(info)
         except BilibiliError as e:
             info["error"] = str(e)
-            info["notes"].append(
-                "公開資料補齊失敗（" + str(e) + "）；播放器仍用官方外鏈，"
-                "若已下架/地區/會員限定，官方播放器會如實顯示，本程式不繞過。")
+            info["playback"] = bilibili_playback_status(
+                kind=info["kind"], code=e.code if e.code is not None
+                else ("risk" and -412 if e.kind == "risk" else None),
+                message=str(e))
+            if info["playback"]["level"] != "blocked":
+                info["notes"].append(
+                    "公開資料補齊失敗（" + str(e) + "）；播放器仍用官方"
+                    "外鏈，若已下架/地區/會員限定，官方播放器會如實"
+                    "顯示，本程式不繞過。")
+    if "playback" not in info:
+        info["playback"] = bilibili_playback_status(
+            kind=info["kind"], code=0, state=info.get("state", 0),
+            rights=info.get("rights") or {}, badge=info.get("badge", ""),
+            live=info.get("live") if info["kind"] == "live" else None,
+            has_episode=bool(info.get("episode_id"))
+            if info["kind"] == "bangumi" else True)
     info["canonical_url"] = canonical_bilibili_url(info)
-    info["embed"] = bilibili_embed_url(info)
+    info["open_url"] = info["canonical_url"]
+    # blocked（下架/地區付費/無集數）：不載入官方錯誤頁 iframe，
+    # 介面改顯示白話原因＋「在 Bilibili 開啟」備援，字幕管線不啟動。
+    info["embed"] = ("" if info["playback"]["level"] == "blocked"
+                     else bilibili_embed_url(info))
     info["login_note"] = BILI_LOGIN_NOTE
     return info
 
@@ -6059,13 +6160,99 @@ def _bili_api_error(data, what):
         return None
     if code in (-404, 62002, 62004):
         return BilibiliError(f"{what}不存在或已下架（code {code}："
-                             f"{data.get('message') or ''}）", "notfound")
+                             f"{data.get('message') or ''}）", "notfound",
+                             code=code)
     if code in (-403, -400):
         return BilibiliError(f"{what}無法公開存取（code {code}："
                              f"{data.get('message') or ''}），"
-                             "可能是地區/會員/付費限制，本程式不繞過")
+                             "可能是地區/會員/付費限制，本程式不繞過",
+                             "forbidden", code=code)
     return BilibiliError(f"{what}查詢失敗（code {code}："
-                         f"{data.get('message') or ''}）")
+                         f"{data.get('message') or ''}）", code=code)
+
+def bilibili_playback_status(kind="video", code=0, message="", state=0,
+                             rights=None, badge="", live=None,
+                             has_episode=True):
+    """播放前狀態判定（純函式）：依公開 API code/message/state/rights
+    分類。level=blocked 不載入官方錯誤頁、不啟動字幕管線；
+    warn 照常嵌入但警告（付費/地區標示以官方播放器判定）；
+    ok 正常。回 {level, category, message, next_step,
+    can_embed, can_start_subtitles}。"""
+    rights = rights or {}
+    def out(level, category, msg, nxt):
+        return {"level": level, "category": category, "message": msg,
+                "next_step": nxt, "can_embed": level != "blocked",
+                "can_start_subtitles": level != "blocked",
+                "code": code, "api_message": message or ""}
+    if code in (-404, 62002, 62004):
+        return out("blocked", "not_found",
+                   "這支影片不存在、已下架或連結失效"
+                   f"（Bilibili code {code}：{message or '啥都木有'}）。"
+                   "官方播放器只會顯示錯誤頁，已停止載入與字幕管線。",
+                   "確認連結是否正確/是否已被 UP 主刪除；可按「在 "
+                   "Bilibili 開啟」到官方頁確認，或換一支影片。")
+    if code == -403:
+        return out("blocked", "region_or_pay",
+                   "這支內容在目前地區/帳號狀態下無法公開播放"
+                   f"（Bilibili code -403：{message or ''}），"
+                   "可能是地區版權、大會員或付費限制。已停止載入與"
+                   "字幕管線，本程式不繞限制。",
+                   "按「在 Bilibili 開啟」到官方頁看限制說明；若你有"
+                   "大會員/已購買，請在官方 App/網頁登入觀看。")
+    if code in (-352, -412, -509, -799):
+        return out("warn", "risk",
+                   f"Bilibili 暫時風控攔截查詢（code {code}），"
+                   "播放器仍嘗試官方嵌入；本程式不偽造指紋、不繞風控。",
+                   "若播放器顯示錯誤，稍等幾分鐘再試，或按「在 "
+                   "Bilibili 開啟」到官方頁觀看。")
+    if code not in (0, None):
+        return out("warn", "api_error",
+                   f"Bilibili 公開查詢回 code {code}：{message or ''}，"
+                   "播放器仍嘗試官方嵌入，以官方播放器顯示為準。",
+                   "若播放器顯示錯誤，按「在 Bilibili 開啟」確認，"
+                   "或稍後再試。")
+    if rights.get("no_reprint"):
+        # UP 主禁止轉載：影片本身正常、主站可播，但官方外鏈嵌入
+        # 播放器回錯誤頁（複現 BV19AngzXEaF：view code 0/state 0、
+        # rights.no_reprint=1、官方頁可播、嵌入錯誤頁）。
+        return out("blocked", "no_reprint",
+                   "這支影片本身正常，但 UP 主設定禁止轉載"
+                   "（rights.no_reprint=1），官方外鏈嵌入播放器會顯示"
+                   "錯誤頁。已停止載入嵌入播放器與字幕管線，"
+                   "不產生幻覺字幕。",
+                   "按「在 Bilibili 開啟」到官方頁/App 觀看（主站可"
+                   "正常播放）；或換一支允許轉載的影片在本程式嵌入。")
+    if kind == "bangumi" and not has_episode:
+        return out("blocked", "no_episode",
+                   "這部番劇/影視查不到可播放集數（可能已下架或目前"
+                   "地區不提供），官方播放器只會顯示錯誤頁，已停止"
+                   "載入與字幕管線。",
+                   "按「在 Bilibili 開啟」到官方頁確認，或換一部作品。")
+    if kind == "live" and live is False:
+        return out("warn", "live_offline",
+                   "直播間目前未開播，官方嵌入播放器會顯示未開播狀態；"
+                   "無聲音時字幕管線不會產生字幕。",
+                   "等開播後重新載入，或按「在 Bilibili 開啟」確認。")
+    warns = []
+    if rights.get("pay") or rights.get("ugc_pay") or \
+            rights.get("arc_pay") or "会员" in (badge or "") or \
+            "會員" in (badge or ""):
+        warns.append("標示大會員/付費")
+    if rights.get("area_limit") or rights.get("ban_area_show") or \
+            rights.get("can_watch") == 0:
+        warns.append("標示地區限制")
+    if _bili_int(state) not in (0,):
+        warns.append("狀態非正常公開（可能審核中/受限）")
+    if warns:
+        return out("warn", "restricted_flag",
+                   "此內容" + "、".join(warns) + "：官方播放器會如實"
+                   "顯示能否播放，本程式不繞地區/會員/付費。若播放器"
+                   "顯示錯誤頁，字幕管線請勿啟動（無聲會被略過，"
+                   "不產生幻覺字幕）。",
+                   "播放器能播再按開始翻譯；不能播請按「在 Bilibili "
+                   "開啟」到官方頁確認限制。")
+    return out("ok", "ok", "公開查詢正常（code 0），官方播放器載入中。",
+               "播放後按開始翻譯；無官方字幕時走公開音訊辨識。")
 
 def _bili_enrich_video(info):
     params = {}
@@ -6099,11 +6286,26 @@ def _bili_enrich_video(info):
     p = min(max(1, _bili_int(info.get("p"), 1)), max(1, len(pages)))
     info["p"] = p
     if pages:
-        info["cid"] = pages[p - 1].get("cid") or info.get("cid")
+        # cid 以 view 回傳該 P 的 cid 為準：貼入的錯誤/過期 cid 校正掉，
+        # 避免嵌入播放器因 cid 對不上進錯誤頁。
+        page_cid = next((pg.get("cid") for pg in pages
+                         if pg.get("p") == p), None) \
+            or pages[p - 1].get("cid")
+        if info.get("cid") and page_cid and info["cid"] != page_cid:
+            info["notes"].append(
+                "連結內的 cid 與影片不符，已校正為第 %d P 的 cid。" % p)
+        info["cid"] = page_cid or info.get("cid")
         if len(pages) > 1:
             info["notes"].append(f"多 P 影片共 {len(pages)} P，"
                                  "可在播放器下方切換分 P。")
     rights = d.get("rights") or {}
+    info["state"] = _bili_int(d.get("state"))
+    info["rights"] = {k: rights.get(k) for k in
+                      ("pay", "ugc_pay", "arc_pay", "area_limit",
+                       "ban_area_show", "can_watch", "no_reprint")
+                      if k in rights}
+    if d.get("is_upower_exclusive"):
+        info["rights"]["pay"] = 1
     if rights.get("pay") or rights.get("ugc_pay") or \
             d.get("is_upower_exclusive"):
         info["notes"].append("此影片標示付費/充電專屬：官方播放器會如實"
@@ -6154,6 +6356,11 @@ def _bili_enrich_bangumi(info):
                 f"本集標示「{selected['badge']}」：大會員/付費/限免以"
                 "官方播放器顯示為準，本程式不繞會員或付費。")
     rights = r.get("rights") or {}
+    info["rights"] = {k: rights.get(k) for k in
+                      ("pay", "area_limit", "ban_area_show", "can_watch",
+                       "is_preview") if k in rights}
+    if selected:
+        info["badge"] = selected.get("badge") or ""
     if rights.get("ban_area_show") or rights.get("area_limit"):
         info["notes"].append("此番劇/影視有地區限制標示：不在授權地區時"
                              "官方播放器會如實顯示，本程式不繞地區。")
@@ -6466,6 +6673,18 @@ def bilibili_official_subtitles(info, cfg):
 def bilibili_plan(text, cfg):
     """與 recommend_subtitle_source 相同形狀的 Bilibili 來源推薦。"""
     info = resolve_bilibili(text)
+    if (info.get("playback") or {}).get("level") == "blocked":
+        pb = info["playback"]
+        overview = engine_overview(cfg)
+        return {"recommended": {"kind": "blocked",
+                                "label": "無法播放，已停止字幕管線",
+                                "why": pb["message"],
+                                "next_step": pb["next_step"]},
+                "official": {"available": False, "tracks": [],
+                             "reason": pb["message"]},
+                "bilibili": info, "engines": overview, "options": [],
+                "alternatives": [{"kind": "open", "label": "在 Bilibili 開啟"}],
+                "steps": ["確認連結", "在 Bilibili 開啟確認", "換一支影片"]}
     probe = {"available": False, "tracks": [], "reason": ""}
     if info.get("kind") != "live" and info.get("cid"):
         try:
@@ -6878,6 +7097,8 @@ input,select,textarea{scroll-margin-bottom:45vh;font-size:16px}
     <div><label>分 P</label><select id="biliPageSel" onchange="biliPageChanged()"></select></div>
     <div><label>集數（番劇/影視）</label><select id="biliEpSel" onchange="biliEpChanged()"></select></div>
    </div>
+   <div id="biliPlaybackMsg" class="mut" style="margin-top:8px"></div>
+   <button class="ghost" id="biliOpenBtn" style="width:100%;margin-top:8px" onclick="openBiliOfficial()">在 Bilibili 開啟（官方頁確認限制/登入觀看）</button>
    <button style="width:100%;margin-top:8px" onclick="loadBiliSubtitles()">載入官方字幕翻譯（先查 CC/AI 軌）</button>
    <div id="biliSubMsg" class="mut" style="margin-top:8px"></div>
    <p class="mut">字幕同步：官方播放器沒有可靠進度回報，用本地計時對位。按播放後按「計時開始」；在播放器暫停/seek/切 P 後，用暫停計時、±5 秒或手動秒數重新對位。延遲校正在下方字幕顯示設定。彈幕在官方播放器內，翻譯字幕疊在外層上方，不會被彈幕遮住。</p>
@@ -7604,13 +7825,21 @@ function renderBiliBar(info){biliInfo=info;const bar=document.getElementById('bi
  if(info.episode_id)es.value=String(info.episode_id);
  es.disabled=(info.episodes||[]).length<2;
  document.getElementById('biliLoginNote').textContent=info.login_note||'';
+ const pb=info.playback||{};const pm=document.getElementById('biliPlaybackMsg');
+ if(pm)pm.innerHTML=pb.level==='blocked'
+  ?'<span class="err">'+escapeHtml(pb.message||'')+'</span> 下一步：'+escapeHtml(pb.next_step||'')
+  :pb.level==='warn'?escapeHtml(pb.message||'')+' 下一步：'+escapeHtml(pb.next_step||''):'';
  renderBiliClock()}
+function openBiliOfficial(){const u=(biliInfo&&(biliInfo.open_url||biliInfo.canonical_url))||currentUrl;
+ if(u)window.open(u,'_blank','noopener')}
 async function reloadBiliEmbed(extra={}){if(!biliInfo)return;
  const url=extra.url||biliInfo.canonical_url;
  const d=await api('/api/embed',{method:'POST',body:JSON.stringify(
   {url,p:extra.p||biliInfo.p,danmaku:biliDanmaku,t:Math.floor(biliClockPos())})});
- document.getElementById('player').innerHTML=
-  `<iframe id="biliPlayerFrame" src="${d.embed}" allowfullscreen allow="autoplay;encrypted-media" referrerpolicy="strict-origin-when-cross-origin"></iframe>`;
+ const pb=(d.bilibili&&d.bilibili.playback)||{};
+ document.getElementById('player').innerHTML=(pb.level==='blocked'||!d.embed)
+  ?'<div class="mut" style="padding:20px"><span class="err">'+escapeHtml(pb.message||'此影片無法播放。')+'</span><br>下一步：'+escapeHtml(pb.next_step||'')+'<br><button class="ghost" style="margin-top:10px" onclick="openBiliOfficial()">在 Bilibili 開啟</button></div>'
+  :`<iframe id="biliPlayerFrame" src="${d.embed}" allowfullscreen allow="autoplay;encrypted-media" referrerpolicy="strict-origin-when-cross-origin"></iframe>`;
  document.getElementById('embedNote').textContent=d.embed_note||'';
  currentUrl=d.bilibili.canonical_url;document.getElementById('url').value=currentUrl;
  renderBiliBar(d.bilibili)}
@@ -7629,6 +7858,7 @@ async function biliEpChanged(){const ep=document.getElementById('biliEpSel').val
  document.getElementById('biliSubMsg').textContent='已切換集數：字幕已清空，請重新載入官方字幕或開始音訊辨識，並重新計時對位。';
  try{await reloadBiliEmbed({url:'https://www.bilibili.com/bangumi/play/ep'+ep});loadPlan(currentUrl)}catch(e){alert(e.message)}}
 async function loadBiliSubtitles(){if(!biliInfo)return;
+ if(biliInfo.playback&&biliInfo.playback.level==='blocked'){document.getElementById('biliSubMsg').textContent='無法播放，已停止字幕管線：'+biliInfo.playback.message+' 下一步：'+biliInfo.playback.next_step;return}
  const msg=document.getElementById('biliSubMsg');msg.textContent='查詢官方 CC/AI 字幕軌中…';
  try{const d=await api('/api/bilibili/subtitles',{method:'POST',body:JSON.stringify(
    {url:biliInfo.canonical_url,p:biliInfo.p})});
@@ -7646,9 +7876,16 @@ async function loadPlayer(){const url=document.getElementById('url').value.trim(
  document.getElementById('embedNote').textContent=d.embed_note||'';
  if(d.platform==='bilibili'&&d.bilibili){biliCues=[];setBiliClock(d.bilibili.t||0,false);
   currentUrl=d.bilibili.canonical_url;document.getElementById('url').value=currentUrl;
-  p.innerHTML=`<iframe id="biliPlayerFrame" src="${d.embed}" allowfullscreen allow="autoplay;encrypted-media" referrerpolicy="strict-origin-when-cross-origin"></iframe>`;
-  renderBiliBar(d.bilibili);
-  document.getElementById('biliSubMsg').textContent=(d.bilibili.title?'「'+d.bilibili.title+'」':'')+'官方播放器已載入。下一步：載入官方字幕翻譯，或按開始翻譯走公開音訊辨識。'}
+  const pb=d.bilibili.playback||{};
+  if(pb.level==='blocked'||!d.embed){
+   p.innerHTML='<div class="mut" style="padding:20px"><span class="err">'+escapeHtml(pb.message||'此影片無法播放。')+'</span><br>下一步：'+escapeHtml(pb.next_step||'換一支影片，或在 Bilibili 開啟確認。')+'<br><button class="ghost" style="margin-top:10px" onclick="openBiliOfficial()">在 Bilibili 開啟</button></div>';
+   renderBiliBar(d.bilibili);
+   document.getElementById('biliSubMsg').textContent='播放狀態異常，已停止載入播放器與字幕管線，不會產生幻覺字幕。';
+   document.getElementById('pipeStatus').textContent='狀態：無法播放（'+(pb.category||'blocked')+'），字幕管線未啟動。下一步：'+(pb.next_step||'');
+  }else{
+   p.innerHTML=`<iframe id="biliPlayerFrame" src="${d.embed}" allowfullscreen allow="autoplay;encrypted-media" referrerpolicy="strict-origin-when-cross-origin"></iframe>`;
+   renderBiliBar(d.bilibili);
+   document.getElementById('biliSubMsg').textContent=(d.bilibili.title?'「'+d.bilibili.title+'」':'')+'官方播放器已載入。下一步：載入官方字幕翻譯，或按開始翻譯走公開音訊辨識。'}}
  else renderBiliBar(null);
  if(d.platform!=='bilibili'&&d.embed){p.innerHTML=`<iframe id="ytPlayerFrame" src="${d.embed}" allowfullscreen allow="autoplay;encrypted-media" referrerpolicy="strict-origin-when-cross-origin"></iframe>`;
   setupYtPlayer()}
@@ -7690,6 +7927,8 @@ async function downloadSherpa(id){
  catch(e){alert(e.message)}}
 async function startTranslate(){const url=document.getElementById('url').value.trim()||currentUrl;
  if(!url){alert('請先搜尋點選直播，或貼上連結');return}
+ if(biliInfo&&biliInfo.playback&&biliInfo.playback.level==='blocked'){
+  document.getElementById('pipeStatus').textContent='狀態：無法播放，字幕管線未啟動。'+biliInfo.playback.message+' 下一步：'+biliInfo.playback.next_step;return}
  if(biliInfo&&biliCues.length){setBiliClock(biliClockPos(),true);
   document.getElementById('pipeStatus').textContent='狀態：官方字幕計時同步中（暫停/seek 後請用計時校正重新對位）';return}
  await saveDisplaySilent();
@@ -8522,6 +8761,26 @@ def make_handler(app):
                             return self._json({"error": "ffmpeg 無法轉換插件音訊：" + (r.stderr or "")[:200]}, 400)
                     elif cfg.get("stt_provider") != "openai":
                         return self._json({"error": "插件音訊不是 wav 且本地版找不到 ffmpeg 轉換：請到本地版元件頁下載 ffmpeg，或把 STT 改為 OpenAI 相容端點"}, 400)
+                # 無聲把關：插件擷取到錯誤頁/靜音時不送辨識，防幻覺字幕
+                if path.endswith(".wav"):
+                    _stats = wav_speech_stats(Path(path).read_bytes())
+                    _rms = int(_stats["rms"] * 32768)
+                    EXT_DIAG.update(capture_rms=_rms, capture_rms_max=_rms,
+                                    captured_seconds=_stats["duration_s"],
+                                    speech_seconds=_stats["speech_s"])
+                    if not chunk_has_speech(_stats):
+                        EXT_DIAG.add(chunks_skipped_silence=1)
+                        EXT_DIAG.update(last_error=(
+                            "音訊塊語音活動不足（語音約 %.2f 秒），已略過"
+                            "不送辨識（防無聲幻覺字幕）" % _stats["speech_s"]))
+                        return self._json({
+                            "ok": True, "text": "", "translated": "",
+                            "translation": "", "partial": False,
+                            "silence": True,
+                            "note": "本塊幾乎無聲（播放器可能未播放/錯誤頁"
+                                    "/靜音），已略過不辨識，不產生幻覺字幕。",
+                            "diagnostics": EXT_DIAG.snapshot(),
+                            "ms": int((time.time() - t0) * 1000)})
                 try: text, lang = stt_watchdog(path, cfg, seg_seconds=5.0)
                 except WatchdogTimeout as e:
                     return self._json({"ok": False, "error": str(e), "timeout": True,
@@ -9099,10 +9358,17 @@ def make_handler(app):
                         danmaku = body.get("danmaku")
                         if danmaku is None:
                             danmaku = cfg.get("bilibili_danmaku", True)
-                        info["embed"] = bilibili_embed_url(
-                            info, danmaku=bool(danmaku),
-                            t=body.get("t"))
+                        if (info.get("playback") or {}).get("level") \
+                                != "blocked":
+                            info["embed"] = bilibili_embed_url(
+                                info, danmaku=bool(danmaku),
+                                t=body.get("t"))
                         note = "；".join(info.get("notes") or [])
+                        pb = info.get("playback") or {}
+                        if pb.get("level") in ("blocked", "warn"):
+                            note = (pb.get("message", "") + " 下一步："
+                                    + pb.get("next_step", "")
+                                    + ("；" + note if note else ""))
                         if info.get("error"):
                             note = (note + "；" if note else "") + info["error"]
                         return self._json({
@@ -9141,6 +9407,20 @@ def make_handler(app):
                                        **result})
                 if u.path == "/api/session/start":
                     url = body.get("url") or ""
+                    if extract_bilibili_input(url):
+                        try:
+                            _info = resolve_bilibili(url)
+                        except BilibiliError as e:
+                            return self._json({"ok": False,
+                                               "error": str(e)}, 400)
+                        _pb = _info.get("playback") or {}
+                        if _pb.get("level") == "blocked":
+                            return self._json({
+                                "ok": False,
+                                "error": _pb.get("message", "")
+                                + " 下一步：" + _pb.get("next_step", "")
+                                + "（字幕管線未啟動，不產生幻覺字幕）",
+                                "bilibili": _info}, 400)
                     session = PIPE.start(url, cfg)
                     add_history("session", url=url)
                     return self._json({"ok": True, "session": session, "status": "啟動中…",

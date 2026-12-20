@@ -140,3 +140,40 @@ assert.strictEqual(r.parsed.id, "BV1GJ411x7h7");
 console.log("extension bilibili tests OK");
 process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1);});
+
+// v0.7.4 播放狀態/嵌入組法/錯誤頁/無聲把關（複現 BV19AngzXEaF：
+// 官方頁可播、view 正常，缺 aid/cid/isOutside/p 的嵌入進錯誤頁）
+assert.strictEqual(
+  b.embedUrl({ kind: "video", id: "BV19AngzXEaF", aid: 115270228117861,
+               cid: 32650169373, page: 1 }, { danmaku: false }),
+  "https://player.bilibili.com/player.html?isOutside=true" +
+  "&aid=115270228117861&bvid=BV19AngzXEaF&cid=32650169373&p=1" +
+  "&danmaku=0&autoplay=0");
+assert.ok(b.embedUrl({ kind: "ss", id: "2161", episodeId: 47079 })
+  .includes("episodeId=47079&seasonId=2161"));
+const parsedPlayer = b.parseBilibiliUrl(
+  "https://player.bilibili.com/player.html?isOutside=true&aid=115270228117861" +
+  "&bvid=BV19AngzXEaF&cid=32650169373&p=1");
+assert.strictEqual(parsedPlayer.id, "BV19AngzXEaF");
+assert.strictEqual(parsedPlayer.cid, "32650169373");
+assert.strictEqual(parsedPlayer.aid, "115270228117861");
+assert.strictEqual(b.playbackStatus({ kind: "video", code: 0,
+  state: 0, rights: { pay: 0 } }).level, "ok");
+assert.strictEqual(b.playbackStatus({ code: -404, message: "啥都木有" }).level,
+  "blocked");
+assert.strictEqual(b.playbackStatus({ code: -403 }).category, "region_or_pay");
+assert.strictEqual(b.playbackStatus({ kind: "ss", code: 0,
+  hasEpisode: false }).level, "blocked");
+assert.strictEqual(b.playbackStatus({ kind: "bangumi", code: 0,
+  rights: { area_limit: 1 }, badge: "会员", hasEpisode: true }).level, "warn");
+assert.ok(b.detectPlaybackErrorText(
+  "非常抱歉，本视频可能由于以下原因导致无法正常播放：视频链接失效"));
+assert.ok(!b.detectPlaybackErrorText("我玩了最有趣的解谜益智游戏！结果！？"));
+assert.strictEqual(b.chunkHasSpeech(0), false);
+assert.strictEqual(b.chunkHasSpeech(1), false);
+assert.strictEqual(b.chunkHasSpeech(2), true);
+console.log("extension bilibili v0.7.4 tests OK");
+assert.strictEqual(b.playbackStatus({ kind: "video", code: 0, embed: true,
+  rights: { no_reprint: 1 } }).category, "no_reprint");
+assert.strictEqual(b.playbackStatus({ kind: "video", code: 0,
+  rights: { no_reprint: 1 } }).level, "warn"); // 開官方頁可播不擋

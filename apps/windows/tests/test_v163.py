@@ -29,8 +29,8 @@ def dir_resp():
 
 class TestVersion(unittest.TestCase):
     def test_version(self):
-        self.assertEqual(app.VERSION, "1.6.8")
-        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.8")
+        self.assertEqual(app.VERSION, "1.6.9")
+        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.9")
         self.assertEqual(app.TWITCH_SCOPE, "user:write:chat")
 
 

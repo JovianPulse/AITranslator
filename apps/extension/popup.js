@@ -151,7 +151,23 @@ function renderBilibiliResults(r){
     const b=document.createElement("button");
     b.style.cssText="display:block;width:100%;text-align:left;padding:10px;margin-top:6px;border:1px solid #ccc;border-radius:8px;background:#fff;cursor:pointer;font-size:14px;white-space:pre-wrap";
     b.textContent=title+(author?"\n"+author:"")+(desc?"\n"+desc:"")+(it.meta?"\n"+it.meta:"")+"\n"+it.url;
-    b.addEventListener("click",()=>window.open(it.url,"_blank"));
+    b.addEventListener("click",async()=>{
+      // 播放前查證：下架/地區付費先明示，不直接開官方錯誤頁
+      const st=await sendMsg({type:"bilibiliStatus",url:it.url});
+      const pb=st&&st.playback;
+      if(pb&&pb.level==="blocked"){
+        const warn=document.createElement("div");
+        warn.style.cssText="font-size:13px;background:#fff1f1;border:1px solid #e5a3a3;border-radius:8px;padding:10px;white-space:pre-wrap;margin-top:6px";
+        warn.textContent=pb.message+"\n下一步："+pb.next_step;
+        const open=document.createElement("button");
+        open.textContent="在 Bilibili 開啟（官方頁確認）";
+        open.style.cssText="display:block;width:100%;padding:10px;margin-top:6px;border-radius:8px;cursor:pointer";
+        open.addEventListener("click",()=>window.open(it.url,"_blank"));
+        warn.appendChild(open);box.appendChild(warn);return;
+      }
+      if(pb&&pb.level==="warn")$("searchResults").dataset.biliWarn=pb.message;
+      window.open(it.url,"_blank");
+    });
     box.appendChild(b);
   }
 }

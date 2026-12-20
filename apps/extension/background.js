@@ -1591,6 +1591,63 @@ async function bilibiliSearch(msg) {
       fallbackUrl, canFallback: true };
   }
 }
+// 播放前狀態查證：公開 view/season/live API（credentials omit、不讀
+// Cookie、不偽造指紋）。blocked 時 popup 不直接開錯誤頁、先明示原因
+// ＋下一步＋「在 Bilibili 開啟」備援；查證失敗（風控/網路）不擋開啟。
+async function bilibiliStatus(msg) {
+  if (typeof AiltBilibili === "undefined")
+    return { ok: false, error: "Bilibili 模組未載入。" };
+  const parsed = AiltBilibili.parseBilibiliUrl(msg && (msg.url || msg.id));
+  if (!parsed) return { ok: false, error: "無法辨識此連結。" };
+  if (parsed.kind === "short") {
+    const r = await bilibiliResolve({ url: parsed.url });
+    if (!r.ok) return r;
+    return bilibiliStatus({ url: r.parsed.url });
+  }
+  try {
+    let apiUrl, kind = parsed.kind;
+    if (kind === "video") {
+      const q = /^BV/.test(parsed.id) ? "bvid=" + parsed.id
+        : "aid=" + parsed.id.replace(/^av/, "");
+      apiUrl = BILI_API + "/x/web-interface/view?" + q;
+    } else if (kind === "ep" || kind === "ss") {
+      apiUrl = BILI_API + "/pgc/view/web/season?" +
+        (kind === "ep" ? "ep_id=" : "season_id=") + parsed.id;
+    } else if (kind === "live") {
+      apiUrl = "https://api.live.bilibili.com/room/v1/Room/get_info?room_id=" +
+        parsed.id;
+    } else {
+      return { ok: true, parsed, playback: AiltBilibili.playbackStatus(
+        { kind, code: 0 }) };
+    }
+    const r = await fetchRawJson(apiUrl, { credentials: "omit" }, 15000,
+      "Bilibili 播放狀態");
+    const code = r.data && typeof r.data.code === "number" ? r.data.code : null;
+    const d = (r.data && (r.data.data || r.data.result)) || {};
+    const eps = Array.isArray(d.episodes) ? d.episodes : [];
+    const sel = eps.find((e) => String(e.id) === String(parsed.id)) || eps[0];
+    const playback = AiltBilibili.playbackStatus({
+      kind, code: code == null ? (r.ok ? 0 : -412) : code,
+      message: (r.data && r.data.message) || "",
+      state: d.state, rights: d.rights || {},
+      badge: sel ? sel.badge : "",
+      live: kind === "live" ? Number(d.live_status) === 1 : undefined,
+      hasEpisode: (kind === "ep" || kind === "ss") ? eps.length > 0 : undefined
+    });
+    return { ok: true, parsed, playback,
+      title: d.title || "", aid: d.aid || (sel && sel.aid) || "",
+      bvid: d.bvid || (sel && sel.bvid) || "",
+      cid: d.cid || (sel && sel.cid) || parsed.cid || "",
+      episodeId: sel ? sel.id : (kind === "ep" ? parsed.id : ""),
+      seasonId: d.season_id || (kind === "ss" ? parsed.id : "") };
+  } catch (e) {
+    // 查證失敗不假裝影片有問題：warn 放行開啟官方頁確認
+    return { ok: true, parsed, playback: AiltBilibili.playbackStatus(
+      { kind: parsed.kind, code: -412,
+        message: String(e && e.message || e) }) };
+  }
+}
+
 async function bilibiliResolve(msg) {
   if (typeof AiltBilibili === "undefined")
     return { ok: false, error: "Bilibili 模組未載入。" };
@@ -1756,6 +1813,8 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse(await bilibiliSearch(msg));
       } else if (msg.type === "bilibiliResolve") {
         sendResponse(await bilibiliResolve(msg));
+      } else if (msg.type === "bilibiliStatus") {
+        sendResponse(await bilibiliStatus(msg));
       } else if (msg.type === "twitchSearch") {
         sendResponse(await twitchSearch(s, msg));
       } else if (msg.type === "twitchAuthStatus") {
@@ -1781,5 +1840,5 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { INDEX_TRANSLATE, isIndexEndpoint, indexPrompt, parseNumberedBatch, translate, translateOpenAI, translateBatchOpenAI, ocrViaLocalProxy, toTraditional, maybeTraditional, finalizeTraditional, simplifiedResidual, stripTerminalPeriod, SentenceSegmenter, extSegmenter, S2T_DIAG, DIAG, diagSnapshot, fetchJson, TRANSLATE_TIMEOUT_MS, STT_TIMEOUT_MS, recommendPath, backendOrder, backendReadyFor, DEFAULTS, PROVIDER_PRESETS, normalizeSettings, sanitizeExport, mergeImport, backendStatus, parseStreamText, listModels, testConnection, parseBatchJson, translateBatch, TWITCH_PUBLIC_CLIENT_ID, TWITCH_SCOPE, TWITCH_LOGIN_STEPS, maskSecret, twitchGqlBlocked, parseTwitchDirectory, parseTwitchUser, parseTwitchHelix, mergeTwitchResults, twitchDeviceBody, twitchDeviceTokenBody, twitchRefreshBody, classifyTwitchError, twitchSearchGuidance, twitchDirectorySearch, twitchSearch, bilibiliSearch, bilibiliResolve, refineStatus, refineBatch, translateSearchTexts, composeDraft, refineState, twitchAuthStatus, twitchDeviceStart, twitchDevicePoll, twitchLogout };
+  module.exports = { INDEX_TRANSLATE, isIndexEndpoint, indexPrompt, parseNumberedBatch, translate, translateOpenAI, translateBatchOpenAI, ocrViaLocalProxy, toTraditional, maybeTraditional, finalizeTraditional, simplifiedResidual, stripTerminalPeriod, SentenceSegmenter, extSegmenter, S2T_DIAG, DIAG, diagSnapshot, fetchJson, TRANSLATE_TIMEOUT_MS, STT_TIMEOUT_MS, recommendPath, backendOrder, backendReadyFor, DEFAULTS, PROVIDER_PRESETS, normalizeSettings, sanitizeExport, mergeImport, backendStatus, parseStreamText, listModels, testConnection, parseBatchJson, translateBatch, TWITCH_PUBLIC_CLIENT_ID, TWITCH_SCOPE, TWITCH_LOGIN_STEPS, maskSecret, twitchGqlBlocked, parseTwitchDirectory, parseTwitchUser, parseTwitchHelix, mergeTwitchResults, twitchDeviceBody, twitchDeviceTokenBody, twitchRefreshBody, classifyTwitchError, twitchSearchGuidance, twitchDirectorySearch, twitchSearch, bilibiliSearch, bilibiliResolve, bilibiliStatus, refineStatus, refineBatch, translateSearchTexts, composeDraft, refineState, twitchAuthStatus, twitchDeviceStart, twitchDevicePoll, twitchLogout };
 }

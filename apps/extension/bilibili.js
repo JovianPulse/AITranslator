@@ -1,4 +1,4 @@
-// 愛翻譯（AI 翻譯） — Bilibili 共用模組（v0.7.0）
+// 愛翻譯（AI 翻譯） — Bilibili 共用模組（v0.7.4 播放狀態查證/幻覺把關）
 // 自寫最小 WBI 簽名（不用 GPL 函式庫）；不讀取/外傳 SESSDATA Cookie、
 // 不要求使用者貼 Cookie、不繞 DRM/地區/會員/付費/風控、不偽造指紋。
 // 搜尋關鍵字會送到 Bilibili（api.bilibili.com），UI 須明示。
@@ -76,6 +76,29 @@
     let page = 1;
     const pm = raw.match(/[?&]p=(\d+)/);
     if (pm) page = Math.max(1, parseInt(pm[1], 10) || 1);
+    const cidM = raw.match(/[?&]cid=(\d+)/);
+    const cid = cidM ? cidM[1] : "";
+    if (/player\.bilibili\.com\/player\.html/i.test(raw)) {
+      const epM = raw.match(/[?&]episodeId=(\d+)/);
+      const ssM = raw.match(/[?&]seasonId=(\d+)/);
+      if (epM) return { kind: "ep", id: epM[1], page: 1, cid,
+        seasonId: ssM ? ssM[1] : "",
+        url: "https://www.bilibili.com/bangumi/play/ep" + epM[1],
+        label: "番劇單集 ep" + epM[1] };
+      if (ssM && !/[?&]bvid=BV/.test(raw)) return { kind: "ss", id: ssM[1],
+        page: 1, cid, url: "https://www.bilibili.com/bangumi/play/ss" + ssM[1],
+        label: "番劇 ss" + ssM[1] };
+      const bvM = raw.match(/[?&]bvid=(BV[0-9A-Za-z]{10})/);
+      const aidM = raw.match(/[?&]aid=(\d+)/);
+      if (bvM || aidM) {
+        const id = bvM ? bvM[1] : "av" + aidM[1];
+        return { kind: "video", id, page, cid,
+          aid: aidM ? aidM[1] : "",
+          url: "https://www.bilibili.com/video/" + id +
+               (page > 1 ? "?p=" + page : ""),
+          label: id + (page > 1 ? " 第 " + page + " P" : "") };
+      }
+    }
     let m = raw.match(/b23\.tv\/([A-Za-z0-9]+)/i);
     if (m) return { kind: "short", id: m[1], page, url: "https://b23.tv/" + m[1],
                     label: "b23 短連結 " + m[1] + "（需連線解析才知道目標）" };
@@ -95,11 +118,11 @@
                     url: "https://www.bilibili.com/bangumi/media/md" + m[1],
                     label: "番劇 md" + m[1] };
     m = raw.match(/\b(BV[0-9A-Za-z]{10})\b/);
-    if (m) return { kind: "video", id: m[1], page,
+    if (m) return { kind: "video", id: m[1], page, cid,
                     url: "https://www.bilibili.com/video/" + m[1] + (page > 1 ? "?p=" + page : ""),
                     label: m[1] + (page > 1 ? " 第 " + page + " P" : "") };
     m = raw.match(/video\/av(\d+)/i) || raw.match(/(?:^|[\/\s])av(\d+)(?:[/?#\s]|$)/i);
-    if (m) return { kind: "video", id: "av" + m[1], page,
+    if (m) return { kind: "video", id: "av" + m[1], page, cid,
                     url: "https://www.bilibili.com/video/av" + m[1] + (page > 1 ? "?p=" + page : ""),
                     label: "av" + m[1] + (page > 1 ? " 第 " + page + " P" : "") };
     return null;
@@ -229,6 +252,106 @@
     return "";
   }
 
+  // ---------- 官方嵌入 URL（分享嵌入碼格式） ----------
+  // 實證：只給 bvid（缺 aid/cid）嵌入會進官方錯誤頁；官方分享碼為
+  // isOutside=true&aid=&bvid=&cid=&p=。番劇 episodeId 必填，
+  // seasonId 單獨嵌入同樣進錯誤頁。插件本身開官方頁播放，
+  // 此組法供 player 嵌入情境與狀態查證對照。
+  function embedUrl(info, opts) {
+    info = info || {}; opts = opts || {};
+    const danmaku = opts.danmaku ? "1" : "0";
+    const autoplay = opts.autoplay ? "1" : "0";
+    if (info.kind === "live")
+      return "https://live.bilibili.com/blanc/" + info.id + "?liteVersion=true";
+    const q = ["isOutside=true"];
+    if (info.kind === "ep" || info.kind === "ss" || info.episodeId) {
+      if (info.episodeId || info.kind === "ep")
+        q.push("episodeId=" + (info.episodeId || info.id));
+      if (info.seasonId || info.kind === "ss")
+        q.push("seasonId=" + (info.seasonId || info.id));
+    } else {
+      if (info.aid) q.push("aid=" + info.aid);
+      if (info.bvid || /^BV/.test(info.id || ""))
+        q.push("bvid=" + (info.bvid || info.id));
+      else if (!info.aid && /^av\d+$/.test(info.id || ""))
+        q.push("aid=" + info.id.slice(2));
+      if (info.cid) q.push("cid=" + info.cid);
+      q.push("p=" + Math.max(1, parseInt(info.page || info.p, 10) || 1));
+    }
+    q.push("danmaku=" + danmaku, "autoplay=" + autoplay);
+    return "https://player.bilibili.com/player.html?" + q.join("&");
+  }
+
+  // ---------- 播放前狀態判定（公開 view/season/live API） ----------
+  function playbackStatus(o) {
+    o = o || {};
+    const code = o.code, msg = o.message || "";
+    const out = (level, category, message, nextStep) => ({
+      level, category, message, next_step: nextStep,
+      can_embed: level !== "blocked",
+      can_start_subtitles: level !== "blocked", code, api_message: msg });
+    if (code === -404 || code === 62002 || code === 62004)
+      return out("blocked", "not_found",
+        "這支影片不存在、已下架或連結失效（Bilibili code " + code +
+        "：" + (msg || "啥都木有") + "）。已停止字幕管線，不產生幻覺字幕。",
+        "確認連結是否正確/是否已被 UP 主刪除；可按「在 Bilibili 開啟」到官方頁確認，或換一支影片。");
+    if (code === -403)
+      return out("blocked", "region_or_pay",
+        "這支內容在目前地區/帳號狀態下無法公開播放（Bilibili code -403：" +
+        msg + "），可能是地區版權、大會員或付費限制。已停止字幕管線，插件不繞限制。",
+        "按「在 Bilibili 開啟」到官方頁看限制說明；若你有大會員/已購買，請在官方頁登入觀看。");
+    if (code === -352 || code === -412 || code === -509 || code === -799)
+      return out("warn", "risk",
+        "Bilibili 暫時風控攔截查詢（code " + code + "）；插件不偽造指紋、不繞風控。",
+        "稍等幾分鐘再試，或按「在 Bilibili 開啟」到官方頁觀看。");
+    if (code != null && code !== 0)
+      return out("warn", "api_error",
+        "Bilibili 公開查詢回 code " + code + "：" + msg + "，以官方頁顯示為準。",
+        "若官方頁顯示錯誤，換一支影片或稍後再試。");
+    if ((o.kind === "ep" || o.kind === "ss") && o.hasEpisode === false)
+      return out("blocked", "no_episode",
+        "這部番劇/影視查不到可播放集數（可能已下架或目前地區不提供）。已停止字幕管線。",
+        "按「在 Bilibili 開啟」到官方頁確認，或換一部作品。");
+    if (o.kind === "live" && o.live === false)
+      return out("warn", "live_offline",
+        "直播間目前未開播；無聲音時字幕管線不會產生字幕。",
+        "等開播後重新整理，或按「在 Bilibili 開啟」確認。");
+    const rights = o.rights || {}, warns = [];
+    if (rights.no_reprint && o.embed)
+      return out("blocked", "no_reprint",
+        "這支影片本身正常，但 UP 主設定禁止轉載（rights.no_reprint=1），" +
+        "官方外鏈嵌入播放器會顯示錯誤頁。已停止字幕管線。",
+        "按「在 Bilibili 開啟」到官方頁/App 觀看（主站可正常播放）。");
+    if (rights.no_reprint)
+      warns.push("UP 主禁止轉載（外鏈嵌入會錯誤，官方頁可播）");
+    if (rights.pay || rights.ugc_pay || rights.arc_pay ||
+        /会员|會員/.test(o.badge || "")) warns.push("標示大會員/付費");
+    if (rights.area_limit || rights.ban_area_show || rights.can_watch === 0)
+      warns.push("標示地區限制");
+    if (o.state != null && Number(o.state) !== 0)
+      warns.push("狀態非正常公開（可能審核中/受限）");
+    if (warns.length)
+      return out("warn", "restricted_flag",
+        "此內容" + warns.join("、") + "：以官方頁能否播放為準，插件不繞地區/會員/付費。" +
+        "若頁面顯示錯誤，無聲音訊會被略過，不產生幻覺字幕。",
+        "官方頁能播再用字幕；不能播請確認限制說明。");
+    return out("ok", "ok", "公開查詢正常（code 0）。", "開啟頁面播放即可。");
+  }
+
+  // 官方錯誤頁偵測（頁面文字）：命中即停字幕管線。
+  function detectPlaybackErrorText(text) {
+    const t = String(text || "");
+    return /非常抱歉[，,]?本视频可能由于以下原因导致无法正常播放/.test(t) ||
+      /视频链接失效|视频内容不和谐|UP主自主删除|侵犯他人著作权/.test(t) && /无法正常播放/.test(t) ||
+      /本[视频影片].{0,12}(无法|無法)(正常)?播放/.test(t);
+  }
+
+  // 無聲幻覺把關：語音幀（250ms/幀 RMS>門檻）累積不足 0.5 秒不送辨識。
+  const MIN_SPEECH_FRAMES = 2;
+  function chunkHasSpeech(speechFrames) {
+    return Number(speechFrames || 0) >= MIN_SPEECH_FRAMES;
+  }
+
   const LOGIN_BOUNDARY = "登入邊界：插件不讀取/外傳 SESSDATA Cookie、不要求貼 Cookie；" +
     "Bilibili 頁面本身已登入時，只用頁面顯示內容（字幕 DOM／播放音訊）。" +
     "地區／會員／付費內容不繞過，看不到的內容插件也看不到。";
@@ -236,7 +359,9 @@
   const apiObj = { md5, wbiKeyFromUrl, getMixinKey, encWbi, parseBilibiliUrl,
     isBilibiliHost, SEARCH_TYPES, searchPageUrl, stripTags, fmtCount,
     parseSearchResults, classifyBilibiliError, CAPTION_SELECTORS,
-    DANMAKU_SELECTORS, isDanmakuClass, pickCaptionText, LOGIN_BOUNDARY };
+    DANMAKU_SELECTORS, isDanmakuClass, pickCaptionText, embedUrl,
+    playbackStatus, detectPlaybackErrorText, chunkHasSpeech,
+    MIN_SPEECH_FRAMES, LOGIN_BOUNDARY };
   root.AiltBilibili = apiObj;
   if (typeof module !== "undefined" && module.exports) module.exports = apiObj;
 })(typeof globalThis !== "undefined" ? globalThis : this);

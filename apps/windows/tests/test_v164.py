@@ -20,8 +20,8 @@ app.BILI_MIN_INTERVAL = 0
 
 class TestVersion(unittest.TestCase):
     def test_version(self):
-        self.assertEqual(app.VERSION, "1.6.8")
-        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.8")
+        self.assertEqual(app.VERSION, "1.6.9")
+        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.9")
         self.assertTrue(CFG["bilibili_danmaku"])
 
 
@@ -191,7 +191,9 @@ class TestResolve(unittest.TestCase):
             info = app.resolve_bilibili(
                 "https://www.bilibili.com/video/BV1GJ411x7h7")
         self.assertIn("下架", info["error"])
-        self.assertIn("player.bilibili.com", info["embed"])
+        # v1.6.9：下架不再載入官方錯誤頁，embed 為空、狀態 blocked
+        self.assertEqual(info["embed"], "")
+        self.assertEqual(info["playback"]["level"], "blocked")
 
 
 class TestSubtitles(unittest.TestCase):
