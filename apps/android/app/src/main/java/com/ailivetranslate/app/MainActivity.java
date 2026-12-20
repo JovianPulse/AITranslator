@@ -3124,9 +3124,12 @@ public class MainActivity extends Activity {
         if (convLangA != null) convLangA.setSelection(prefs.getInt("convLangA", 0));
         if (convLangB != null) convLangB.setSelection(prefs.getInt("convLangB", 3));
         subtitleBgIdx = prefs.getInt("subtitleBgIdx", 1);
+        if (subtitleBgIdx < 0 || subtitleBgIdx > 3) subtitleBgIdx = 1;
         subtitleTop = prefs.getBoolean("subtitleTop", false);
         subtitleVisible = prefs.getBoolean("subtitleVisible", true);
-        if (subtitle != null) { applySubtitleStyle(); applySubtitleVisibility(); }
+        // v1.6.16：還原偏好只套用樣式、不跳 Toast（舊版開啟 App 就彈
+        // 「字幕背景：淡，位置：下方」）；Toast 只在使用者按按鈕時顯示。
+        if (subtitle != null) { applySubtitleStyle(false); applySubtitleVisibility(); }
         String recent = prefs.getString("recentUrl", "");
         if (!recent.isEmpty() && urlInput.getText().toString().trim().isEmpty()) urlInput.setText(recent);
         updateModeSections();
