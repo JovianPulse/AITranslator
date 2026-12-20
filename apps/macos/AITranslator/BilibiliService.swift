@@ -24,9 +24,9 @@ public final class BilibiliService {
     private var lastRequestAt: Date?
 
     private static let userAgent =
-        Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) "
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) "
         + "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 "
-        + "Mobile/15E148 Safari/604.1"
+        + "Safari/605.1.15"
 
     public init() {
         let config = URLSessionConfiguration.ephemeral
@@ -334,8 +334,8 @@ public final class DanmakuClient {
                 }
                 var req = URLRequest(url: url)
                 req.setValue(
-                    Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) "
-                        + "like Mac OS X) AppleWebKit/605.1.15",
+                    "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) "
+                        + "AppleWebKit/605.1.15",
                     forHTTPHeaderField: "User-Agent")
                 let ws = session.webSocketTask(with: req)
                 task = ws
