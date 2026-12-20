@@ -1,32 +1,34 @@
 # 愛翻譯（AI 翻譯）已知 Issue 與待辦彙總
 
-更新：2026-12-21（本輪五項修正逐版狀態見下；Android 阻塞原因明示）。GitHub PAT 無 Issues 權限（曾 403），issue 以本文件
+更新：2026-12-21（本輪五項修正六版皆已修，Android v1.6.20；真機實測待使用者）。GitHub PAT 無 Issues 權限（曾 403），issue 以本文件
 彙總為主，不假裝已建 GitHub Issue。嚴重度：高＝擋核心路徑；
 中＝影響體驗／需使用者配合；低＝改善項。
 
 ## 本輪五項修正（2026-12-21）
 
-最終版號：Android v1.6.19（未修正）、Space space-2026.12.21.6、
+最終版號：Android v1.6.20、Space space-2026.12.21.6、
 Windows v1.6.9 preview、Extension v0.7.4、iOS v0.4.3 unsigned、
 macOS v0.1.3 未公證。
 
-**Android 阻塞原因**：Android 程式修正被執行風險檢查擋下，尚未修正；
-須待使用者同意後才能進行修正與發版。在同意前，Android v1.6.19
-以下五項皆維持未修正狀態，不得宣稱已修。
+**Android**：使用者 2026-12-21 同意處理並同意桌面 UA 載 Bilibili
+播放器，v1.6.20 已修正五項並發 prerelease（debug 簽章、分 ABI）。
+禁止轉載影片改在 App 內載 Bilibili 官方頁面播放，屬已實作待真機
+驗證，不得宣稱已確認可播。
 
 | # | Issue | 嚴重度 | 狀態（逐版） | 下一步 |
 |---|---|---|---|---|
-| 1 | 下載提示未分①辨識模型 ②翻譯模型，使用者分不清在下載哪一個 | 中 | Space／Windows／Extension／iOS／macOS 已修；Android 待修 | 使用者同意後修 Android 並實測下載提示順序 |
-| 2 | 強制斷句造成字幕被切碎 | 高 | Space／Windows／Extension／iOS／macOS 已改停頓／合併／partial／上下文（停頓約 0.8 秒、最大約 7 秒；Space 等待最多約 2.6 秒）；Android 待修 | 使用者同意後修 Android；各版以真實語音實測延遲與斷句 |
-| 3 | Index-Translate 輸出簡體（目標繁體台灣） | 高 | Space／Windows／Extension／iOS／macOS 已修（prompt 指定繁體台灣＋簡轉繁後處理＋殘留偵測）；Android 待修（使用者實測出問題版） | 使用者同意後優先修 Android 並以原實測句複驗 |
-| 4 | 字尾強制加句點顯示 | 低 | Space／Windows／Extension／iOS／macOS 已移除強制句點；Android 待修 | 使用者同意後修 Android |
-| 5 | Bilibili 嵌入錯誤（主站可播、嵌入失敗／播錯片／幻覺字幕） | 高 | 根因：`BV19AngzXEaF` 的 `no_reprint=1` 禁止轉載，主站可播但嵌入拒絕；另系統性參數不完整（缺 `isOutside`／`aid`／`cid`／`p`）、Mobile UA 載桌面播放器可能回錯誤片、幻覺字幕。熱門抽樣 8 支有 3 支 `no_reprint=1`。Space／Windows／Extension／iOS／macOS 已修狀態判定／官方格式／幻覺把關；Android 待修 | 使用者同意後修 Android；iOS 行動 UA mbplayer 路徑與桌面 UA 取捨待真機／使用者決定；禁止轉載影片明示狀態、不繞過 |
+| 1 | 下載提示未分①辨識模型 ②翻譯模型，使用者分不清在下載哪一個 | 中 | 六版已修 | 使用者裝置實測下載提示與雲端翻譯流程 |
+| 2 | 強制斷句造成字幕被切碎 | 高 | 六版已改停頓／合併／partial／上下文（停頓約 0.8 秒、最大約 7 秒；Space 等待最多約 2.6 秒） | 各版以真實語音實測延遲與斷句手感 |
+| 3 | Index-Translate 輸出簡體（目標繁體台灣） | 高 | 六版已修（prompt 指定繁體台灣＋簡轉繁後處理＋殘留偵測） | Android 以原實測情境複驗繁體字幕 |
+| 4 | 字尾強制加句點顯示 | 低 | 六版已移除強制句點 | 使用者裝置確認句尾顯示 |
+| 5 | Bilibili 嵌入錯誤（主站可播、嵌入失敗／播錯片／幻覺字幕） | 高 | 根因：`BV19AngzXEaF` 的 `no_reprint=1` 禁止轉載，主站可播但嵌入拒絕；另系統性參數不完整（缺 `isOutside`／`aid`／`cid`／`p`）、Mobile UA 載桌面播放器可能回錯誤片、幻覺字幕。熱門抽樣 8 支有 3 支 `no_reprint=1`。六版已修狀態判定／官方格式／幻覺把關；Android 禁止轉載改官方頁面＋桌面 UA 相容（僅 Bilibili）待真機 | Android 以 BV19AngzXEaF 與一般影片複測；iOS 行動 UA mbplayer 路徑與桌面 UA 取捨待真機／使用者決定；不繞過禁止轉載 |
 
-## Android v1.6.19（本輪未修正）
+## Android v1.6.20
 
 | Issue | 嚴重度 | 狀態 | 下一步 |
 |---|---|---|---|
-| 本輪五項（下載提示分①②、斷句、Index 簡體、字尾句點、Bilibili 嵌入）未修正 | 高 | 程式修正被執行風險檢查擋下，待使用者同意 | 使用者同意後修正、建置、發版並以實測案例複驗（尤其 Index 簡體與 Bilibili `BV19AngzXEaF`） |
+| 本輪五項已修（v1.6.20，CI 57 項單元測試＋assembleRelease＋分 ABI 驗證通過） | 高 | 建置驗證，待真機 | 以實測案例複驗：Bilibili `BV19AngzXEaF` 官方頁播放/字幕疊加/全螢幕、一般影片嵌入、Index 繁體、斷句手感、句尾句點、雲端翻譯下載提示 |
+| Bilibili 禁止轉載官方頁路徑真機未證（登入牆/跳官方 App/412/全螢幕/內部音訊） | 高 | 已實作＋桌面 UA 相容（僅 Bilibili，介面明示）；不可播時明示＋停管線＋在 Bilibili 開啟 | 使用者裝置複測後回報哪條路通 |
 | debug 簽章，安裝前需解除安裝舊版、設定與模型重置 | 中 | 已知，正式 keystore 延後（使用者選定簽章不急） | 使用者決定時照 docs/SIGNING.md 產生 keystore＋四個 secrets |
 | PP-OCRv6 small 下載／準確度／速度未經裝置實測 | 中 | 建置驗證 | 使用者裝置實測中文／日文截圖與韓文退回 ML Kit |
 | Bilibili 播放／搜尋／彈幕／內部音訊字幕未經裝置實測；番劇搜尋沙盒 0 筆疑地區限制 | 中 | 沙盒驗證 | 台灣網路實測番劇搜尋與 412 風控 |
