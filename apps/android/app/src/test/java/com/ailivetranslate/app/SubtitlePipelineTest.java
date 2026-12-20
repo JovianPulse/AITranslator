@@ -25,7 +25,7 @@ public class SubtitlePipelineTest {
         assertTrue(seg.tick(1.0).isEmpty()); // 停頓但連接詞結尾不硬切
         List<SubtitlePipeline.Segment> out = seg.tick(7.5);
         assertEquals(1, out.size());
-        assertEquals("最長等待", out.get(0).reason);
+        assertEquals("最大等待", out.get(0).reason);
     }
 
     @Test public void pauseAndPunctuation() {
@@ -49,9 +49,12 @@ public class SubtitlePipelineTest {
         List<SubtitlePipeline.Segment> out =
                 seg.ingest("彼女も来ました。", true, 2.0);
         assertEquals(1, out.size());
-        assertTrue(out.get(0).context.contains("彼は来ました"));
-        assertTrue(out.get(0).context.contains("只輸出新句"));
-        assertTrue(out.get(0).context.contains("不要在句尾加句點"));
+        assertTrue(out.get(0).context.contains("彼は来ました。"));
+        String instr = SubtitlePipeline.Segmenter
+                .contextInstruction(out.get(0).context);
+        assertTrue(instr.contains("彼は来ました"));
+        assertTrue(instr.contains("只輸出新句"));
+        assertTrue(instr.contains("不要在句尾加句點"));
         // partial 去假句點後合併
         SubtitlePipeline.Segmenter seg2 = new SubtitlePipeline.Segmenter();
         seg2.ingest("今日は。", false, 0);
@@ -69,7 +72,7 @@ public class SubtitlePipelineTest {
                 .display("等等…"));
         assertEquals("3.5倍", SubtitlePipeline.SubtitlePunctuation
                 .display("3.5倍。"));
-        assertEquals("U.S.A", SubtitlePipeline.SubtitlePunctuation
+        assertEquals("U.S.A.", SubtitlePipeline.SubtitlePunctuation
                 .display("U.S.A."));
         assertEquals("Hello", SubtitlePipeline.SubtitlePunctuation
                 .display("Hello."));
