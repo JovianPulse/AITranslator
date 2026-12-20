@@ -17,8 +17,9 @@ import Foundation
 
 // ---------- 免金鑰搜尋 ----------
 public struct SearchResultItem: Identifiable, Equatable {
-    public var platform: String = ""   // youtube / twitch
+    public var platform: String = ""   // youtube / twitch / bilibili
     public var id: String = ""         // YouTube videoId / Twitch login
+                                       // bilibili：canonical 連結
     public var title: String = ""
     public var channel: String = ""
     public var meta: String = ""       // 收看人數／觀看次數／時間／長度等顯示文字
@@ -27,9 +28,11 @@ public struct SearchResultItem: Identifiable, Equatable {
     public var ageMinutes: Int64 = -1  // 發布距今約略分鐘（排序用，-1 未知／直播）
 
     public var url: String {
-        platform == "twitch"
-            ? "https://www.twitch.tv/\(id)"
-            : "https://www.youtube.com/watch?v=\(id)"
+        switch platform {
+        case "twitch": return "https://www.twitch.tv/\(id)"
+        case "bilibili": return id
+        default: return "https://www.youtube.com/watch?v=\(id)"
+        }
     }
 }
 

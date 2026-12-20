@@ -1,8 +1,24 @@
-# 愛翻譯 iOS 原型 v0.3.0
+# 愛翻譯 iOS 原型 v0.4.0
 
 SwiftUI 原型，bundle id `com.ailivetranslate.app`，繁體中文介面，
 目標語言預設繁體中文。四入口順序：**影片 → 對話 → 語音 → 畫面／截圖／文字**
-（設定為第五分頁）。v0.3.0 新增 **ReplayKit 系統音訊骨架**：
+（設定為第五分頁）。v0.4.0 新增 **Bilibili**：BV／av／b23 短連結／
+多 P／番劇 ep・ss／直播房間解析（含分享文字夾帶連結）、WKWebView
+官方外鏈播放器（`player.bilibili.com/player.html`）與官方直播嵌入、
+彈幕開關（偏好記住）、免登入自寫 WBI 簽名搜尋影片／直播／番劇
+（排序／下一頁／搜尋歷史，點結果播放；快取 5 分鐘、請求限流；
+412 風控如實明示＋官方搜尋頁備援，不假造結果、不偽造指紋）、
+官方 CC／AI 字幕軌匿名可取得時解析＋翻譯＋同步（可校正計時，
+官方外鏈播放器無可靠進度 postMessage，介面明示；需登入時明示，
+不要求貼 SESSDATA、不讀 Cookie），無字幕用既有 ReplayKit 系統
+音訊／Apple Speech 路徑。登入不實作主站 Cookie：官方開放平台
+OAuth 需合作審核、沒有給一般第三方 App 的公開登入，介面明示；
+地區／會員／付費以官方播放器如實顯示，不繞過。另加可選雲端
+翻譯範本 **Bilibili Index-Translate（免費公開 API，文字會送
+Bilibili）**：預填 `https://index-translate.bilibili.com/v1` 與
+模型 `Index-Translate-35B-A3B`、免金鑰、非 SLA、失敗退回既有
+後端，**不設為預設**；它只能翻譯文字，不能取得站內 AI 字幕
+或影片音訊。v0.3.0 新增 **ReplayKit 系統音訊骨架**：
 Broadcast Upload Extension（`com.ailivetranslate.app.broadcast`）
 只處理 `.audioApp`（裝置正在播放的乾淨數位音訊，含本 App
 WKWebView 的 YouTube／Twitch、切到其他 App 也行、耳機播放照樣
@@ -42,6 +58,19 @@ Swift 自行實作，不引入 NewPipeExtractor 或任何 GPL 程式碼。
 
 ## 功能
 
+- **Bilibili 影片／直播／番劇**（v0.4.0，影片入口）：貼 BV／av／
+  b23 短連結（自動跟隨轉址）／多 P（`?p=` 與分 P 選單）／番劇
+  ep・ss（選集選單，集數徽章如限免／會員如實顯示）／直播房間
+  連結，分享文字夾帶連結也可解析。官方外鏈播放器播放、彈幕
+  開關；直播用官方直播嵌入頁，未開播／輪播狀態明示。搜尋切到
+  Bilibili 可選影片／直播／番劇，排序（影片：相關性／播放／
+  最新；直播／番劇官方不支援排序參數，用預設並明示）、下一頁、
+  搜尋歷史共用，點結果直接播放。翻譯字幕：官方 CC／AI 字幕軌
+  匿名可取得時選軌解析、逐句翻譯（簡體本地轉繁體）、疊加在
+  播放器底部，同步用可校正計時（開始同步／±1・±5 秒／暫停
+  繼續，播放器若回報進度可一鍵校正）；匿名取得不到（多半需
+  登入）時明示並引導 ReplayKit 系統音訊字幕。WKWebView 系統
+  全螢幕無法疊加翻譯字幕，請用橫向 App 內畫面。
 - **免金鑰搜尋直播**（影片入口，可收合）：YouTube＋Twitch 關鍵字搜尋，
   自寫最小 Innertube search 解析。只看直播預設開（`sp=EgJAAQ==`）、
   排序（相關性／收看觀看人數／最新直播優先）、下一頁、搜尋歷史，
@@ -99,7 +128,9 @@ Swift 自行實作，不引入 NewPipeExtractor 或任何 GPL 程式碼。
 - **翻譯後端（設定頁）**：OpenAI 相容端點／模型／金鑰，或 Windows 本地版
   區網端點（`POST /api/extension/translate`＋`X-Lan-Token`）。
   金鑰與 token 只存 Keychain、遮罩顯示，不進 repo。
-  無後端時明講只顯示原文並引導設定。**iOS 版不能直接連 Muse**
+  無後端時明講只顯示原文並引導設定。另有可選範本（非預設）
+  Bilibili Index-Translate 免費公開 API（免金鑰、非 SLA、文字
+  會送 Bilibili、失敗退回既有後端）。**iOS 版不能直接連 Muse**
   （Muse 沒有給 App 用的公開 API）。
 
 ## 邊界（明示）
@@ -113,9 +144,43 @@ Swift 自行實作，不引入 NewPipeExtractor 或任何 GPL 程式碼。
 - **未真機實測**：開發者沒有 iPhone，本原型只做到模擬器建置＋單元測試。
   真機安裝／播放／手感、Speech、OCR、Keychain、登入發言、深連結開啟
   官方 App、橫向疊加實際觀感都待有 iPhone 時實測，不要宣稱已確認。
+- **Bilibili 登入邊界**：不實作主站 Cookie 登入、不要求貼
+  SESSDATA、不讀 WKWebView Cookie、不偽造瀏覽器指紋；官方開放
+  平台 OAuth 需合作審核，沒有給一般第三方 App 的公開登入。
+  搜尋與公開資訊免登入；彈幕發送需登入故不實作；地區／會員／
+  付費／DRM 以官方播放器如實顯示，不繞過。
 - 公開聊天免登入、免金鑰。會員限定／私人／聊天關閉讀不到，面板白話
   說明；不繞 DRM、會員、登入或地區限制，不產生假訊息。
 - 權限文案齊全（Info.plist）：麥克風、語音辨識、相簿、本地網路。
+
+## 驗證狀態（v0.4.0）
+
+- Bilibili 真連線驗證（2026-12-21 建置沙盒，程式相同 headers，
+  沙盒網路結果與真機／台灣網路可能不同）：`nav` 匿名（code -101
+  未登入）仍回 `wbi_img` 金鑰；自寫 WBI 簽名搜尋影片（初音ミク
+  1000 筆／50 頁）、直播（歌回 402 筆，live_room 含房間／人氣／
+  分類）、番劇（凡人修仙传 ss28747）皆 code 0；日文番劇關鍵字
+  （葬送のフリーレン）與哆啦A梦回 0 筆（地區／版權目錄差異，
+  如實顯示零結果）；`wbi/view` BV1xx411c7mD 回標題／UP 主／
+  pages cid；`pgc/view/web/season` ss28747 回集數（ep733316 起）
+  與 payment tip、area_limit／is_preview 限制欄位；直播
+  `room/v1/Room/get_info` 房間 6 回直播中狀態；b23.tv 302
+  轉址正常；官方外鏈播放器與直播嵌入頁皆 HTTP 200。
+- 官方字幕：`x/player/wbi/v2` 匿名查詢多支影片與番劇集，
+  字幕軌皆為空陣列（需登入才回傳）——介面如實明示並引導
+  ReplayKit，不假裝有字幕；字幕軌／字幕檔解析與同步計時以
+  fixture 單元測試驗證，真機取得字幕軌的情況待有登入環境時
+  再驗（App 本身不做登入）。
+- Index-Translate 免費公開 API 低量實測（沙盒）：`GET /v1/models`
+  200（Index-Translate-2B／9B／35B-A3B）；`POST /v1/chat/completions`
+  免金鑰日→繁中、英→繁中 2/2 成功，各約 7～8 秒（延遲偏高，
+  聊天即時翻譯可能跟不上，字幕逐句較合適）。非 SLA，穩定性
+  未長期驗證，故只做可選範本、失敗退回既有後端。
+- 單元測試新增 `AITranslatorTests/BilibiliCoreTests.swift`
+  （連結解析／WBI 向量／搜尋與資訊 fixture／字幕／計時校正／
+  錯誤分類），CI 模擬器執行。真 iPhone 播放、彈幕開關實際
+  效果、直播嵌入、字幕疊加觀感、搜尋手感待真機實測
+  （未簽章版不能裝真 iPhone）。
 
 ## 驗證狀態（v0.3.0）
 

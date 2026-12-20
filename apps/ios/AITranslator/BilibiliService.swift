@@ -1,0 +1,266 @@
+import Foundation
+
+// 愛翻譯 iOS v0.4.0 — Bilibili 連線服務（免登入）。
+// 自寫最小 WBI 簽名搜尋（影片／直播／番劇，排序／分頁）、b23 短
+// 連結轉址解析、影片／番劇／直播公開資訊、官方 CC／AI 字幕軌
+// （匿名可取得時才有；需登入時如實回空＋介面明示）。
+// 安全邊界：ephemeral session 不存不送 Cookie、不讀 WKWebView
+// Cookie、不要求 SESSDATA、不偽造瀏覽器指紋（不產生假 buvid）；
+// 412／風控如實 throw 白話訊息＋呼叫端給搜尋頁備援，不假結果。
+// 快取：搜尋結果 5 分鐘、WBI 金鑰 30 分鐘；限流：請求間隔至少
+// 1.2 秒，避免觸發風控。
+
+@MainActor
+public final class BilibiliService {
+    public static let shared = BilibiliService()
+
+    private let session: URLSession
+    private var mixinCache: (key: String, at: Date)?
+    private var searchCache: [String: (at: Date, page: SearchPage,
+                                       numPages: Int)] = [:]
+    private var lastRequestAt: Date?
+
+    private static let userAgent =
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
+        + "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 "
+        + "Mobile/15E148 Safari/604.1"
+
+    public init() {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.httpCookieAcceptPolicy = .never
+        config.timeoutIntervalForRequest = 20
+        session = URLSession(configuration: config)
+    }
+
+    // ---------- 搜尋 ----------
+    // 回傳 (page, 總頁數, 來源說明)；page.continuation 為下一頁頁碼。
+    public func search(keyword: String, typeIdx: Int, sortIdx: Int,
+                       page: Int)
+        async throws -> (page: SearchPage, numPages: Int, source: String) {
+        let cacheKey = "\(typeIdx)|\(sortIdx)|\(page)|\(keyword)"
+        if let hit = searchCache[cacheKey],
+           Date().timeIntervalSince(hit.at) < 300 {
+            return (hit.page, hit.numPages,
+                    "Bilibili 免登入搜尋（快取，5 分鐘內）")
+        }
+
+        let mixin = try await wbiMixin()
+        var params: [(String, String)] = [
+            ("search_type", BilibiliCore.searchType(typeIdx)),
+            ("keyword", keyword),
+            ("page", String(max(1, page))),
+        ]
+        if let order = BilibiliCore.searchOrder(typeIdx: typeIdx,
+                                                sortIdx: sortIdx) {
+            params.append(("order", order))
+        }
+        let url = BilibiliCore.signedURL(
+            base: "https://api.bilibili.com/x/web-interface/wbi/search/type",
+            params: params, mixin: mixin,
+            wts: Int64(Date().timeIntervalSince1970))
+        let root = try await getJSON(url, referer: "https://search.bilibili.com/")
+        let parsed = BilibiliCore.parseSearch(root, typeIdx: typeIdx)
+        var searchPage = SearchPage()
+        searchPage.results = parsed.results
+        if page < parsed.numPages {
+            searchPage.continuation = String(page + 1)
+        }
+        searchCache[cacheKey] = (Date(), searchPage, parsed.numPages)
+        if searchCache.count > 40 {
+            searchCache.removeAll()
+            searchCache[cacheKey] = (Date(), searchPage, parsed.numPages)
+        }
+        let typeName = ["影片", "直播", "番劇"][min(max(typeIdx, 0), 2)]
+        var source = "Bilibili 免登入搜尋（\(typeName)，WBI 簽名）"
+        if typeIdx != 0 && sortIdx != 0 {
+            source += "；直播／番劇官方搜尋不支援排序參數，已用預設排序"
+        }
+        return (searchPage, parsed.numPages, source)
+    }
+
+    // ---------- 短連結 ----------
+    // 跟隨 b23.tv 轉址取得最終 URL（不送 Cookie）。
+    public func resolveShortLink(_ urlString: String) async throws -> String {
+        guard let url = URL(string: urlString) else {
+            throw TranslationError.network("短連結格式不正確：\(urlString)")
+        }
+        try await throttle()
+        var req = URLRequest(url: url)
+        req.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+        do {
+            let (_, response) = try await session.data(for: req)
+            if let final = response.url?.absoluteString,
+               final != urlString {
+                return final
+            }
+            throw TranslationError.network(
+                "短連結沒有轉址到影片頁，請確認連結是否正確，"
+                + "或在官方 App 複製完整連結再貼。")
+        } catch let e as TranslationError {
+            throw e
+        } catch {
+            throw TranslationError.network(
+                "短連結解析失敗：\(error.localizedDescription)")
+        }
+    }
+
+    // ---------- 公開資訊 ----------
+    public func videoInfo(bvid: String?, aid: Int64?)
+        async throws -> BilibiliCore.BiliVideoInfo {
+        let mixin = try await wbiMixin()
+        var params: [(String, String)] = []
+        if let bvid = bvid { params.append(("bvid", bvid)) }
+        else if let aid = aid { params.append(("aid", String(aid))) }
+        let url = BilibiliCore.signedURL(
+            base: "https://api.bilibili.com/x/web-interface/wbi/view",
+            params: params, mixin: mixin,
+            wts: Int64(Date().timeIntervalSince1970))
+        let root = try await getJSON(
+            url, referer: "https://www.bilibili.com/")
+        guard let info = BilibiliCore.parseView(root) else {
+            throw TranslationError.network(
+                "影片資訊解析失敗（格式可能已變），播放器仍可嘗試播放。")
+        }
+        return info
+    }
+
+    public func seasonInfo(seasonId: Int64?, episodeId: Int64?)
+        async throws -> BilibiliCore.BiliSeasonInfo {
+        var url = "https://api.bilibili.com/pgc/view/web/season?"
+        if let episodeId = episodeId {
+            url += "ep_id=\(episodeId)"
+        } else {
+            url += "season_id=\(seasonId ?? 0)"
+        }
+        let root = try await getJSON(
+            url, referer: "https://www.bilibili.com/bangumi/")
+        guard let info = BilibiliCore.parseSeason(root) else {
+            throw TranslationError.network(
+                "番劇資訊解析失敗（格式可能已變，或此番劇需登入／地區限制）。")
+        }
+        return info
+    }
+
+    public func liveInfo(roomId: Int64)
+        async throws -> BilibiliCore.BiliLiveInfo {
+        let url = "https://api.live.bilibili.com/room/v1/Room/get_info"
+            + "?room_id=\(roomId)"
+        let root = try await getJSON(
+            url, referer: "https://live.bilibili.com/\(roomId)")
+        guard let info = BilibiliCore.parseLiveInfo(root) else {
+            throw TranslationError.network(
+                "直播房間資訊解析失敗（房間可能不存在）。")
+        }
+        return info
+    }
+
+    // ---------- 官方字幕 ----------
+    // 匿名可取得時回傳軌道；需登入時多半回空陣列（呼叫端明示，
+    // 不要求貼 SESSDATA、不讀 Cookie）。
+    public func subtitleTracks(bvid: String, cid: Int64)
+        async throws -> [BilibiliCore.SubtitleTrack] {
+        let mixin = try await wbiMixin()
+        let url = BilibiliCore.signedURL(
+            base: "https://api.bilibili.com/x/player/wbi/v2",
+            params: [("bvid", bvid), ("cid", String(cid))],
+            mixin: mixin, wts: Int64(Date().timeIntervalSince1970))
+        let root = try await getJSON(
+            url, referer: "https://www.bilibili.com/video/\(bvid)")
+        return BilibiliCore.parseSubtitleTracks(root)
+    }
+
+    public func subtitleCues(url: String)
+        async throws -> [BilibiliCore.SubtitleCue] {
+        let root = try await getJSON(
+            url, referer: "https://www.bilibili.com/")
+        let cues = BilibiliCore.parseSubtitleBody(root)
+        if cues.isEmpty {
+            throw TranslationError.network(
+                "字幕檔解析不到內容（格式可能已變）。")
+        }
+        return cues
+    }
+
+    // ---------- 內部 ----------
+    private func wbiMixin() async throws -> String {
+        if let cached = mixinCache,
+           Date().timeIntervalSince(cached.at) < 1800 {
+            return cached.key
+        }
+        // nav 匿名回 code -101（未登入）但仍附 wbi_img 金鑰；
+        // 這裡只取金鑰，不把 -101 當錯誤。
+        let root = try await getJSON(
+            "https://api.bilibili.com/x/web-interface/nav",
+            referer: "https://www.bilibili.com/", allowApiError: true)
+        let wbi = (root?["data"] as? [String: Any])?["wbi_img"]
+            as? [String: Any]
+        let imgKey = BilibiliCore.wbiKey(
+            fromURL: (wbi?["img_url"] as? String) ?? "")
+        let subKey = BilibiliCore.wbiKey(
+            fromURL: (wbi?["sub_url"] as? String) ?? "")
+        let mixin = BilibiliCore.mixinKey(imgKey: imgKey, subKey: subKey)
+        if mixin.isEmpty {
+            throw TranslationError.network(
+                "取得 Bilibili WBI 金鑰失敗（nav 未回 wbi_img），"
+                + "搜尋暫時不可用；可按「開平台搜尋」備援。")
+        }
+        mixinCache = (mixin, Date())
+        return mixin
+    }
+
+    private func throttle() async throws {
+        let now = Date()
+        var wait: TimeInterval = 0
+        if let last = lastRequestAt {
+            wait = max(0, 1.2 - now.timeIntervalSince(last))
+        }
+        lastRequestAt = now.addingTimeInterval(wait)
+        if wait > 0 {
+            try await Task.sleep(
+                nanoseconds: UInt64(wait * 1_000_000_000))
+        }
+    }
+
+    private func getJSON(_ urlString: String, referer: String,
+                         allowApiError: Bool = false)
+        async throws -> [String: Any]? {
+        guard let url = URL(string: urlString) else {
+            throw TranslationError.network("網址格式不正確。")
+        }
+        try await throttle()
+        var req = URLRequest(url: url)
+        req.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue(referer, forHTTPHeaderField: "Referer")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: req)
+        } catch {
+            throw TranslationError.network(
+                "連不上 Bilibili：\(error.localizedDescription)")
+        }
+        let httpCode = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let root = LiveChatCore.parseJSON(data)
+        let apiCode = (root?["code"] as? NSNumber)?.intValue
+        let message = (root?["message"] as? String)
+            ?? (root?["msg"] as? String) ?? ""
+        if httpCode == 412 || apiCode == -352 || apiCode == -412 {
+            // 風控：清金鑰快取，下次重取；不重試轟炸、不偽造指紋。
+            mixinCache = nil
+            throw TranslationError.network(BilibiliCore.classifyError(
+                httpCode: httpCode, apiCode: apiCode, message: message))
+        }
+        if httpCode != 200 {
+            throw TranslationError.network(BilibiliCore.classifyError(
+                httpCode: httpCode, apiCode: apiCode, message: message))
+        }
+        if !allowApiError, let code = apiCode, code != 0 {
+            throw TranslationError.network(BilibiliCore.classifyError(
+                httpCode: httpCode, apiCode: code, message: message))
+        }
+        return root
+    }
+}

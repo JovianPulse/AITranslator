@@ -81,12 +81,17 @@ public enum BackendType: String, CaseIterable {
     case none
     case openAICompatible
     case windowsLocal
+    // v0.4.0 可選範本（非預設）：Bilibili Index-Translate 免費
+    // 公開 API，免金鑰、非 SLA、文字送 Bilibili，失敗退回既有後端。
+    case indexTranslate
 
     public var label: String {
         switch self {
         case .none: return "未設定（只顯示原文）"
         case .openAICompatible: return "OpenAI 相容端點"
         case .windowsLocal: return "Windows 本地版（區網）"
+        case .indexTranslate:
+            return "Bilibili Index-Translate（免費公開 API）"
         }
     }
 }
@@ -184,6 +189,17 @@ public final class SettingsStore: ObservableObject {
         didSet { UserDefaults.standard.set(searchCollapsed,
                                            forKey: "searchCollapsed") }
     }
+    // v0.4.0 Bilibili：彈幕開關（官方外鏈播放器 danmaku 參數，
+    // 偏好記住）、搜尋類型（0 影片／1 直播／2 番劇）。
+    // searchPlatformIdx：0 YouTube／1 Twitch／2 Bilibili。
+    @Published public var biliDanmaku: Bool {
+        didSet { UserDefaults.standard.set(biliDanmaku,
+                                           forKey: "biliDanmaku") }
+    }
+    @Published public var biliSearchTypeIdx: Int {
+        didSet { UserDefaults.standard.set(biliSearchTypeIdx,
+                                           forKey: "biliSearchTypeIdx") }
+    }
 
     public init() {
         let d = UserDefaults.standard
@@ -217,6 +233,8 @@ public final class SettingsStore: ObservableObject {
         replayFollow = d.object(forKey: "chatReplayFollow") as? Bool ?? true
         subtitleVisible = d.object(forKey: "subtitleVisible") as? Bool ?? true
         searchCollapsed = d.object(forKey: "searchCollapsed") as? Bool ?? true
+        biliDanmaku = d.object(forKey: "biliDanmaku") as? Bool ?? true
+        biliSearchTypeIdx = d.object(forKey: "biliSearchTypeIdx") as? Int ?? 0
     }
 
     // 字幕開關標籤（與 Android/Windows/空間版一致）
@@ -235,6 +253,8 @@ public final class SettingsStore: ObservableObject {
                 && !model.trimmingCharacters(in: .whitespaces).isEmpty
         case .windowsLocal:
             return !windowsURL.trimmingCharacters(in: .whitespaces).isEmpty
+        case .indexTranslate:
+            return true   // 免金鑰公開 API，預填 base URL 與模型
         }
     }
 
@@ -248,6 +268,10 @@ public final class SettingsStore: ObservableObject {
         case .windowsLocal:
             return hasBackend ? "翻譯後端：Windows 本地版區網端點"
                 : "Windows 本地版位址未填：目前只顯示原文。"
+        case .indexTranslate:
+            return "翻譯後端：Bilibili Index-Translate 免費公開 API"
+                + "（\(BilibiliCore.indexTranslateModel)，免金鑰、非 SLA、"
+                + "文字會送 Bilibili，失敗退回既有後端）。"
         }
     }
 }
@@ -293,12 +317,44 @@ public struct TranslationService {
             return try await translateOpenAI(text, target: target)
         case .windowsLocal:
             return try await translateWindows(text, sourceLang: sourceLang, target: target)
+        case .indexTranslate:
+            do {
+                return try await translateOpenAI(
+                    text, target: target,
+                    baseOverride: BilibiliCore.indexTranslateBaseURL,
+                    modelOverride: BilibiliCore.indexTranslateModel,
+                    useKey: false)
+            } catch {
+                // 失敗退回既有後端（有設定時），不假裝成功
+                let firstError = error
+                if !settings.endpoint.trimmingCharacters(
+                        in: .whitespaces).isEmpty
+                    && !settings.model.trimmingCharacters(
+                        in: .whitespaces).isEmpty {
+                    return try await translateOpenAI(text, target: target)
+                }
+                if !settings.windowsURL.trimmingCharacters(
+                        in: .whitespaces).isEmpty {
+                    return try await translateWindows(
+                        text, sourceLang: sourceLang, target: target)
+                }
+                throw firstError
+            }
         }
     }
 
-    private func translateOpenAI(_ text: String, target: String) async throws -> String {
-        guard settings.hasBackend else { throw TranslationError.noBackend }
-        var base = settings.endpoint.trimmingCharacters(in: .whitespaces)
+    private func translateOpenAI(_ text: String, target: String,
+                                 baseOverride: String? = nil,
+                                 modelOverride: String? = nil,
+                                 useKey: Bool = true)
+        async throws -> String {
+        if baseOverride == nil {
+            guard settings.hasBackend else {
+                throw TranslationError.noBackend
+            }
+        }
+        var base = (baseOverride ?? settings.endpoint)
+            .trimmingCharacters(in: .whitespaces)
         while base.hasSuffix("/") { base.removeLast() }
         let urlString = base.hasSuffix("/chat/completions") ? base : base + "/chat/completions"
         guard let url = URL(string: urlString) else { throw TranslationError.badURL }
@@ -306,11 +362,11 @@ public struct TranslationService {
         req.httpMethod = "POST"
         req.timeoutInterval = 30
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        if !settings.apiKey.isEmpty {
+        if useKey && !settings.apiKey.isEmpty {
             req.setValue("Bearer \(settings.apiKey)", forHTTPHeaderField: "Authorization")
         }
         let body: [String: Any] = [
-            "model": settings.model,
+            "model": modelOverride ?? settings.model,
             "temperature": 0.2,
             "messages": [
                 ["role": "system",
@@ -1277,10 +1333,16 @@ public struct SearchService {
 
     public static func platformSearchURL(platformIdx: Int,
                                          keyword: String) -> String {
-        platformIdx == 1
-            ? "https://www.twitch.tv/search?term=" + ChatAuthCore.enc(keyword)
-            : "https://www.youtube.com/results?search_query="
+        switch platformIdx {
+        case 1:
+            return "https://www.twitch.tv/search?term="
                 + ChatAuthCore.enc(keyword)
+        case 2:
+            return BilibiliCore.platformSearchURL(keyword: keyword)
+        default:
+            return "https://www.youtube.com/results?search_query="
+                + ChatAuthCore.enc(keyword)
+        }
     }
 }
 

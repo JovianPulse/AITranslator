@@ -43,6 +43,7 @@ public enum ChatKind: Equatable {
     case replay
     case none
     case twitch
+    case bilibili   // v0.4.0：彈幕在官方播放器內，App 不另連聊天
 
     public var label: String {
         switch self {
@@ -50,6 +51,7 @@ public enum ChatKind: Equatable {
         case .replay: return "直播存檔・聊天重播"
         case .none: return "此影片沒有聊天室"
         case .twitch: return "Twitch 直播聊天"
+        case .bilibili: return "Bilibili（彈幕在播放器內）"
         case .unknown: return "聊天狀態確認中"
         }
     }

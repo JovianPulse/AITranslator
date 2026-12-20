@@ -1,6 +1,7 @@
-# 愛翻譯 iOS 原型 v0.3.0 — XcodeGen 專案定義。
+# 愛翻譯 iOS 原型 v0.4.0 — XcodeGen 專案定義。
 # CI（macos runner）以 `xcodegen generate` 產生 AITranslator.xcodeproj 後建置；
 # 本機開發同樣先裝 XcodeGen 再 generate。未簽章建置見 .github/workflows/ios.yml。
+# v0.4.0 新增 Bilibili（官方外鏈播放器／WBI 搜尋／官方字幕軌）；
 # v0.3.0 新增 BroadcastExtension（ReplayKit 系統音訊骨架）與 SharedAudio
 # 共用 ring buffer；真機廣播流程需簽章＋iPhone，未驗證。
 name: AITranslator
@@ -36,6 +37,7 @@ targets:
         LSApplicationQueriesSchemes:
           - youtube
           - twitch
+          - bilibili
     entitlements:
       path: AITranslator/AITranslator.entitlements
       properties:
@@ -47,8 +49,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.ailivetranslate.app
-        MARKETING_VERSION: "0.3.0"
-        CURRENT_PROJECT_VERSION: "5"
+        MARKETING_VERSION: "0.4.0"
+        CURRENT_PROJECT_VERSION: "6"
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: ""
@@ -76,8 +78,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.ailivetranslate.app.broadcast
-        MARKETING_VERSION: "0.3.0"
-        CURRENT_PROJECT_VERSION: "5"
+        MARKETING_VERSION: "0.4.0"
+        CURRENT_PROJECT_VERSION: "6"
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1,2"
         SKIP_INSTALL: YES

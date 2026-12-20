@@ -4,7 +4,15 @@ import Vision
 import PhotosUI
 import UIKit
 
-// 愛翻譯 iOS 原型 v0.3.0 — 繁體中文介面，四入口順序：
+// 愛翻譯 iOS 原型 v0.4.0 — 繁體中文介面，四入口順序：
+// v0.4.0 新增 Bilibili：BV／av／b23 短連結／多 P／ep／ss／直播房間
+// 解析（含分享文字）、WKWebView 官方外鏈播放器＋官方直播嵌入、
+// 彈幕開關、免登入 WBI 簽名搜尋（影片／直播／番劇，排序／下一頁／
+// 歷史，412 明示＋搜尋頁備援）、官方 CC／AI 字幕軌匿名可取得時
+// 解析翻譯同步（需登入時明示，不貼 SESSDATA、不讀 Cookie），
+// 無字幕用既有 ReplayKit 系統音訊／Apple Speech 路徑。官方外鏈
+// 播放器無可靠進度 postMessage，字幕用可校正計時並明示；
+// WKWebView 系統全螢幕不能疊加的既有限制照舊明示。
 // v0.3.0 新增 ReplayKit 系統音訊骨架（Broadcast Extension 擷取
 // .audioApp→App Group ring buffer→Apple Speech 辨識→既有翻譯後端；
 // 使用者手動系統面板啟動、錄製指示、DRM/通話靜音明講；真機廣播
@@ -173,6 +181,20 @@ final class ChatViewModel: ObservableObject {
         connection.startTwitch(channel: channel)
     }
 
+    // v0.4.0 Bilibili：彈幕在官方播放器內顯示，App 不另連聊天室、
+    // 不實作彈幕發送（需登入）；面板如實說明，不留空白。
+    func showBilibili() {
+        connection.stop()
+        messages = []
+        droppedCount = 0
+        msgsPerMinute = 0
+        kind = .bilibili
+        status = "Bilibili 彈幕在上方官方播放器內（可用彈幕開關）；"
+            + "App 不另連聊天室，也不實作彈幕發送（需登入，"
+            + "App 不做主站 Cookie 登入）。翻譯字幕見播放器下方區塊，"
+            + "無官方字幕時用系統音訊字幕（ReplayKit）。"
+    }
+
     func reconnect() {
         if let id = currentVideoId {
             startYouTube(videoId: id)
@@ -320,6 +342,21 @@ final class PlayerBridge {
         }
         return nil
     }
+
+    // Bilibili 官方外鏈播放器查證：player.html 未提供可靠的進度
+    // postMessage 協定（不像 YouTube IFrame infoDelivery）。這裡
+    // 被動收集任何帶 currentTime 的訊息供介面顯示／一鍵校正，
+    // 沒有訊息時回 nil，字幕改用可校正計時，不假裝自動同步。
+    func biliReportedTimeSeconds() async -> Double? {
+        guard let webView = webView else { return nil }
+        let result = try? await webView.evaluateJavaScript(
+            "(function(){var b=window.__ailiveBili;return b?b.time:-1;})()")
+        if let n = result as? NSNumber {
+            let v = n.doubleValue
+            return v >= 0 ? v : nil
+        }
+        return nil
+    }
 }
 
 struct WebEmbedView: UIViewRepresentable {
@@ -351,12 +388,17 @@ struct WebEmbedView: UIViewRepresentable {
     }
 }
 
-func embedHTML(youtubeId: String?, twitchChannel: String?) -> String? {
+func embedHTML(youtubeId: String?, twitchChannel: String?,
+               biliSrc: String? = nil) -> String? {
     let src: String
     if let id = youtubeId {
         src = "https://www.youtube.com/embed/\(id)?playsinline=1&rel=0&enablejsapi=1"
     } else if let ch = twitchChannel {
         src = "https://player.twitch.tv/?channel=\(ch)&parent=localhost&muted=false"
+    } else if let bili = biliSrc {
+        // Bilibili 官方外鏈播放器／官方直播嵌入頁（地區／會員／
+        // 付費由官方播放器如實顯示，App 不繞過）
+        src = bili
     } else {
         return nil
     }
@@ -372,6 +414,18 @@ func embedHTML(youtubeId: String?, twitchChannel: String?) -> String? {
     setInterval(function(){var f=document.getElementById('yt');
     if(f&&f.contentWindow)f.contentWindow.postMessage(
     JSON.stringify({event:'listening',id:1}),'*');},2000);
+    window.__ailiveBili={time:-1};
+    window.addEventListener('message',function(e){try{
+    var d=typeof e.data==='string'?JSON.parse(e.data):e.data;
+    if(!d)return;
+    var t=null;
+    if(typeof d.currentTime==='number')t=d.currentTime;
+    else if(d.data&&typeof d.data.currentTime==='number')
+    t=d.data.currentTime;
+    else if(d.info&&typeof d.info.currentTime==='number')
+    t=d.info.currentTime;
+    if(t!==null&&t>=0)window.__ailiveBili.time=t;
+    }catch(err){}});
     """
     return """
     <!DOCTYPE html><html><head><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -380,6 +434,219 @@ func embedHTML(youtubeId: String?, twitchChannel: String?) -> String? {
     <script>\(script)</script></body></html>
     """
 }
+
+// ---------- Bilibili 官方字幕翻譯同步 ----------
+// 官方 CC／AI 字幕軌匿名可取得時解析＋翻譯＋同步顯示；需登入時
+// 如實明示（不要求貼 SESSDATA、不讀 Cookie），無字幕改用既有
+// ReplayKit 系統音訊／Apple Speech 路徑（下方區塊）。
+// 進度同步：官方外鏈播放器無可靠 postMessage 進度，用可校正計時
+// （開始同步／±1／±5 秒／暫停繼續），介面明示，不假裝自動同步。
+@MainActor
+final class BiliSubtitleViewModel: ObservableObject {
+    @Published var status: String = ""
+    @Published var tracks: [BilibiliCore.SubtitleTrack] = []
+    @Published var selectedTrackId: String = ""
+    @Published var cueCount: Int = 0
+    @Published var currentOriginal: String = ""
+    @Published var currentTranslated: String = ""
+    @Published var clockText: String = "0:00"
+    @Published var clockRunning: Bool = false
+    @Published var clockStarted: Bool = false
+    @Published var reportedTimeText: String?
+
+    private var cues: [BilibiliCore.SubtitleCue] = []
+    private var clock = BilibiliCore.SubtitleClock()
+    private var settings: SettingsStore?
+    private var translations: [String: String] = [:]
+    private var translating: Set<String> = []
+    private var loadGeneration = 0
+
+    func configure(settings: SettingsStore) {
+        self.settings = settings
+    }
+
+    func reset(note: String = "") {
+        loadGeneration += 1
+        tracks = []
+        selectedTrackId = ""
+        cues = []
+        cueCount = 0
+        currentOriginal = ""
+        currentTranslated = ""
+        clock = BilibiliCore.SubtitleClock()
+        clockText = "0:00"
+        clockRunning = false
+        clockStarted = false
+        reportedTimeText = nil
+        status = note
+    }
+
+    func loadTracks(bvid: String, cid: Int64) {
+        reset(note: "查詢官方 CC／AI 字幕軌中（免登入）…")
+        let gen = loadGeneration
+        Task {
+            do {
+                let found = try await BilibiliService.shared
+                    .subtitleTracks(bvid: bvid, cid: cid)
+                guard gen == loadGeneration else { return }
+                if found.isEmpty {
+                    status = "官方字幕軌匿名取得不到（Bilibili 多半需登入"
+                        + "才回傳 CC／AI 字幕軌）。App 不要求貼 SESSDATA、"
+                        + "不讀 Cookie；請用下方「系統音訊字幕（ReplayKit）」"
+                        + "擷取播放聲音辨識翻譯，或在官方播放器內開字幕看原文。"
+                    return
+                }
+                tracks = found
+                // 優先中文軌，其次第一軌
+                let preferred = found.first {
+                    $0.lan.lowercased().hasPrefix("zh")
+                } ?? found[0]
+                status = "取得 \(found.count) 條官方字幕軌，載入「"
+                    + preferred.label + "」中…"
+                select(track: preferred)
+            } catch {
+                guard gen == loadGeneration else { return }
+                let msg = (error as? LocalizedError)?.errorDescription
+                    ?? error.localizedDescription
+                status = "官方字幕軌查詢失敗：\(msg)"
+                    + "可改用下方系統音訊字幕（ReplayKit）。"
+            }
+        }
+    }
+
+    func select(track: BilibiliCore.SubtitleTrack) {
+        selectedTrackId = track.id
+        cues = []
+        cueCount = 0
+        currentOriginal = ""
+        currentTranslated = ""
+        clock = BilibiliCore.SubtitleClock()
+        clockStarted = false
+        clockRunning = false
+        clockText = "0:00"
+        let gen = loadGeneration
+        Task {
+            do {
+                let loaded = try await BilibiliService.shared
+                    .subtitleCues(url: track.url)
+                guard gen == loadGeneration else { return }
+                cues = loaded
+                cueCount = loaded.count
+                status = "官方字幕「\(track.label)」共 \(loaded.count) 句。"
+                    + "按播放器播放的同時按「開始同步」，譯文會跟著顯示；"
+                    + "不同步時用 ±1／±5 秒校正（官方外鏈播放器不回報"
+                    + "可靠進度，無法自動同步）。"
+            } catch {
+                guard gen == loadGeneration else { return }
+                let msg = (error as? LocalizedError)?.errorDescription
+                    ?? error.localizedDescription
+                status = "字幕內容載入失敗：\(msg)"
+                    + "可改用下方系統音訊字幕（ReplayKit）。"
+            }
+        }
+    }
+
+    func startSync() {
+        clock.start(from: 0, at: Date())
+        syncClockState()
+        tick()
+    }
+
+    func togglePause() {
+        if clock.running {
+            clock.pause(at: Date())
+        } else if clock.started {
+            clock.resume(at: Date())
+        } else {
+            clock.start(from: 0, at: Date())
+        }
+        syncClockState()
+        tick()
+    }
+
+    func nudge(_ delta: Double) {
+        if !clock.started { clock.start(from: 0, at: Date()) }
+        clock.nudge(delta, at: Date())
+        syncClockState()
+        tick()
+    }
+
+    func calibrate(to seconds: Double) {
+        clock.calibrate(to: seconds, at: Date())
+        if !clock.running { clock.resume(at: Date()) }
+        syncClockState()
+        tick()
+    }
+
+    private func syncClockState() {
+        clockRunning = clock.running
+        clockStarted = clock.started
+    }
+
+    // 每 0.5 秒由影片頁呼叫：更新目前句＋預翻下一句。
+    func tick(reportedTime: Double? = nil) {
+        if let reported = reportedTime {
+            reportedTimeText = "播放器回報進度 "
+                + BilibiliCore.formatClock(reported)
+                + "（未驗證可靠，可按「用回報進度校正」）"
+            lastReportedTime = reported
+        }
+        let now = Date()
+        let t = clock.time(at: now)
+        clockText = BilibiliCore.formatClock(t)
+        guard !cues.isEmpty else { return }
+        let cue = BilibiliCore.cue(at: t, in: cues)
+        let original = cue?.content ?? ""
+        if original != currentOriginal {
+            currentOriginal = original
+            currentTranslated = translations[original] ?? ""
+            if !original.isEmpty { translate(original) }
+        } else if currentTranslated.isEmpty,
+                  let cached = translations[original] {
+            currentTranslated = cached
+        }
+        // 預翻下一句，減少切換延遲
+        if let cue = cue,
+           let idx = cues.firstIndex(of: cue), idx + 1 < cues.count {
+            translate(cues[idx + 1].content)
+        }
+    }
+
+    private(set) var lastReportedTime: Double?
+
+    private func translate(_ text: String) {
+        guard let settings = settings, !text.isEmpty,
+              translations[text] == nil,
+              !translating.contains(text) else { return }
+        // 已是目標語言（繁中）只顯示原文；簡體走本地轉繁體
+        let lang = LiveChatCore.detectLang(text)
+        if settings.targetLang == "zh-TW"
+            && (lang == "zh-TW" || lang == "zh") {
+            translations[text] = text
+            if currentOriginal == text { currentTranslated = text }
+            return
+        }
+        translating.insert(text)
+        let service = TranslationService(settings: settings)
+        Task {
+            do {
+                let out = try await service.translate(
+                    text, sourceLang: lang,
+                    targetLang: settings.targetLang)
+                translations[text] = out
+                if currentOriginal == text { currentTranslated = out }
+            } catch {
+                if currentOriginal == text && currentTranslated.isEmpty {
+                    status = "字幕翻譯失敗，只顯示原文："
+                        + ((error as? LocalizedError)?.errorDescription
+                           ?? error.localizedDescription)
+                }
+            }
+            translating.remove(text)
+        }
+    }
+}
+
 
 struct VideoView: View {
     @EnvironmentObject var settings: SettingsStore
@@ -390,6 +657,18 @@ struct VideoView: View {
     @State private var embed: String?
     @State private var loadedYtId: String?
     @State private var loadedTwitchChannel: String?
+    // v0.4.0 Bilibili 狀態
+    @StateObject private var biliSubs = BiliSubtitleViewModel()
+    @State private var biliLink: BiliLink?
+    @State private var biliTitle: String = ""
+    @State private var biliInfoText: String = ""
+    @State private var biliPages: [BilibiliCore.BiliPage] = []
+    @State private var biliEpisodes: [BilibiliCore.BiliEpisode] = []
+    @State private var biliBvid: String?
+    @State private var biliAid: Int64?
+    @State private var biliCid: Int64?
+    @State private var biliPage: Int = 1
+    @State private var biliEpId: Int64?
     @State private var errorText: String?
     @State private var bridge = PlayerBridge()
     @State private var showWizard: String?
@@ -423,7 +702,10 @@ struct VideoView: View {
                 }
             }
             .navigationTitle("影片翻譯")
-            .onAppear { chat.configure(settings: settings) }
+            .onAppear {
+                chat.configure(settings: settings)
+                biliSubs.configure(settings: settings)
+            }
             .task { await playerTimeLoop() }
             .sheet(item: Binding(
                 get: { showWizard.map { WizardPlatform(id: $0) } },
@@ -465,8 +747,11 @@ struct VideoView: View {
                 }
                 playerArea
                 playerControls
+                if biliLink != nil {
+                    biliSection
+                }
                 SystemAudioSection()
-                BoundaryNote(text: "影片字幕來源：下方系統音訊（ReplayKit，需簽章真 iPhone，未驗證）、播放器內官方字幕（CC）、聊天翻譯、麥克風語音翻譯，或 Windows 本地版。「字幕：開/關」控制 App 翻譯字幕疊加與系統音訊譯文，隱藏時聊天不受影響；官方字幕 App 無法代切。會員限定／私人聊天讀不到，不繞 DRM、會員或地區限制。")
+                BoundaryNote(text: "影片字幕來源：下方系統音訊（ReplayKit，需簽章真 iPhone，未驗證）、播放器內官方字幕（CC）、Bilibili 官方字幕軌（匿名可取得時）、聊天翻譯、麥克風語音翻譯，或 Windows 本地版。「字幕：開/關」控制 App 翻譯字幕疊加與系統音訊譯文，隱藏時聊天不受影響；官方字幕 App 無法代切。會員限定／私人聊天讀不到，不繞 DRM、會員、付費或地區限制。WKWebView 系統全螢幕由 iOS 接管、無法疊加翻譯字幕，請用橫向 App 內畫面。")
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if !settings.hasBackend {
                     Text(settings.backendDescription)
@@ -503,6 +788,17 @@ struct VideoView: View {
             }
             .buttonStyle(.bordered)
             .frame(minHeight: 44)
+            if biliLink != nil && !(biliLink?.isLive ?? false) {
+                Button(settings.biliDanmaku ? "彈幕：開" : "彈幕：關") {
+                    settings.biliDanmaku.toggle()
+                    refreshBiliEmbed()
+                }
+                .buttonStyle(.bordered)
+                .frame(minHeight: 44)
+                .accessibilityLabel(settings.biliDanmaku
+                                    ? "關閉 Bilibili 彈幕"
+                                    : "開啟 Bilibili 彈幕")
+            }
             Spacer()
             Text(settings.subtitleVisible
                  ? "翻譯字幕顯示中" : "翻譯字幕已隱藏（聊天不受影響）")
@@ -532,7 +828,8 @@ struct VideoView: View {
 
     private var linkRow: some View {
         HStack {
-            TextField("貼 YouTube／Twitch 直播連結", text: $link)
+            TextField("貼 YouTube／Twitch／Bilibili 連結（BV／b23／直播）",
+                      text: $link)
                 .textFieldStyle(.roundedBorder)
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
@@ -553,7 +850,7 @@ struct VideoView: View {
                     .aspectRatio(16.0 / 9.0, contentMode: .fit)
                     .background(Color.black)
             } else {
-                BoundaryNote(text: "貼上公開直播連結後按「載入」，或用下方搜尋找直播：以官方嵌入播放器播放，並自動連公開聊天室翻譯（免登入、免金鑰）。已結束直播／首播存檔會自動載入聊天重播。")
+                BoundaryNote(text: "貼上公開直播／影片連結後按「載入」，或用下方搜尋：YouTube／Twitch 以官方嵌入播放器播放並自動連公開聊天室翻譯；Bilibili（BV／av／b23 短連結／多 P／番劇 ep・ss／直播房間，分享文字也可）以官方外鏈播放器播放、彈幕可開關、官方字幕軌匿名可取得時翻譯同步。免登入、免金鑰。")
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .frame(minHeight: 120)
             }
@@ -563,6 +860,34 @@ struct VideoView: View {
             if settings.subtitleVisible && settings.overlayEnabled
                 && !chat.messages.isEmpty {
                 overlayChat
+            }
+            // Bilibili 翻譯字幕疊加（播放器底部；系統全螢幕無法疊加）
+            if biliLink != nil && settings.subtitleVisible
+                && !biliSubs.currentOriginal.isEmpty {
+                VStack {
+                    Spacer()
+                    VStack(spacing: 2) {
+                        if !biliSubs.currentTranslated.isEmpty
+                            && biliSubs.currentTranslated
+                                != biliSubs.currentOriginal {
+                            Text(biliSubs.currentTranslated)
+                                .font(.headline).bold()
+                                .foregroundColor(.white)
+                                .multilineTextAlignment(.center)
+                        }
+                        Text(biliSubs.currentOriginal)
+                            .font(.subheadline)
+                            .foregroundColor(.white.opacity(0.85))
+                            .multilineTextAlignment(.center)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Color.black.opacity(0.65))
+                    .cornerRadius(10)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 28)
+                }
+                .allowsHitTesting(false)
             }
             // v0.2.1 字幕開關：播放器左上角明顯按鈕（觸控≥44pt）
             VStack {
@@ -612,11 +937,327 @@ struct VideoView: View {
         return msg.original
     }
 
+    // ---------- Bilibili 區塊 ----------
+    private var biliSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(biliTitle.isEmpty
+                 ? (biliLink?.label ?? "Bilibili")
+                 : biliTitle)
+                .font(.headline)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if !biliInfoText.isEmpty {
+                Text(biliInfoText).font(.footnote)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if biliPages.count > 1 {
+                Text("分 P（共 \(biliPages.count) P）：")
+                    .font(.caption).foregroundColor(.secondary)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(biliPages) { page in
+                            Button(page.part.isEmpty
+                                   ? "P\(page.page)"
+                                   : "P\(page.page) \(page.part)") {
+                                selectBiliPage(page)
+                            }
+                            .font(.caption)
+                            .buttonStyle(.bordered)
+                            .tint(page.page == biliPage
+                                  ? .accentColor : .secondary)
+                            .frame(minHeight: 44)
+                        }
+                    }
+                }
+            }
+            if biliEpisodes.count > 1 {
+                Text("選集（共 \(biliEpisodes.count) 集）：")
+                    .font(.caption).foregroundColor(.secondary)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(biliEpisodes) { ep in
+                            Button(ep.badge.isEmpty
+                                   ? ep.title
+                                   : "\(ep.title)（\(ep.badge)）") {
+                                selectBiliEpisode(ep)
+                            }
+                            .font(.caption)
+                            .buttonStyle(.bordered)
+                            .tint(ep.epId == biliEpId
+                                  ? .accentColor : .secondary)
+                            .frame(minHeight: 44)
+                        }
+                    }
+                }
+            }
+            // 官方字幕翻譯同步
+            Text("📝 Bilibili 官方字幕翻譯").font(.subheadline).bold()
+            if !biliSubs.status.isEmpty {
+                Text(biliSubs.status).font(.footnote)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if biliSubs.tracks.count > 1 {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(biliSubs.tracks) { track in
+                            Button(track.label) {
+                                biliSubs.select(track: track)
+                            }
+                            .font(.caption)
+                            .buttonStyle(.bordered)
+                            .tint(track.id == biliSubs.selectedTrackId
+                                  ? .accentColor : .secondary)
+                            .frame(minHeight: 44)
+                        }
+                    }
+                }
+            }
+            if biliSubs.cueCount > 0 {
+                HStack(spacing: 8) {
+                    Button(biliSubs.clockStarted
+                           ? "重新同步（從 0:00）" : "開始同步") {
+                        biliSubs.startSync()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .frame(minHeight: 44)
+                    Button(biliSubs.clockRunning ? "暫停計時" : "繼續計時") {
+                        biliSubs.togglePause()
+                    }
+                    .buttonStyle(.bordered)
+                    .frame(minHeight: 44)
+                    Text("字幕時間 \(biliSubs.clockText)")
+                        .font(.caption).foregroundColor(.secondary)
+                    Spacer()
+                }
+                HStack(spacing: 8) {
+                    Text("校正：").font(.caption)
+                        .foregroundColor(.secondary)
+                    ForEach([-5.0, -1.0, 1.0, 5.0], id: \.self) { delta in
+                        Button(delta < 0
+                               ? "\(Int(delta)) 秒" : "+\(Int(delta)) 秒") {
+                            biliSubs.nudge(delta)
+                        }
+                        .font(.caption)
+                        .buttonStyle(.bordered)
+                        .frame(minWidth: 56, minHeight: 44)
+                    }
+                    Spacer()
+                }
+                if let reported = biliSubs.reportedTimeText {
+                    HStack(spacing: 8) {
+                        Text(reported).font(.caption)
+                            .foregroundColor(.secondary)
+                        Button("用回報進度校正") {
+                            if let t = biliSubs.lastReportedTime {
+                                biliSubs.calibrate(to: t)
+                            }
+                        }
+                        .font(.caption)
+                        .buttonStyle(.bordered)
+                        .frame(minHeight: 44)
+                    }
+                }
+                BoundaryNote(text: "同步方式：官方外鏈播放器不回報可靠播放進度（查證無 postMessage 進度協定），所以用可校正計時——按播放器播放的同時按「開始同步」，快慢了用 ±1／±5 秒校正，暫停影片時按「暫停計時」。譯文疊加在播放器底部（「字幕：開/關」控制）；WKWebView 系統全螢幕由 iOS 接管、無法疊加，請用橫向 App 內畫面。")
+            }
+            BoundaryNote(text: BilibiliCore.loginBoundaryNote)
+        }
+        .padding(10)
+        .background(Color.secondary.opacity(0.06))
+        .cornerRadius(12)
+    }
+
+    private func refreshBiliEmbed() {
+        guard let link = biliLink else { return }
+        if case .live(let roomId) = link {
+            embed = embedHTML(
+                youtubeId: nil, twitchChannel: nil,
+                biliSrc: BilibiliCore.liveEmbedURL(roomId: roomId))
+            return
+        }
+        if let src = BilibiliCore.embedURL(
+            bvid: biliBvid, aid: biliAid, cid: biliCid,
+            page: biliPage, danmaku: settings.biliDanmaku) {
+            embed = embedHTML(youtubeId: nil, twitchChannel: nil,
+                              biliSrc: src)
+        }
+    }
+
+    private func selectBiliPage(_ page: BilibiliCore.BiliPage) {
+        biliPage = page.page
+        biliCid = page.cid
+        refreshBiliEmbed()
+        if let bvid = biliBvid {
+            biliSubs.loadTracks(bvid: bvid, cid: page.cid)
+        }
+    }
+
+    private func selectBiliEpisode(_ ep: BilibiliCore.BiliEpisode) {
+        biliEpId = ep.epId
+        biliBvid = ep.bvid.isEmpty ? nil : ep.bvid
+        biliCid = ep.cid > 0 ? ep.cid : nil
+        biliPage = 1
+        biliTitle = ep.title
+        refreshBiliEmbed()
+        if let bvid = biliBvid, let cid = biliCid {
+            biliSubs.loadTracks(bvid: bvid, cid: cid)
+        } else {
+            biliSubs.reset(note: "此集沒有可用的影片 ID，官方字幕軌"
+                + "查詢不到；請用下方系統音訊字幕（ReplayKit）。")
+        }
+    }
+
+    private func loadBili(_ link: BiliLink) {
+        biliLink = link
+        biliTitle = ""
+        biliInfoText = ""
+        biliPages = []
+        biliEpisodes = []
+        biliBvid = nil
+        biliAid = nil
+        biliCid = nil
+        biliPage = 1
+        biliEpId = nil
+        loadedYtId = nil
+        loadedTwitchChannel = nil
+        chat.showBilibili()
+        biliSubs.configure(settings: settings)
+        switch link {
+        case .video(let bvid, let aid, let page):
+            biliBvid = bvid
+            biliAid = aid
+            biliPage = page
+            refreshBiliEmbed()
+            biliInfoText = "載入影片資訊中（免登入）…"
+            biliSubs.reset(note: "取得影片資訊後查詢官方字幕軌…")
+            Task {
+                do {
+                    let info = try await BilibiliService.shared
+                        .videoInfo(bvid: bvid, aid: aid)
+                    guard biliLink == link else { return }
+                    biliTitle = info.title
+                    biliBvid = info.bvid.isEmpty ? bvid : info.bvid
+                    biliAid = info.aid > 0 ? info.aid : aid
+                    biliPages = info.pages
+                    let selected = info.pages.first {
+                        $0.page == page
+                    } ?? info.pages.first
+                    if let selected = selected {
+                        biliPage = selected.page
+                        biliCid = selected.cid
+                    }
+                    var notes: [String] = []
+                    if !info.owner.isEmpty {
+                        notes.append("UP 主：\(info.owner)")
+                    }
+                    if info.pages.count > 1 {
+                        notes.append("共 \(info.pages.count) P")
+                    }
+                    if let pay = info.payNote { notes.append(pay) }
+                    biliInfoText = notes.joined(separator: "・")
+                    refreshBiliEmbed()
+                    if let bv = biliBvid, let cid = biliCid {
+                        biliSubs.loadTracks(bvid: bv, cid: cid)
+                    } else {
+                        biliSubs.reset(note: "查不到此影片的 cid，"
+                            + "官方字幕軌查詢不到；請用下方系統音訊"
+                            + "字幕（ReplayKit）。")
+                    }
+                } catch {
+                    guard biliLink == link else { return }
+                    let msg = (error as? LocalizedError)?
+                        .errorDescription ?? error.localizedDescription
+                    biliInfoText = "影片資訊取得失敗：\(msg)"
+                        + "播放器已載入，可直接按播放（地區／會員／"
+                        + "付費以官方播放器顯示為準）。"
+                    biliSubs.reset(note: "影片資訊失敗，官方字幕軌"
+                        + "查詢不到；請用下方系統音訊字幕（ReplayKit）。")
+                }
+            }
+        case .episode(let epId):
+            loadBiliSeason(seasonId: nil, episodeId: epId, link: link)
+        case .season(let seasonId):
+            loadBiliSeason(seasonId: seasonId, episodeId: nil, link: link)
+        case .live(let roomId):
+            refreshBiliEmbed()
+            biliInfoText = "載入直播房間資訊中（免登入）…"
+            biliSubs.reset(note: "直播沒有官方 CC 字幕軌；翻譯字幕"
+                + "請用下方「系統音訊字幕（ReplayKit）」擷取播放聲音"
+                + "辨識翻譯（需簽章真 iPhone，未驗證）。彈幕在官方"
+                + "直播播放器內顯示。")
+            Task {
+                do {
+                    let info = try await BilibiliService.shared
+                        .liveInfo(roomId: roomId)
+                    guard biliLink == link else { return }
+                    biliTitle = info.title
+                    var notes = [info.statusText]
+                    if info.online > 0 {
+                        notes.append("\(BilibiliCore.formatCount(info.online)) 人在看")
+                    }
+                    if !info.areaName.isEmpty {
+                        notes.append(info.areaName)
+                    }
+                    biliInfoText = notes.joined(separator: "・")
+                } catch {
+                    guard biliLink == link else { return }
+                    let msg = (error as? LocalizedError)?
+                        .errorDescription ?? error.localizedDescription
+                    biliInfoText = "直播資訊取得失敗：\(msg)"
+                        + "播放器已載入，可直接按播放。"
+                }
+            }
+        case .shortLink:
+            break   // load() 已先解析短連結，不會走到這裡
+        }
+    }
+
+    private func loadBiliSeason(seasonId: Int64?, episodeId: Int64?,
+                                link: BiliLink) {
+        embed = nil
+        biliInfoText = "載入番劇資訊中（免登入）…"
+        biliSubs.reset(note: "取得番劇集數後查詢官方字幕軌…")
+        Task {
+            do {
+                let info = try await BilibiliService.shared
+                    .seasonInfo(seasonId: seasonId, episodeId: episodeId)
+                guard biliLink == link else { return }
+                biliEpisodes = info.episodes
+                let selected = info.episodes.first {
+                    $0.epId == episodeId
+                } ?? info.episodes.first
+                var notes: [String] = []
+                if !info.title.isEmpty { notes.append(info.title) }
+                notes.append("共 \(info.episodes.count) 集")
+                if let restriction = info.restrictionNote {
+                    notes.append(restriction)
+                }
+                biliInfoText = notes.joined(separator: "・")
+                if let selected = selected {
+                    selectBiliEpisode(selected)
+                    if !info.title.isEmpty {
+                        biliTitle = "\(info.title)・\(selected.title)"
+                    }
+                } else {
+                    biliSubs.reset(note: "此番劇沒有可播放的集數"
+                        + "（可能需登入／地區限制／尚未開播），"
+                        + "App 不繞過。")
+                }
+            } catch {
+                guard biliLink == link else { return }
+                let msg = (error as? LocalizedError)?.errorDescription
+                    ?? error.localizedDescription
+                biliInfoText = "番劇資訊取得失敗：\(msg)"
+                biliSubs.reset(note: "番劇資訊失敗，無法載入播放器；"
+                    + "可開官方頁面確認地區／會員／付費狀態。")
+            }
+        }
+    }
+
+
     // ---------- 免金鑰搜尋 ----------
     private var searchSection: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("🔍 搜尋直播（免金鑰）").font(.headline)
+                Text("🔍 搜尋直播／影片（免金鑰）").font(.headline)
                 Spacer()
                 Button(settings.searchCollapsed ? "展開" : "收合") {
                     settings.searchCollapsed.toggle()
@@ -626,7 +1267,7 @@ struct VideoView: View {
             }
             if !settings.searchCollapsed {
                 HStack {
-                    TextField("輸入關鍵字，例：新聞直播、歌回、VALORANT",
+                    TextField("輸入關鍵字，例：新聞直播、歌回、初音ミク",
                               text: $searchKeyword)
                         .textFieldStyle(.roundedBorder)
                         .autocorrectionDisabled()
@@ -641,18 +1282,33 @@ struct VideoView: View {
                     Picker("平台", selection: $settings.searchPlatformIdx) {
                         Text("YouTube").tag(0)
                         Text("Twitch").tag(1)
+                        Text("Bilibili").tag(2)
                     }
                     .pickerStyle(.segmented)
-                    .frame(maxWidth: 180)
-                    Toggle("只看直播", isOn: $settings.searchLiveOnly)
-                        .fixedSize()
+                    if settings.searchPlatformIdx != 2 {
+                        Toggle("只看直播", isOn: $settings.searchLiveOnly)
+                            .fixedSize()
+                    }
                     Spacer()
+                }
+                if settings.searchPlatformIdx == 2 {
+                    Picker("Bilibili 類型",
+                           selection: $settings.biliSearchTypeIdx) {
+                        Text("影片").tag(0)
+                        Text("直播").tag(1)
+                        Text("番劇").tag(2)
+                    }
+                    .pickerStyle(.segmented)
                 }
                 HStack(spacing: 12) {
                     Picker("排序", selection: $settings.searchSortIdx) {
                         Text("排序：相關性").tag(0)
-                        Text("排序：收看／觀看人數").tag(1)
-                        Text("排序：最新（直播優先）").tag(2)
+                        Text(settings.searchPlatformIdx == 2
+                             ? "排序：播放／人氣"
+                             : "排序：收看／觀看人數").tag(1)
+                        Text(settings.searchPlatformIdx == 2
+                             ? "排序：最新（僅影片）"
+                             : "排序：最新（直播優先）").tag(2)
                     }
                     .pickerStyle(.menu)
                     Button("開平台搜尋") { openPlatformSearch() }
@@ -686,10 +1342,15 @@ struct VideoView: View {
                 // v0.2.2 同步 Android v1.6.15：搜尋頁直接給 Twitch 官方
                 // 登入引導入口（未設定不用去發言框找）；登入後搜尋共用
                 // token 走 Helix 完整搜尋，未登入走免金鑰公開目錄備援。
-                Button("Twitch 官方登入搜尋（逐步引導 5 步）") {
-                    showWizard = "twitch"
+                if settings.searchPlatformIdx == 1 {
+                    Button("Twitch 官方登入搜尋（逐步引導 5 步）") {
+                        showWizard = "twitch"
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44)
                 }
-                .frame(maxWidth: .infinity, minHeight: 44)
+                if settings.searchPlatformIdx == 2 {
+                    BoundaryNote(text: BilibiliCore.loginBoundaryNote)
+                }
                 ForEach(SearchCore.sortResults(searchResults,
                                                sortIdx: settings.searchSortIdx)) { r in
                     Button {
@@ -701,7 +1362,7 @@ struct VideoView: View {
                             Text(r.title).font(.subheadline).bold()
                                 .lineLimit(2)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                            Text("\(r.meta.isEmpty ? "" : r.meta + "・")\(r.channel)（點按播放並連聊天）")
+                            Text("\(r.meta.isEmpty ? "" : r.meta + "・")\(r.channel)（\(r.platform == "bilibili" ? "點按播放" : "點按播放並連聊天")）")
                                 .font(.caption).foregroundColor(.secondary)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
@@ -716,7 +1377,7 @@ struct VideoView: View {
                         .frame(maxWidth: .infinity)
                         .disabled(searching)
                 }
-                BoundaryNote(text: "YouTube 免金鑰自寫 Innertube 解析。Twitch 兩層：未登入走免金鑰公開目錄（精確頻道／分類＋熱門與中／日／英／韓目錄首頁過濾，非全站搜尋、找不到不代表 Twitch 上沒有）；完成上方 Twitch 官方登入後，搜尋共用登入走官方完整搜尋（可分頁）。官方 API 金鑰備援在「設定」選填。")
+                BoundaryNote(text: "YouTube 免金鑰自寫 Innertube 解析。Twitch 兩層：未登入走免金鑰公開目錄（非全站搜尋）；官方登入後走 Helix 完整搜尋。Bilibili 免登入自寫 WBI 簽名搜尋影片／直播／番劇（排序僅影片支援播放／最新，直播／番劇用預設；結果快取 5 分鐘、請求限流）；被風控（412）時如實顯示並可用「開平台搜尋」備援，不假造結果。官方 API 金鑰備援在「設定」選填。")
             }
         }
         .padding(10)
@@ -740,6 +1401,8 @@ struct VideoView: View {
             return
         }
         let twitch = settings.searchPlatformIdx == 1
+        let bilibili = settings.searchPlatformIdx == 2
+        let biliType = settings.biliSearchTypeIdx
         let liveOnly = settings.searchLiveOnly
         let sortIdx = settings.searchSortIdx
         if !append {
@@ -751,12 +1414,24 @@ struct VideoView: View {
         }
         let continuation = append ? searchContinuation : nil
         searching = true
-        searchStatus = "搜尋中（\(twitch ? "Twitch" : "YouTube")\(liveOnly ? "・只看直播" : "")）：「\(kw)」…"
+        let platformName = bilibili ? "Bilibili"
+            : (twitch ? "Twitch" : "YouTube")
+        let biliTypeName = ["影片", "直播", "番劇"][min(max(biliType, 0), 2)]
+        searchStatus = "搜尋中（\(platformName)"
+            + (bilibili ? "・\(biliTypeName)"
+               : (liveOnly ? "・只看直播" : ""))
+            + "）：「\(kw)」…"
         let service = SearchService(settings: settings, auth: auth)
         Task {
             do {
                 let result: (page: SearchPage, source: String)
-                if twitch {
+                if bilibili {
+                    let pageNum = Int(continuation ?? "1") ?? 1
+                    let r = try await BilibiliService.shared.search(
+                        keyword: kw, typeIdx: biliType,
+                        sortIdx: sortIdx, page: pageNum)
+                    result = (r.page, r.source)
+                } else if twitch {
                     result = try await service.searchTwitch(
                         keyword: kw, liveOnly: liveOnly, cursor: continuation)
                 } else {
@@ -779,7 +1454,7 @@ struct VideoView: View {
                         ? (twitch && result.source.contains("公開目錄")
                             ? "公開目錄裡沒有找到\(liveOnly ? "直播" : "")結果：「\(kw)」。這是非全站搜尋的免金鑰備援，不代表 Twitch 上沒有。下一步：換關鍵字\(liveOnly ? "、關閉「只看直播」" : "")、輸入精確頻道 ID 或分類名（如 VALORANT）、按「開平台搜尋」，或完成上方 Twitch 官方登入用完整搜尋。"
                             : "沒有找到\(liveOnly ? "直播" : "")結果：「\(kw)」。下一步：換關鍵字\(liveOnly ? "、關閉「只看直播」" : "")，或按「開平台搜尋」。")
-                        : "找到 \(searchResults.count) 個結果（\(result.source)），點結果直接播放並連聊天。"
+                        : "找到 \(searchResults.count) 個結果（\(result.source)），點結果直接播放\(bilibili ? "" : "並連聊天")。"
                 }
             } catch {
                 await MainActor.run {
@@ -787,10 +1462,13 @@ struct VideoView: View {
                     searchContinuation = nil
                     let msg = (error as? LocalizedError)?.errorDescription
                         ?? error.localizedDescription
-                    searchStatus = "搜尋失敗／被擋：\(msg)。這不代表沒有結果。下一步：按「開平台搜尋」，"
-                        + (twitch
-                            ? "或完成上方 Twitch 官方登入設定後用完整搜尋。"
-                            : "或在「設定」填 YouTube Data API 金鑰備援後重搜。")
+                    searchStatus = "搜尋失敗／被擋：\(msg)"
+                        + (bilibili
+                            ? "（搜尋頁備援：按「開平台搜尋」到 Bilibili 官方搜尋頁，找到後複製連結貼回上方播放。）"
+                            : "這不代表沒有結果。下一步：按「開平台搜尋」，"
+                              + (twitch
+                                  ? "或完成上方 Twitch 官方登入設定後用完整搜尋。"
+                                  : "或在「設定」填 YouTube Data API 金鑰備援後重搜。"))
                 }
             }
         }
@@ -903,6 +1581,7 @@ struct VideoView: View {
         case .replay: return .blue
         case .none: return .gray
         case .unknown: return .orange
+        case .bilibili: return .pink
         }
     }
 
@@ -975,6 +1654,8 @@ struct VideoView: View {
             return "聊天重播載入中…若一直空白，按「重新連線」；也可切「全部載入瀏覽」先看已載入訊息。"
         case .live, .twitch:
             return "已連線，等待聊天訊息（暫無新訊息或聊天室很安靜；持續接收中）。"
+        case .bilibili:
+            return "Bilibili 彈幕在上方官方播放器內顯示（彈幕開關在播放器下方）；App 不另連聊天室、不實作彈幕發送（需登入）。翻譯字幕見播放器下方 Bilibili 區塊與系統音訊字幕。"
         case .unknown:
             return "尚未連線：貼直播連結按「載入」，或用上方搜尋找直播，聊天會自動連上翻譯。"
         }
@@ -1040,7 +1721,9 @@ struct VideoView: View {
 
     private var composeSection: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if chat.kind == .replay {
+            if biliLink != nil {
+                BoundaryNote(text: "發言：Bilibili 彈幕發送需登入，本 App 不實作主站 Cookie 登入、不要求貼 SESSDATA、不讀播放器 Cookie。想發彈幕請到官方 App／官方頁面；這裡只做播放、搜尋與翻譯字幕。")
+            } else if chat.kind == .replay {
                 BoundaryNote(text: "發言：聊天重播不能發言（直播已結束），只能看重播訊息與翻譯。")
             } else if chat.kind == .none {
                 BoundaryNote(text: "發言：此影片沒有聊天室，無法發言。")
@@ -1241,6 +1924,41 @@ struct VideoView: View {
         settings.searchCollapsed = true
         errorText = nil
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Bilibili 先判（BV／av／ep／ss／直播／b23，含分享文字）
+        if let bili = BilibiliCore.parseLink(trimmed) {
+            if case .shortLink(let url) = bili {
+                biliLink = bili
+                biliTitle = ""
+                biliInfoText = "解析 b23 短連結中…"
+                embed = nil
+                chat.showBilibili()
+                Task {
+                    do {
+                        let final = try await BilibiliService.shared
+                            .resolveShortLink(url)
+                        if let resolved = BilibiliCore.parseLink(final),
+                           resolved != bili {
+                            load(final)
+                        } else {
+                            errorText = "短連結解析結果看不懂：\(final)。"
+                                + "請在官方 App 複製完整連結再貼。"
+                            biliLink = nil
+                        }
+                    } catch {
+                        let msg = (error as? LocalizedError)?
+                            .errorDescription
+                            ?? error.localizedDescription
+                        errorText = msg
+                        biliLink = nil
+                    }
+                }
+                return
+            }
+            loadBili(bili)
+            return
+        }
+        biliLink = nil
+        biliSubs.reset()
         if let id = LiveChatCore.youtubeId(trimmed) {
             loadedYtId = id
             loadedTwitchChannel = nil
@@ -1255,16 +1973,30 @@ struct VideoView: View {
             embed = nil
             loadedYtId = nil
             loadedTwitchChannel = nil
-            errorText = "看不懂這個連結：目前支援 YouTube（watch／live／shorts／youtu.be，含分享格式）與 Twitch 頻道連結。"
+            errorText = "看不懂這個連結：目前支援 YouTube（watch／live／shorts／youtu.be，含分享格式）、Twitch 頻道，以及 Bilibili（BV／av／b23 短連結／多 P／番劇 ep・ss／直播房間，含分享文字）。"
         }
     }
 
     // 每秒讀播放器進度供聊天重播跟隨／seek 對齊；只在播放器載入同一支
     // YouTube 影片時才信任進度。
     private func playerTimeLoop() async {
+        var tickCount = 0
         while !Task.isCancelled {
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
-            if chat.kind == .replay, loadedYtId != nil {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            tickCount += 1
+            if biliLink != nil {
+                // 每 2 秒查一次播放器是否有回報進度（多半沒有，
+                // 查證無可靠協定；有才顯示供一鍵校正）
+                if tickCount % 4 == 0 {
+                    let reported = await bridge
+                        .biliReportedTimeSeconds()
+                    biliSubs.tick(reportedTime: reported)
+                } else {
+                    biliSubs.tick()
+                }
+            }
+            if tickCount % 2 == 0, chat.kind == .replay,
+               loadedYtId != nil {
                 if let sec = await bridge.currentTimeSeconds() {
                     chat.connection.updatePlayerTime(
                         ms: Int64(sec * 1000), known: true)
@@ -1877,8 +2609,12 @@ struct SettingsView: View {
                                     text: $settings.lanToken)
                         BoundaryNote(text: "電腦以 --lan 啟動 Windows 本地版，填主控台顯示的區網位址與 token（token 存 Keychain）。手機與電腦需同一個 Wi-Fi。")
                     }
+                    if settings.backendType == .indexTranslate {
+                        BoundaryNote(text: BilibiliCore.indexTranslateNote)
+                        BoundaryNote(text: "預填：\(BilibiliCore.indexTranslateBaseURL)・模型 \(BilibiliCore.indexTranslateModel)，免金鑰。退回用的既有後端就是上方 OpenAI 相容端點／模型或 Windows 本地版位址（有填才退回）。")
+                    }
                     BoundaryNote(text: settings.backendDescription)
-                    BoundaryNote(text: "iOS 版不能直接連 Muse：Muse 沒有給 App 用的公開 API，翻譯必須用上面的自備後端。")
+                    BoundaryNote(text: "可選範本（非預設）：Bilibili Index-Translate 免費公開 API，選它免填金鑰。iOS 版不能直接連 Muse：Muse 沒有給 App 用的公開 API，翻譯必須用上面的後端。")
                 }
                 Section("語言與聊天翻譯") {
                     LanguagePicker(title: "目標語言", code: $settings.targetLang)
@@ -1929,8 +2665,14 @@ struct SettingsView: View {
                            isOn: $settings.overlayEnabled)
                     BoundaryNote(text: "橫向使用 App 內畫面時，聊天疊加在播放器右上（避開底部官方字幕與控制列），透明度與字體在影片頁聊天面板「疊加」選單調整。WKWebView 系統全螢幕（播放器全螢幕按鈕）由 iOS 接管畫面，App 無法在上面疊加介面；要看疊加請橫向使用 App 內畫面，不要按播放器全螢幕。")
                 }
+                Section("Bilibili") {
+                    Toggle("彈幕顯示（官方播放器）",
+                           isOn: $settings.biliDanmaku)
+                    BoundaryNote(text: "貼 BV／av／b23 短連結／多 P／番劇 ep・ss／直播房間連結（含分享文字）以官方外鏈播放器播放；搜尋影片／直播／番劇免登入（WBI 簽名，412 明示＋搜尋頁備援）。官方 CC／AI 字幕軌匿名可取得時翻譯同步（可校正計時），需登入時明示並改用系統音訊字幕。")
+                    BoundaryNote(text: BilibiliCore.loginBoundaryNote)
+                }
                 Section("邊界與版本") {
-                    BoundaryNote(text: "愛翻譯 iOS 原型 v0.3.0（新增 ReplayKit 系統音訊骨架：Broadcast Extension 擷取裝置播放音訊→共享 ring buffer→Apple Speech 辨識→翻譯後端；使用者手動系統面板啟動、系統顯示錄製指示、預設不錄麥克風、DRM／通話靜音明講。真機廣播流程需 Apple Developer 簽章＋iPhone，未驗證；未簽章版無法直接裝真 iPhone。沿用 v0.2.2 Twitch 搜尋兩層、v0.2.1 字幕開關／頁面順序、v0.2.0 聊天重播三狀態、發言三條路、免金鑰搜尋、聊天疊加）。")
+                    BoundaryNote(text: "愛翻譯 iOS 原型 v0.4.0（新增 Bilibili 影片／直播／番劇搜尋與官方播放器、彈幕開關、官方字幕軌翻譯同步、可選 Index-Translate 免費公開翻譯範本（非預設）。沿用 v0.3.0 ReplayKit 系統音訊骨架（真機廣播需簽章＋iPhone，未驗證）、v0.2.2 Twitch 搜尋兩層、v0.2.1 字幕開關／頁面順序、v0.2.0 聊天重播三狀態、發言三條路、免金鑰搜尋、聊天疊加）。未簽章版無法直接裝真 iPhone。")
                     BoundaryNote(text: "會員限定／私人聊天讀不到，不繞 DRM、會員或地區限制。")
                     BoundaryNote(text: "未簽章 IPA 無法直接裝真 iPhone，需 Apple Developer 簽章／TestFlight；本原型未真機實測（開發者沒有 iPhone），僅模擬器建置與單元測試。")
                 }
