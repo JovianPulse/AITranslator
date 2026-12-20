@@ -1,7 +1,12 @@
 import XCTest
 @testable import AITranslator
 
-// iOS 原型 v0.2.1 聊天核心單元測試（模擬器執行）。
+// iOS 原型 v0.2.2 聊天核心單元測試（模擬器執行）。
+// v0.2.2 新增：Twitch 公開目錄／精確頻道解析（同步 Android v1.6.15
+// fixture）、精靈文案明講搜尋共用登入。2026-12-20 沙盒真連線：
+// user(riotgames) 200、game(VALORANT) 28 edges、熱門／ZH／JA／EN／KO
+// 目錄各 29–30 edges、searchFor 仍 IntegrityCheckFailed、Helix 無
+// token 401、device 無效 Client ID 400（不偽造 integrity／登入）。
 // v0.2.1 新增：字幕開關標籤/偏好持久化、搜尋收合預設。
 // v0.2.0 新增：重播解析／三狀態／seek 對齊／搜尋解析／發言連結組裝。
 // 2026-12-20 沙盒真連線（與程式相同 headers/body）：直播 get_live_chat
@@ -504,6 +509,69 @@ final class ChatCoreTests: XCTestCase {
         XCTAssertEqual("PAGE2", apiPage.continuation)
     }
 
+    // v0.2.2 Twitch 公開目錄備援（同步 Android v1.6.15 fixture；
+    // 2026-12-20 沙盒真連線結構）
+    func testSearchParseTwitchDirectoryAndUser() throws {
+        let dir = try json("""
+        {"data":{"streams":{"edges":[
+          {"node":{"title":"新聞直播中","viewersCount":500,
+           "broadcaster":{"login":"newschan","displayName":"新聞台"},
+           "game":{"displayName":"Just Chatting"}}},
+          {"node":{"title":"Ranked","viewersCount":900,
+           "broadcaster":{"login":"prochan","displayName":"Pro"},
+           "game":{"displayName":"VALORANT"}}},
+          {"node":{"title":"Ranked again","viewersCount":100,
+           "broadcaster":{"login":"prochan","displayName":"Pro"},
+           "game":{"displayName":"VALORANT"}}}
+        ]}}}
+        """)
+        // 目錄首頁關鍵字過濾（標題／頻道／login／分類）＋同頻道去重
+        let filtered = SearchCore.parseTwitchDirectory(dir, filterKw: "新聞")
+        XCTAssertEqual(1, filtered.results.count)
+        XCTAssertEqual("newschan", filtered.results[0].id)
+        XCTAssertTrue(filtered.results[0].live)
+        XCTAssertEqual(500, filtered.results[0].viewers)
+        XCTAssertEqual(2, SearchCore.parseTwitchDirectory(dir, filterKw: nil)
+            .results.count)
+        XCTAssertEqual(1, SearchCore.parseTwitchDirectory(dir,
+            filterKw: "valorant").results.count)
+        // 零結果誠實：過濾不到就是 0，不假裝有結果
+        XCTAssertEqual(0, SearchCore.parseTwitchDirectory(dir,
+            filterKw: "不存在的關鍵字xyz").results.count)
+        // 精確分類 game(name) streams
+        let game = try json("""
+        {"data":{"game":{"streams":{"edges":[
+          {"node":{"title":"match","viewersCount":10,
+           "broadcaster":{"login":"g1","displayName":"G1"},
+           "game":{"displayName":"VALORANT"}}}
+        ]}}}}
+        """)
+        XCTAssertEqual("g1", SearchCore.parseTwitchDirectory(game,
+            filterKw: nil).results[0].id)
+        // 精確頻道 user(login)：未開播時只看直播要濾掉
+        let user = try json("""
+        {"data":{"user":{"login":"xqc","displayName":"xQc","stream":null}}}
+        """)
+        XCTAssertEqual(0, SearchCore.parseTwitchUser(user, liveOnly: true)
+            .results.count)
+        let offline = SearchCore.parseTwitchUser(user, liveOnly: false)
+        XCTAssertEqual(1, offline.results.count)
+        XCTAssertEqual("未開播", offline.results[0].meta)
+        let liveUser = try json("""
+        {"data":{"user":{"login":"riotgames","displayName":"Riot Games",
+         "stream":{"title":"比賽","viewersCount":777,
+                   "game":{"displayName":"League of Legends"}}}}}
+        """)
+        let live = SearchCore.parseTwitchUser(liveUser, liveOnly: true)
+        XCTAssertEqual(1, live.results.count)
+        XCTAssertTrue(live.results[0].live)
+        XCTAssertEqual(777, live.results[0].viewers)
+        // 查無頻道（user null）誠實回 0
+        let none = try json("{\"data\":{\"user\":null}}")
+        XCTAssertEqual(0, SearchCore.parseTwitchUser(none, liveOnly: false)
+            .results.count)
+    }
+
     func testChatAuthCore() throws {
         let clientId = "123456789-abcdef.apps.googleusercontent.com"
         XCTAssertEqual("com.googleusercontent.apps.123456789-abcdef",
@@ -573,6 +641,12 @@ final class ChatCoreTests: XCTestCase {
         XCTAssertEqual(3, google[6].input)
         let twitch = ChatAuthCore.wizardSteps(platform: "twitch")
         XCTAssertEqual(5, twitch.count)
+        // v0.2.2：精靈明講登入後搜尋共用 token、scope 最小
+        XCTAssertTrue(twitch[0].body.contains("官方完整搜尋"))
+        XCTAssertTrue(twitch[4].body.contains("搜尋也會改走官方完整搜尋"))
+        XCTAssertEqual("user:write:chat", ChatAuthCore.twitchScope)
+        XCTAssertTrue(ChatAuthCore.twitchDeviceBody(clientId: "CID")
+            .contains("scopes=user%3Awrite%3Achat"))
         XCTAssertEqual(2, twitch[3].input)
         XCTAssertEqual(3, twitch[4].input)
         // 每步都有標題與白話內文
