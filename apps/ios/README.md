@@ -16,7 +16,9 @@ OAuth 需合作審核、沒有給一般第三方 App 的公開登入，介面明
 地區／會員／付費以官方播放器如實顯示，不繞過。另加可選雲端
 翻譯範本 **Bilibili Index-Translate（免費公開 API，文字會送
 Bilibili）**：預填 `https://index-translate.bilibili.com/v1` 與
-模型 `Index-Translate-35B-A3B`、免金鑰、非 SLA、失敗退回既有
+模型 `Index-Translate-35B-A3B`、免金鑰、非 SLA、內建繁體中文
+（台灣用語）prompt 模板＋temperature 0＋enable_thinking=false
+＋自訂 UA＋併發 1、失敗退回既有
 後端，**不設為預設**；它只能翻譯文字，不能取得站內 AI 字幕
 或影片音訊。v0.3.0 新增 **ReplayKit 系統音訊骨架**：
 Broadcast Upload Extension（`com.ailivetranslate.app.broadcast`）
@@ -173,8 +175,10 @@ Swift 自行實作，不引入 NewPipeExtractor 或任何 GPL 程式碼。
   再驗（App 本身不做登入）。
 - Index-Translate 免費公開 API 低量實測（沙盒）：`GET /v1/models`
   200（Index-Translate-2B／9B／35B-A3B）；`POST /v1/chat/completions`
-  免金鑰日→繁中、英→繁中 2/2 成功，各約 7～8 秒（延遲偏高，
-  聊天即時翻譯可能跟不上，字幕逐句較合適）。非 SLA，穩定性
+  免金鑰日→繁中、英→繁中 2/2 成功，各約 7～8 秒（評估報告
+  單句 1.3～2.2 秒、批次 15 句 6.5 秒；延遲隨負載變化，聊天
+  即時翻譯可能跟不上，字幕逐句較合適）。官方範例 prompt 只寫
+  「中文」會輸出簡體，範本已內建台灣用語 prompt。非 SLA，穩定性
   未長期驗證，故只做可選範本、失敗退回既有後端。
 - 單元測試新增 `AITranslatorTests/BilibiliCoreTests.swift`
   （連結解析／WBI 向量／搜尋與資訊 fixture／字幕／計時校正／

@@ -40,6 +40,11 @@ jobs:
             -derivedDataPath build/sim \
             2>&1 | tee build-test.log
           grep -E "Executed [0-9]+ tests" build-test.log | tail -1 >> "$GITHUB_STEP_SUMMARY" || true
+      - name: Surface build errors
+        if: failure()
+        run: |
+          grep -E "error:|XCTAssert|Test Case .* failed|BUILD FAILED|TEST FAILED" build-test.log | head -60 | while IFS= read -r line; do echo "::error::$line"; done || true
+          { echo "## Build/test errors"; echo '```'; grep -E "error:|XCTAssert|Test Case .* failed" build-test.log | head -60 || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: Package simulator app
         run: |
           VER=$(grep -o 'MARKETING_VERSION: "[^"]*"' project.yml | head -1 | cut -d'"' -f2)
@@ -100,8 +105,8 @@ jobs:
             - 搜尋：免登入自寫最小 WBI 簽名（Swift 自行實作 MD5，不用 GPL 函式庫），影片／直播／番劇、排序（影片相關性／播放／最新，直播／番劇用預設並明示）、下一頁、搜尋歷史，點結果播放；快取 5 分鐘、請求限流；412 風控明示＋官方搜尋頁備援，不假造結果、不偽造指紋。
             - 翻譯字幕：官方 CC／AI 字幕軌匿名可取得時選軌解析、逐句翻譯同步疊加；需登入時明示（不要求貼 SESSDATA、不讀 Cookie），無字幕用既有 ReplayKit 系統音訊骨架／Apple Speech 路徑＋既有翻譯後端。官方外鏈播放器無可靠進度 postMessage（查證），同步用可校正計時（開始同步／±1・±5 秒／暫停繼續，播放器回報進度時可一鍵校正）並明示。
             - 登入邊界：不實作主站 Cookie 登入；官方開放平台 OAuth 需合作審核、沒有給一般第三方 App 的公開登入，介面明示。彈幕發送需登入故不實作。
-            - 可選翻譯範本（非預設）：Bilibili Index-Translate 免費公開 API（https://index-translate.bilibili.com/v1，模型 Index-Translate-35B-A3B，免金鑰）；文字會送 Bilibili、非 SLA、失敗退回既有後端。它只能翻譯文字，不能取得站內 AI 字幕或影片音訊。
-            - 沙盒真連線（程式相同 headers，沙盒網路與真機／台灣網路可能不同）：nav 匿名取得 WBI 金鑰、WBI 搜尋影片／直播／番劇皆 code 0、view／pgc season／live room info 可匿名取得、b23 302 正常、官方播放器／直播嵌入頁 200；player/wbi/v2 匿名字幕軌為空（需登入，介面明示）；Index-Translate 低量實測免金鑰 2/2 成功（日／英→繁中，各約 7～8 秒）。真 iPhone 播放／彈幕／直播嵌入／字幕疊加／搜尋手感待真機實測（未簽章不能裝真機）。
+            - 可選翻譯範本（非預設）：Bilibili Index-Translate 免費公開 API（https://index-translate.bilibili.com/v1，模型 Index-Translate-35B-A3B，免金鑰）；內建繁體中文（台灣用語）prompt＋temperature 0＋enable_thinking=false＋自訂 UA＋併發 1，文字會送 Bilibili、非 SLA、失敗退回既有後端。它只能翻譯文字，不能取得站內 AI 字幕或影片音訊。
+            - 沙盒真連線（程式相同 headers，沙盒網路與真機／台灣網路可能不同）：nav 匿名取得 WBI 金鑰、WBI 搜尋影片／直播／番劇皆 code 0、view／pgc season／live room info 可匿名取得、b23 302 正常、官方播放器／直播嵌入頁 200；player/wbi/v2 匿名字幕軌為空（需登入，介面明示）；Index-Translate 低量實測免金鑰 2/2 成功（日／英→繁中，本沙盒各約 7～8 秒，評估報告單句 1.3～2.2 秒）。真 iPhone 播放／彈幕／直播嵌入／字幕疊加／搜尋手感待真機實測（未簽章不能裝真機）。
             ## 功能（v0.3.0 ReplayKit 系統音訊骨架）
             - 新增 Broadcast Upload Extension（com.ailivetranslate.app.broadcast）：只處理 .audioApp 系統播放音訊（忽略 video/麥克風），轉 16kHz mono 寫 App Group ring buffer（約 30 秒、溢位丟棄誠實顯示），主 App 讀取餵 Apple Speech 辨識、譯文走既有翻譯後端（無後端只原文）。
             - 影片頁「系統音訊字幕（ReplayKit）」區塊：系統廣播按鈕手動啟動引導（系統顯示錄製指示、無法背景偷錄、預設不錄麥克風、不存檔）、接收狀態/音量/已接收秒數/丟棄樣本、原文與譯文（字幕開關同步）。

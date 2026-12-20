@@ -399,6 +399,13 @@ final class BilibiliCoreTests: XCTestCase {
         XCTAssertTrue(BilibiliCore.indexTranslateNote.contains("非 SLA"))
         XCTAssertTrue(BilibiliCore.indexTranslateNote
             .contains("不能取得站內 AI 字幕"))
+        // 範本內建台灣用語 prompt（只寫「中文」會輸出簡體）
+        let prompt = BilibiliCore.indexTranslateSystemPrompt(
+            targetLang: "zh-TW")
+        XCTAssertTrue(prompt.contains("繁體中文（台灣用語）"))
+        XCTAssertTrue(prompt.contains("不要使用簡體字"))
+        XCTAssertEqual(BilibiliCore.indexTranslateUserAgent,
+                       "Index-Translate-Client/1.0")
         // 非預設：新安裝預設後端不是 Index-Translate
         let d = UserDefaults.standard
         let old = d.object(forKey: "backendType")

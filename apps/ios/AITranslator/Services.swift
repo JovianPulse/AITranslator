@@ -300,6 +300,25 @@ public enum TranslationError: LocalizedError {
     }
 }
 
+// Index-Translate 併發固定 1（免費公開 API 無官方限流明示，
+/// 序列化請求避免觸發 WAF／限流，失敗退回既有後端）。
+@MainActor
+final class IndexTranslateQueue {
+    static let shared = IndexTranslateQueue()
+    private var chain: Task<Void, Never>?
+
+    func enqueue<T>(_ op: @escaping () async throws -> T)
+        async throws -> T {
+        let prev = chain
+        let task = Task<T, Error> {
+            await prev?.value
+            return try await op()
+        }
+        chain = Task { _ = try? await task.value }
+        return try await task.value
+    }
+}
+
 public struct TranslationService {
     public let settings: SettingsStore
 
@@ -319,11 +338,13 @@ public struct TranslationService {
             return try await translateWindows(text, sourceLang: sourceLang, target: target)
         case .indexTranslate:
             do {
-                return try await translateOpenAI(
-                    text, target: target,
-                    baseOverride: BilibiliCore.indexTranslateBaseURL,
-                    modelOverride: BilibiliCore.indexTranslateModel,
-                    useKey: false)
+                return try await IndexTranslateQueue.shared.enqueue {
+                    try await translateOpenAI(
+                        text, target: target,
+                        baseOverride: BilibiliCore.indexTranslateBaseURL,
+                        modelOverride: BilibiliCore.indexTranslateModel,
+                        useKey: false, indexTemplate: true)
+                }
             } catch {
                 // 失敗退回既有後端（有設定時），不假裝成功
                 let firstError = error
@@ -346,7 +367,8 @@ public struct TranslationService {
     private func translateOpenAI(_ text: String, target: String,
                                  baseOverride: String? = nil,
                                  modelOverride: String? = nil,
-                                 useKey: Bool = true)
+                                 useKey: Bool = true,
+                                 indexTemplate: Bool = false)
         async throws -> String {
         if baseOverride == nil {
             guard settings.hasBackend else {
@@ -362,18 +384,30 @@ public struct TranslationService {
         req.httpMethod = "POST"
         req.timeoutInterval = 30
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if indexTemplate {
+            // iOS 直連必須自訂 UA（特定 UA 會被 WAF 回 412）
+            req.setValue(BilibiliCore.indexTranslateUserAgent,
+                         forHTTPHeaderField: "User-Agent")
+        }
         if useKey && !settings.apiKey.isEmpty {
             req.setValue("Bearer \(settings.apiKey)", forHTTPHeaderField: "Authorization")
         }
-        let body: [String: Any] = [
+        var body: [String: Any] = [
             "model": modelOverride ?? settings.model,
-            "temperature": 0.2,
+            "temperature": indexTemplate ? 0 : 0.2,
             "messages": [
                 ["role": "system",
-                 "content": "你是即時翻譯。把使用者給的文字翻成\(languageName(target))，只輸出譯文，不要解釋、不要加引號。表情符號、連結與 @提及保留原文。"],
+                 "content": indexTemplate
+                     ? BilibiliCore.indexTranslateSystemPrompt(
+                         targetLang: target == "zh-TW"
+                             ? "zh-TW" : languageName(target))
+                     : "你是即時翻譯。把使用者給的文字翻成\(languageName(target))，只輸出譯文，不要解釋、不要加引號。表情符號、連結與 @提及保留原文。"],
                 ["role": "user", "content": text],
             ],
         ]
+        if indexTemplate {
+            body["chat_template_kwargs"] = ["enable_thinking": false]
+        }
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
         let data = try await perform(req)
         guard let json = LiveChatCore.parseJSON(data),

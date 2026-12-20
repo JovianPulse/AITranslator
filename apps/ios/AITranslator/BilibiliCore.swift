@@ -785,9 +785,29 @@ public enum BilibiliCore {
     public static let indexTranslateBaseURL =
         "https://index-translate.bilibili.com/v1"
     public static let indexTranslateModel = "Index-Translate-35B-A3B"
+    public static let indexTranslateUserAgent =
+        "Index-Translate-Client/1.0"
+
+    // 範本內建 prompt 模板（不能只預填 URL＋模型名）：官方範例只寫
+    // 「中文」會輸出簡體；目標繁中時必須明寫繁體中文（台灣用語）。
+    // 固定參數 temperature 0、enable_thinking=false、併發 1，
+    // 由呼叫端套用；無官方限流／條款／SLA 明示。
+    public static func indexTranslateSystemPrompt(
+        targetLang: String) -> String {
+        if targetLang == "zh-TW" {
+            return "請將以下文本翻譯為繁體中文（台灣用語，"
+                + "使用台灣慣用詞彙與標點，不要使用簡體字或"
+                + "中國大陸用語），直接輸出翻譯結果，不要進行任何解釋。"
+                + "表情符號、連結與 @提及保留原文。"
+        }
+        return "請將以下文本翻譯為\(targetLang)，直接輸出翻譯結果，"
+            + "不要進行任何解釋。表情符號、連結與 @提及保留原文。"
+    }
     public static let indexTranslateNote =
         "Bilibili Index-Translate（免費公開 API，文字會送 Bilibili）："
-        + "免金鑰、非 SLA（可能限流／變慢／下線，實測單句約 7～8 秒），"
+        + "免金鑰、非 SLA（無官方限流／條款明示，可能限流／變慢／"
+        + "下線；評估單句約 1.3～2.2 秒、本沙盒實測約 7～8 秒，"
+        + "併發固定 1），"
         + "要翻譯的文字會送到 Bilibili 伺服器，請勿送敏感內容。"
         + "它只能翻譯文字，不能取得站內 AI 字幕或影片音訊。"
         + "失敗時自動退回你既有的 OpenAI 相容／Windows 本地後端"
