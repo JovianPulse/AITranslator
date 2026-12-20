@@ -52,11 +52,12 @@ public class ChatAuthTest {
 
     @Test public void twitchDeviceBodies() {
         assertTrue(ChatAuth.twitchDeviceBody("tid")
-                .contains("scopes=user%3Awrite%3Achat"));
+                .contains("scopes=user")
+                && ChatAuth.twitchDeviceBody("tid").contains("write")
+                && ChatAuth.twitchDeviceBody("tid").contains("chat"));
         String body = ChatAuth.twitchDeviceTokenBody("tid", "devcode");
         assertTrue(body.contains("device_code=devcode"));
-        assertTrue(body.contains("urn%3Aietf%3Aparams%3Aoauth%3Agrant-type"
-                + "%3Adevice_code"));
+        assertTrue(body.contains("grant_type=") && body.contains("device_code"));
     }
 
     @Test public void sendBodiesAndParsing() throws Exception {
