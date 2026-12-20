@@ -265,10 +265,15 @@ public class MainActivity extends Activity {
     // （手機的 localhost 是手機自己，不是電腦）。
     private static final String[] PROVIDER_NAMES = {
         "OpenAI 相容通用（api.openai.com）","OpenRouter（openrouter.ai）",
-        "Ollama 本地端點（電腦區網，免金鑰）","LM Studio 本地端點（電腦區網，免金鑰）"};
+        "Ollama 本地端點（電腦區網，免金鑰）","LM Studio 本地端點（電腦區網，免金鑰）",
+        // v1.6.19 一鍵範本（非預設、使用者主動套用才啟用）：只設翻譯端點與
+        // 模型，OCR/圖文視覺可選同步，不改 STT，免金鑰不填假金鑰。
+        BilibiliCore.INDEX_TEMPLATE_NAME};
     private static final String[] PROVIDER_URLS = {
         "https://api.openai.com/v1","https://openrouter.ai/api/v1",
-        "http://192.168.1.10:11434/v1","http://192.168.1.10:1234/v1"};
+        "http://192.168.1.10:11434/v1","http://192.168.1.10:1234/v1",
+        BilibiliCore.INDEX_ENDPOINT};
+    private static final int PROVIDER_INDEX = 4;
     private static final String[] FALLBACK_NAMES = {
         "雲端優先，失敗→本地（預設）","本地優先，失敗→雲端","只用雲端，失敗顯示錯誤（不退回本地）"};
     private static final String[] TIMEOUT_NAMES = {"逾時 10 秒","逾時 30 秒（預設）","逾時 60 秒","逾時 120 秒"};
@@ -361,6 +366,8 @@ public class MainActivity extends Activity {
     private CheckBox cloudBox, cloudStreamBox;
     private final CheckBox[] cloudFeatBoxes = new CheckBox[4];
     private TextView cloudDiagInfo, localSvcInfo, settingsInfo;
+    private EditText fGlossary;
+    private CheckBox refineBox;
     private Button unusedDeleteBtn;
     private boolean loadingSettings = false;
     private Button micBtn;
@@ -1064,6 +1071,8 @@ public class MainActivity extends Activity {
             voiceSection.setVisibility(idx == 1 || idx == 2 ? View.VISIBLE : View.GONE);
         if (textSection != null) textSection.setVisibility(idx == 3 ? View.VISIBLE : View.GONE);
         for (View v : videoOnlyViews) v.setVisibility(idx == 0 ? View.VISIBLE : View.GONE);
+        if (biliBar != null) biliBar.setVisibility(
+                idx == 0 && biliRef != null ? View.VISIBLE : View.GONE);
         for (View v : speechModelViews) v.setVisibility(idx != 3 ? View.VISIBLE : View.GONE);
         if (idx == 3 && micInfo != null) micInfo.setVisibility(View.GONE);
         if (idx == 1 || idx == 2) setConvMode(idx == 1);
@@ -1114,7 +1123,20 @@ public class MainActivity extends Activity {
     }
     private boolean cloudReady(String endpoint, String key) {
         return endpoint != null && !endpoint.trim().isEmpty()
-                && (key != null && !key.trim().isEmpty() || isLocalEndpoint(endpoint));
+                && (key != null && !key.trim().isEmpty() || isLocalEndpoint(endpoint)
+                        // v1.6.19 Index-Translate 免費公開 API 免金鑰，
+                        // 不要求假金鑰（公開端點、額度限流無保證）。
+                        || BilibiliCore.isIndexEndpoint(endpoint));
+    }
+    /** Index 範本是否啟用（套用範本才開；端點被改走自動失效）。 */
+    private boolean indexTemplateEnabled() {
+        return prefs.getBoolean("indexTemplateEnabled", false)
+                && BilibiliCore.isIndexEndpoint(prefs.getString("trEndpoint", ""));
+    }
+    private boolean refineEnabled() {
+        return indexTemplateEnabled()
+                && prefs.getBoolean("indexRefineEnabled", true)
+                && System.currentTimeMillis() >= refineDisabledUntil;
     }
     private boolean cloudEnabledFor(String feature) {
         return prefs.getBoolean("cloudEnabled", false)
@@ -1146,12 +1168,31 @@ public class MainActivity extends Activity {
     }
     // OpenAI 相容 chat/completions；串流開啟時解析 SSE delta，否則一般 JSON。
     // 部分供應商不支援串流/溫度，失敗訊息會明示，可關閉串流再試。
+    // v1.6.19 Index 公開端點自我節流：併發 1，避免打爆免費服務被封鎖。
+    private final java.util.concurrent.Semaphore indexSemaphore =
+            new java.util.concurrent.Semaphore(1);
     private String sendChat(String base, String key, JSONObject body, boolean allowStream)
+            throws Exception {
+        boolean index = BilibiliCore.isIndexEndpoint(base);
+        if (index) {
+            // 固定參數：temperature 0、關思考、原生直連自訂 UA、免金鑰
+            body.put("temperature", 0);
+            body.put("chat_template_kwargs",
+                    new JSONObject().put("enable_thinking", false));
+            indexSemaphore.acquire();
+            try { return sendChatInner(base, null, body, allowStream, true); }
+            finally { indexSemaphore.release(); }
+        }
+        return sendChatInner(base, key, body, allowStream, false);
+    }
+    private String sendChatInner(String base, String key, JSONObject body,
+                                 boolean allowStream, boolean index)
             throws Exception {
         boolean stream = allowStream && prefs.getBoolean("cloudStream", false);
         if (stream) body.put("stream", true);
         HttpURLConnection c = open(base.replaceAll("/+$", "") + "/chat/completions",
                 "POST", cloudTimeoutMs());
+        if (index) c.setRequestProperty("User-Agent", BilibiliCore.INDEX_UA);
         if (key != null && !key.trim().isEmpty())
             c.setRequestProperty("Authorization", "Bearer " + key.trim());
         c.setRequestProperty("Content-Type", "application/json");
@@ -1187,27 +1228,74 @@ public class MainActivity extends Activity {
                 } catch (Exception ignored) {}
             }
             if (out.length() == 0) throw new Exception("串流回傳無內容（供應商可能不支援串流，請關閉串流開關）");
-            return out.toString().trim();
+            return BilibiliCore.stripThink(out.toString());
         }
         JSONArray choices = new JSONObject(text).optJSONArray("choices");
         if (choices == null || choices.length() == 0)
             throw new Exception("雲端回傳格式不符");
-        return choices.getJSONObject(0).getJSONObject("message")
-                .optString("content", "").trim();
+        return BilibiliCore.stripThink(choices.getJSONObject(0)
+                .getJSONObject("message").optString("content", ""));
     }
     private String cloudTranslate(String text, String targetName) throws Exception {
+        return cloudTranslateKind(text, targetLang(), targetName, "plain", null);
+    }
+    /** kind 分開 prompt（字幕/聊天彈幕/搜尋/發言草稿）；Index 時繁中用
+     *  台灣用語 prompt（只寫中文會出簡體）。 */
+    private String cloudTranslateKind(String text, String targetCode,
+            String targetName, String kind, String tone) throws Exception {
         return cloudWithRetry(() -> {
             String base = prefs.getString("trEndpoint", "https://api.openai.com/v1");
             JSONObject body = new JSONObject();
             body.put("model", prefs.getString("trModel", "gpt-4o-mini"));
             body.put("temperature", cloudTemp());
+            String prompt = BilibiliCore.isIndexEndpoint(base)
+                    ? BilibiliCore.indexPrompt(kind, targetCode, targetName,
+                            prefs.getString("glossary", ""), tone)
+                    : "你是翻譯。把文字翻成" + targetName
+                            + "，只輸出譯文，不要解釋、不要加引號。";
             JSONArray msgs = new JSONArray();
-            msgs.put(new JSONObject().put("role", "system").put("content",
-                    "你是翻譯。把文字翻成" + targetName + "，只輸出譯文，不要解釋、不要加引號。"));
+            msgs.put(new JSONObject().put("role", "system").put("content", prompt));
             msgs.put(new JSONObject().put("role", "user").put("content", text));
             body.put("messages", msgs);
             return sendChat(base, prefs.getString("trKey", ""), body, true);
         }, text.length());
+    }
+    /** Index 編號批次翻譯（精修/搜尋結果共用）：對齊失敗逐句重試，
+     *  仍失敗回傳 null 讓呼叫端保留快速譯文/原文。 */
+    private java.util.List<String> indexBatchTranslate(
+            java.util.List<String> lines, String kind) throws Exception {
+        return indexBatchTranslate(lines, kind, "");
+    }
+    private java.util.List<String> indexBatchTranslate(
+            java.util.List<String> lines, String kind, String context)
+            throws Exception {
+        String prompt = BilibiliCore.indexPrompt(kind, targetLang(),
+                LANG_NAMES[langSpinner.getSelectedItemPosition()],
+                prefs.getString("glossary", ""), null)
+                + (context == null || context.isEmpty() ? ""
+                        : "前文（僅供理解上下文，不要輸出）：「" + context + "」。")
+                + "輸入是編號逐行文字，只輸出相同編號與行數的譯文，"
+                + "每行格式「編號. 譯文」，不要合併或省略任何一行。";
+        JSONObject body = new JSONObject();
+        body.put("model", BilibiliCore.INDEX_MODEL);
+        body.put("messages", new JSONArray()
+                .put(new JSONObject().put("role", "system").put("content", prompt))
+                .put(new JSONObject().put("role", "user")
+                        .put("content", BilibiliCore.numberedInput(lines))));
+        String out = sendChat(BilibiliCore.INDEX_ENDPOINT, null, body, false);
+        recordCloudUsage(BilibiliCore.numberedInput(lines).length(), true);
+        java.util.List<String> parsed =
+                BilibiliCore.parseNumbered(out, lines.size());
+        if (parsed != null) return parsed;
+        // 行數/編號不一致：逐句重試（併發仍 1），任一句失敗整批退回
+        java.util.List<String> retry = new ArrayList<>();
+        for (String line : lines) {
+            String one = cloudTranslateKind(line, targetLang(),
+                    LANG_NAMES[langSpinner.getSelectedItemPosition()], kind, null);
+            if (one == null || one.trim().isEmpty()) return null;
+            retry.add(one.trim());
+        }
+        return retry;
     }
     // OCR 視覺模型（選用）：填了 OCR 模型且雲端文字功能開啟才用；
     // 端點/金鑰留空沿用翻譯端點/金鑰。圖片會送到該服務，注意隱私/費用。
@@ -1234,7 +1322,12 @@ public class MainActivity extends Activity {
         body.put("temperature", 0);
         JSONArray content = new JSONArray();
         content.put(new JSONObject().put("type", "text").put("text",
-                "辨識圖片中的全部文字，只輸出原文，不要解釋。"));
+                BilibiliCore.isIndexEndpoint(base)
+                        // Index 圖文視覺用途：辨識＋翻成目標語言（圖片送 Bilibili）
+                        ? BilibiliCore.indexPrompt("image", targetLang(),
+                                LANG_NAMES[langSpinner.getSelectedItemPosition()],
+                                prefs.getString("glossary", ""), null)
+                        : "辨識圖片中的全部文字，只輸出原文，不要解釋。"));
         content.put(new JSONObject().put("type", "image_url").put("image_url",
                 new JSONObject().put("url", dataUrl)));
         body.put("messages", new JSONArray().put(new JSONObject()
@@ -1300,6 +1393,80 @@ public class MainActivity extends Activity {
             return label + "：✗ 位址不可達（" + e.getMessage() + "）｜金鑰/模型無法確認";
         }
     }
+    /** 一鍵套用 Index 範本：只設翻譯端點與模型（OCR 可選同步標用途），
+     *  不改 STT、不填假金鑰、不自動預設（使用者按了才啟用）。 */
+    private void confirmApplyIndexTemplate() {
+        final CheckBox ocrSync = new CheckBox(this);
+        ocrSync.setText("同時套用到 OCR/圖文視覺（用途：截圖辨識＋翻譯，圖片送 Bilibili）");
+        ocrSync.setChecked(true);
+        ocrSync.setTextColor(C_TEXT); ocrSync.setMinHeight(dp(52));
+        new AlertDialog.Builder(this)
+                .setTitle(BilibiliCore.INDEX_TEMPLATE_NAME)
+                .setMessage("一鍵只設定翻譯端點 " + BilibiliCore.INDEX_ENDPOINT
+                        + " 與模型 " + BilibiliCore.INDEX_MODEL
+                        + "（免金鑰公開端點，不用填假金鑰）。不改辨識 STT 設定。\n\n"
+                        + "注意：文字/圖片會送到 Bilibili 伺服器翻譯；免費公開服務"
+                        + "額度與限流無保證，失敗自動退回 ML Kit 裝置端翻譯。"
+                        + "它不能取得 Bilibili 站內 AI 字幕或影片音訊。")
+                .setView(ocrSync)
+                .setPositiveButton("套用並啟用", (d, w) -> {
+                    fTrEndpoint.setText(BilibiliCore.INDEX_ENDPOINT);
+                    fTrModel.setText(BilibiliCore.INDEX_MODEL);
+                    fTrKey.setText("");
+                    if (ocrSync.isChecked()) {
+                        fOcrEndpoint.setText(BilibiliCore.INDEX_ENDPOINT);
+                        fOcrModel.setText(BilibiliCore.INDEX_MODEL);
+                        fOcrKey.setText("");
+                    }
+                    prefs.edit().putInt("providerIdx", PROVIDER_INDEX)
+                            .putBoolean("indexTemplateEnabled", true)
+                            .putBoolean("cloudEnabled", true).apply();
+                    saveSettings(); refreshCloudBoxes(); updateSettingsDiag();
+                    setStatus("已套用 " + BilibiliCore.INDEX_TEMPLATE_NAME
+                            + "：翻譯端點與模型已設定（免金鑰），雲端翻譯已開啟，"
+                            + (ocrSync.isChecked()
+                                    ? "OCR/圖文視覺已同步（截圖辨識＋翻譯）。"
+                                    : "OCR 未同步。")
+                            + "STT 未更動。失敗會退回 ML Kit。按「Index-Translate "
+                            + "連線測試」可一鍵驗證。");
+                    toast("Index 範本已啟用（免金鑰）");
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    /** 連線測試：一鍵驗證文字翻譯；圖文測端點狀態（/models 含視覺模型）。 */
+    private void testIndexTemplate() {
+        setStatus("Index-Translate 連線測試中（送一句日文測繁中台灣用語）…");
+        net.execute(() -> {
+            StringBuilder sb = new StringBuilder();
+            try {
+                long t0 = System.currentTimeMillis();
+                JSONObject body = new JSONObject();
+                body.put("model", BilibiliCore.INDEX_MODEL);
+                body.put("messages", new JSONArray()
+                        .put(new JSONObject().put("role", "system").put("content",
+                                BilibiliCore.indexPrompt("subtitle", "zh-TW",
+                                        "繁體中文", "", null)))
+                        .put(new JSONObject().put("role", "user").put("content",
+                                "えっ、マジで？昨日の配信めっちゃ面白かったのに、途中で寝落ちしちゃった")));
+                String out = sendChat(BilibiliCore.INDEX_ENDPOINT, null, body, false);
+                sb.append("文字翻譯：✓ ").append(System.currentTimeMillis() - t0)
+                        .append("ms\n測試句譯文：").append(out);
+            } catch (Exception e) {
+                sb.append("文字翻譯：✗ ").append(e.getMessage())
+                        .append("（公開端點可能限流/暫時不可用，翻譯會退回 ML Kit）");
+            }
+            sb.append('\n').append(probeEndpoint("圖文視覺端點",
+                    BilibiliCore.INDEX_ENDPOINT, "", BilibiliCore.INDEX_MODEL));
+            sb.append("\n免金鑰公開端點：額度/限流無保證，文字/圖片送 Bilibili；"
+                    + "不能取得站內 AI 字幕/音訊。");
+            String result = sb.toString();
+            setStatus("Index-Translate 連線測試結果：\n" + result);
+            ui.post(() -> { if (cloudDiagInfo != null) cloudDiagInfo.setText(result); });
+        });
+    }
+
     private void testCloudDetailed() {
         saveSettings();
         setStatus("分項測試雲端連線中（GET /models，不送翻譯內容）…");
@@ -1403,7 +1570,18 @@ public class MainActivity extends Activity {
             + FALLBACK_NAMES[fallbackIdx()] + "\n"
             + "翻譯：" + hostOf(prefs.getString("trEndpoint", "")) + "／"
             + prefs.getString("trModel", "(未填)") + "／金鑰"
-            + (prefs.getString("trKey", "").isEmpty() ? "未填" : "已填（遮罩）") + "\n"
+            + (BilibiliCore.isIndexEndpoint(prefs.getString("trEndpoint", ""))
+                    ? "免金鑰公開端點（Index-Translate，額度/限流無保證，"
+                            + "文字/圖片送 Bilibili）"
+                    : prefs.getString("trKey", "").isEmpty() ? "未填" : "已填（遮罩）")
+            + "\n"
+            + "Index 範本：" + (indexTemplateEnabled() ? "已啟用" : "未啟用")
+            + "｜雙軌精修字幕：" + (refineEnabled() ? "開（快速軌先顯示，"
+                    + "Index 批次精修後替換）" : "關/未啟用範本")
+            + "｜實際快速引擎：" + (cloudEnabledFor("video")
+                    ? hostOf(prefs.getString("trEndpoint", "")) + "／"
+                            + prefs.getString("trModel", "")
+                    : "ML Kit 裝置端") + "\n"
             + "辨識STT：" + hostOf(prefs.getString("sttEndpoint", "")) + "／"
             + (prefs.getString("sttModel", "").isEmpty() ? "(未填)" : prefs.getString("sttModel", ""))
             + "／金鑰" + (prefs.getString("sttKey", "").isEmpty() ? "未填" : "已填（遮罩）") + "\n"
@@ -1437,7 +1615,8 @@ public class MainActivity extends Activity {
     }
     // 設定匯出/匯入 JSON：白名單欄位，絕不含金鑰/token
     private static final String[] EXPORT_STR = {"targetLang", "localUrl", "sttEndpoint",
-            "sttModel", "trEndpoint", "trModel", "ocrEndpoint", "ocrModel", "recentUrl"};
+            "sttModel", "trEndpoint", "trModel", "ocrEndpoint", "ocrModel", "recentUrl",
+            "glossary"};
     private static final String[] EXPORT_INT = {"modeGroup", "micSub", "micSensIdx",
             "sourceLangIdx", "backend", "engineIdx", "perfIdx", "featureIdx",
             "subtitleBgIdx", "convLangA", "convLangB", "providerIdx", "fallbackIdx",
@@ -1445,7 +1624,8 @@ public class MainActivity extends Activity {
             "ocrEngineIdx"};
     private static final String[] EXPORT_BOOL = {"bilingual", "subtitleTop", "subtitleVisible", "convTts",
             "convRotate", "cloudEnabled", "cloud_video", "cloud_conv", "cloud_voice",
-            "cloud_text", "cloudStream", "chatEnabled", "chatOnlyTranslated"};
+            "cloud_text", "cloudStream", "chatEnabled", "chatOnlyTranslated",
+            "indexTemplateEnabled", "indexRefineEnabled", "biliDanmakuOn"};
     private void exportSettings() {
         saveSettings();
         try {
@@ -2444,7 +2624,7 @@ public class MainActivity extends Activity {
         root.addView(urlLabel); videoOnlyViews.add(urlLabel);
 
         LinearLayout urlRow = new LinearLayout(this);
-        urlInput = field("貼上 YouTube / Twitch / HLS(.m3u8) 連結", false);
+        urlInput = field("貼上 YouTube / Twitch / Bilibili / HLS(.m3u8) 連結", false);
         LinearLayout.LayoutParams urlLp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         urlLp.setMarginEnd(dp(8));
@@ -2464,7 +2644,8 @@ public class MainActivity extends Activity {
                 if (u.isEmpty()) return;
                 // 只在辨識得出平台時連線，避免輸入一半就停掉既有聊天
                 if (LiveChat.youtubeId(u) == null
-                        && LiveChat.twitchChannel(u) == null) return;
+                        && LiveChat.twitchChannel(u) == null
+                        && BilibiliCore.parse(u) == null) return;
                 pending = () -> chatOnUrl(u);
                 ui.postDelayed(pending, 900);
             }
@@ -2484,14 +2665,14 @@ public class MainActivity extends Activity {
                 urlInput.setText(cd.getItemAt(0).getText().toString().trim());
                 updateReadyInfo(); toast("已貼上，聊天自動連線中；按開始翻譯看字幕");
                 chatOnUrl(urlInput.getText().toString().trim());
-            } else toast("剪貼簿沒有文字，先到 YouTube/Twitch 複製連結");
+            } else toast("剪貼簿沒有文字，先到 YouTube/Twitch/Bilibili 複製連結");
         });
         recentBtn.setOnClickListener(v -> {
             String r = prefs.getString("recentUrl", "");
             if (r.isEmpty()) toast("還沒有最近連結，播放過一次就會記住");
             else { urlInput.setText(r); updateReadyInfo(); chatOnUrl(r); }
         });
-        clearBtn.setOnClickListener(v -> { urlInput.setText(""); currentUrl = ""; playingYtId = null; chatStop("已清除連結，聊天翻譯停止"); chatSourceLabel = "尚未連線"; clearChatDisplay(); chatRefreshStatus(); updateReadyInfo(); });
+        clearBtn.setOnClickListener(v -> { urlInput.setText(""); currentUrl = ""; playingYtId = null; biliRef = null; if (biliBar != null) biliBar.setVisibility(View.GONE); chatStop("已清除連結，聊天翻譯停止"); chatSourceLabel = "尚未連線"; clearChatDisplay(); chatRefreshStatus(); updateReadyInfo(); });
         for (Button b : new Button[]{pasteBtn, recentBtn, clearBtn}) {
             b.setMinWidth(0); b.setSingleLine(true);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
@@ -2614,6 +2795,24 @@ public class MainActivity extends Activity {
         stage.addView(subtitleToggleBtn);
         applySubtitleVisibility();
         root.addView(stage); videoOnlyViews.add(stage);
+        // v1.6.19 精修狀態＋紀錄（Bilibili 控制列在下方 biliBar）
+        LinearLayout refineRow = new LinearLayout(this);
+        refineRow.setGravity(Gravity.CENTER_VERTICAL);
+        refineStatusView = infoText(); refineStatusView.setTextSize(12);
+        refineStatusView.setText("雙軌精修：快速軌即時顯示；啟用 Index 範本後"
+                + "背景批次精修替換（進階設定可開關）。");
+        refineStatusView.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Button refineHistBtn = btn("精修紀錄");
+        refineHistBtn.setMinWidth(0); refineHistBtn.setMinHeight(dp(48));
+        refineHistBtn.setOnClickListener(v -> showRefineHistory());
+        refineRow.addView(refineStatusView); refineRow.addView(refineHistBtn);
+        LinearLayout.LayoutParams rrLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        rrLp.topMargin = dp(6); refineRow.setLayoutParams(rrLp);
+        root.addView(refineRow); videoOnlyViews.add(refineRow);
+        buildBiliBar(root);
 
         buildChatUi(root); // v1.6.9 聊天室翻譯面板（影片入口專屬，不擋字幕/播放）
 
@@ -2970,9 +3169,10 @@ public class MainActivity extends Activity {
         providerSpinner = spinner(PROVIDER_NAMES);
         bindSpinner(providerSpinner, "providerIdx");
         cloudSection.addView(providerSpinner);
-        Button applyProvider = btn("套用範本位址到三個端點");
+        Button applyProvider = btn("套用範本（Index 範本只設翻譯端點與模型）");
         applyProvider.setOnClickListener(v -> {
             int idx = providerSpinner.getSelectedItemPosition();
+            if (idx == PROVIDER_INDEX) { confirmApplyIndexTemplate(); return; }
             String url = PROVIDER_URLS[idx];
             fSttEndpoint.setText(url); fTrEndpoint.setText(url); fOcrEndpoint.setText(url);
             prefs.edit().putInt("providerIdx", idx).apply();
@@ -3042,6 +3242,38 @@ public class MainActivity extends Activity {
         cloudSection.addView(usageReset);
         cloudDiagInfo = infoText(); cloudDiagInfo.setTextColor(C_TEXT);
         cloudSection.addView(cloudDiagInfo);
+        // v1.6.19 Index-Translate：連線測試、術語表、雙軌精修開關
+        Button indexTest = btn("Index-Translate 連線測試（文字翻譯一鍵驗證）");
+        indexTest.setOnClickListener(v -> testIndexTemplate());
+        LinearLayout.LayoutParams itLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        itLp.topMargin = dp(8); indexTest.setLayoutParams(itLp);
+        cloudSection.addView(indexTest);
+        cloudSection.addView(label("術語/角色名對照（精修與 Index 翻譯用，例：原神=Genshin；推し=我推）"));
+        fGlossary = field("術語對照（選填）", false);
+        cloudSection.addView(fGlossary);
+        autoSaveField(fGlossary);
+        refineBox = new CheckBox(this);
+        refineBox.setText("雙軌精修字幕（快速軌即時顯示，Index 批次精修後替換；"
+                + "只有啟用 Index 範本才會送出原文）");
+        refineBox.setTextColor(C_TEXT); refineBox.setTextSize(14);
+        refineBox.setButtonTintList(ColorStateList.valueOf(C_ACCENT));
+        refineBox.setMinHeight(dp(52));
+        refineBox.setChecked(prefs.getBoolean("indexRefineEnabled", true));
+        refineBox.setOnCheckedChangeListener((b, c) -> {
+            prefs.edit().putBoolean("indexRefineEnabled", c).apply();
+            updateSettingsDiag();
+            toast(c ? "精修已開（需啟用 Index 範本才會送）" : "精修已關，只用快速軌");
+        });
+        cloudSection.addView(refineBox);
+        TextView indexNote = infoText();
+        indexNote.setText("Index-Translate 是 Bilibili 免費公開 API（免申請、免金鑰），"
+                + "非預設、套用範本才啟用。文字/圖片會送到 Bilibili 伺服器翻譯，"
+                + "額度與限流無保證、失敗自動退回 ML Kit/你設定的雲端備援。"
+                + "它不能取得 Bilibili 站內 AI 字幕或影片音訊；字幕來源仍是"
+                + "內部音訊辨識/官方播放器。");
+        cloudSection.addView(indexNote);
         for (EditText f : new EditText[]{fSttEndpoint, fSttModel, fSttKey, fTrEndpoint,
                 fTrModel, fTrKey, fOcrEndpoint, fOcrModel, fOcrKey}) autoSaveField(f);
 
@@ -3270,6 +3502,12 @@ public class MainActivity extends Activity {
         return t.length() > cap ? "…" + t.substring(t.length() - cap) : t;
     }
     private void showSubtitle(String translated, String original) {
+        // v1.6.19 雙軌精修：快速軌照常即時顯示不等待，精修批次在背景跑，
+        // 回來只替換對應句（仍在顯示才換，不跳動）。
+        if (featureIdx == 0 && translated != null && original != null
+                && !original.trim().isEmpty() && !translated.trim().isEmpty()
+                && !original.trim().equals(translated.trim()))
+            enqueueRefineCue(original.trim(), translated.trim());
         String tr = capSubtitleForFont(translated), og = capSubtitleForFont(original);
         ui.post(() -> {
             String shown = bilingualBox.isChecked() && !og.isEmpty() && !og.equals(tr)
@@ -3328,6 +3566,167 @@ public class MainActivity extends Activity {
         return t;
     }
 
+    // ---------- v1.6.19 雙軌精修字幕（快速軌＋Index 批次精修） ----------
+    // 適用 YouTube/Twitch/Bilibili 字幕與 ASR 原文。只有啟用 Index 範本
+    // 才送原文；批次 10 句或 6 秒、編號對齊驗證、不一致逐句重試（在
+    // indexBatchTranslate）、限流/逾時降載停 120 秒並保留快速譯文。
+    private static final class RefineCue {
+        long id; String original, fast, refined, state = "精修中";
+    }
+    private final ArrayDeque<RefineCue> refineQueue = new ArrayDeque<>();
+    private final ArrayList<RefineCue> refineHistory = new ArrayList<>();
+    private final ArrayDeque<ChatRow> chatRefineQueue = new ArrayDeque<>();
+    private long refineCueSeq = 0, currentCueId = 0;
+    private volatile long refineDisabledUntil = 0;
+    private boolean refineTimerScheduled = false;
+    private String lastRefineKey = "";
+    private TextView refineStatusView;
+
+    private void enqueueRefineCue(String original, String fast) {
+        if (!refineEnabled()) return;
+        String key = original + "|" + fast;
+        synchronized (refineQueue) {
+            if (key.equals(lastRefineKey)) return; // 串流重複顯示同一句不重送
+            lastRefineKey = key;
+            RefineCue cue = new RefineCue();
+            cue.id = ++refineCueSeq; currentCueId = cue.id;
+            cue.original = original; cue.fast = fast;
+            refineQueue.addLast(cue);
+            refineHistory.add(cue);
+            while (refineHistory.size() > 30) refineHistory.remove(0);
+            if (refineQueue.size() >= 10) { flushRefineQueue(); return; }
+            if (!refineTimerScheduled) {
+                refineTimerScheduled = true;
+                ui.postDelayed(() -> {
+                    synchronized (refineQueue) { refineTimerScheduled = false; }
+                    flushRefineQueue();
+                }, 6000);
+            }
+        }
+    }
+
+    private void flushRefineQueue() {
+        java.util.List<RefineCue> batch = new ArrayList<>();
+        synchronized (refineQueue) {
+            while (!refineQueue.isEmpty() && batch.size() < 10)
+                batch.add(refineQueue.pollFirst());
+        }
+        if (batch.isEmpty() || !refineEnabled()) {
+            for (RefineCue c : batch) c.state = "未精修（範本未啟用/降載中）";
+            return;
+        }
+        net.execute(() -> {
+            try {
+                java.util.List<String> lines = new ArrayList<>();
+                for (RefineCue c : batch) lines.add(c.original);
+                // 前後文：取歷史中本批之前兩句原文供理解
+                String context = "";
+                synchronized (refineQueue) {
+                    int idx = refineHistory.indexOf(batch.get(0));
+                    StringBuilder cb = new StringBuilder();
+                    for (int i = Math.max(0, idx - 2); i < idx; i++)
+                        cb.append(refineHistory.get(i).original).append(' ');
+                    context = cb.toString().trim();
+                }
+                java.util.List<String> outs =
+                        indexBatchTranslate(lines, "subtitle", context);
+                if (outs == null) throw new Exception("精修批次對齊失敗");
+                for (int i = 0; i < batch.size(); i++) {
+                    RefineCue cue = batch.get(i);
+                    String out = outs.get(i) == null ? "" : outs.get(i).trim();
+                    if ("zh-TW".equals(targetLang()))
+                        out = TraditionalChinese.convert(out);
+                    if (out.isEmpty()) { cue.state = "精修無結果，保留快速譯文"; continue; }
+                    cue.refined = out;
+                    cue.state = "已精修（Index-Translate）";
+                    if (cue.id == currentCueId) {
+                        final String shown = capSubtitleForFont(out);
+                        final String og = capSubtitleForFont(cue.original);
+                        ui.post(() -> {
+                            if (cue.id != currentCueId) return;
+                            subtitle.setText(bilingualBox.isChecked()
+                                    && !og.equals(shown) ? shown + "\n" + og : shown);
+                        });
+                    }
+                }
+                setRefineStatus("精修完成 " + batch.size()
+                        + " 句（Index-Translate，快速譯文保留在精修紀錄）");
+            } catch (Exception e) {
+                // 限流/逾時/412 降載：停 120 秒，快速軌不受影響
+                refineDisabledUntil = System.currentTimeMillis() + 120000;
+                for (RefineCue c : batch) c.state = "精修失敗，保留快速譯文";
+                setRefineStatus("Index 精修暫停 120 秒（" + e.getMessage()
+                        + "），字幕維持快速軌，不中斷。");
+            }
+        });
+    }
+
+    private void setRefineStatus(String msg) {
+        ui.post(() -> { if (refineStatusView != null) refineStatusView.setText(msg); });
+    }
+
+    private void showRefineHistory() {
+        StringBuilder sb = new StringBuilder();
+        synchronized (refineQueue) {
+            if (refineHistory.isEmpty())
+                sb.append("尚無精修紀錄。啟用 Index 範本並開啟雙軌精修後，"
+                        + "字幕快速譯文會在背景批次精修。");
+            for (RefineCue c : refineHistory) {
+                sb.append("原文：").append(c.original)
+                        .append("\n快速：").append(c.fast)
+                        .append("\n精修：").append(c.refined == null ? "—" : c.refined)
+                        .append("\n狀態：").append(c.state).append("\n\n");
+            }
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("精修紀錄（原文/快速譯文/精修譯文）")
+                .setMessage(sb.toString())
+                .setPositiveButton("關閉", null).show();
+    }
+
+    /** 聊天/彈幕精修：快速軌 ML Kit 先顯示，Index 批次精修俚語後替換。 */
+    private void enqueueChatRefine(ChatRow row) {
+        if (!refineEnabled() || row.fromCloud || row.refined) return;
+        if (row.translated == null || row.msg.text.trim().isEmpty()) return;
+        synchronized (chatRefineQueue) {
+            chatRefineQueue.addLast(row);
+            if (chatRefineQueue.size() >= 8) { flushChatRefine(); return; }
+            ui.postDelayed(this::flushChatRefine, 6000);
+        }
+    }
+    private void flushChatRefine() {
+        java.util.List<ChatRow> batch = new ArrayList<>();
+        synchronized (chatRefineQueue) {
+            while (!chatRefineQueue.isEmpty() && batch.size() < 8)
+                batch.add(chatRefineQueue.pollFirst());
+        }
+        if (batch.isEmpty() || !refineEnabled()) return;
+        net.execute(() -> {
+            try {
+                java.util.List<String> lines = new ArrayList<>();
+                for (ChatRow r : batch) lines.add(r.msg.text);
+                java.util.List<String> outs = indexBatchTranslate(lines, "chat");
+                if (outs == null) throw new Exception("彈幕精修對齊失敗");
+                for (int i = 0; i < batch.size(); i++) {
+                    ChatRow row = batch.get(i);
+                    String out = outs.get(i) == null ? "" : outs.get(i).trim();
+                    if ("zh-TW".equals(targetLang()))
+                        out = TraditionalChinese.convert(out);
+                    if (out.isEmpty() || out.equals(row.translated)) continue;
+                    row.fastTranslated = row.translated;
+                    row.translated = out;
+                    row.refined = true;
+                    row.note = "Index 精修（快速譯文：" + row.fastTranslated + "）";
+                    ui.post(() -> { renderChatRow(row); renderOverlayChat(); });
+                }
+            } catch (Exception e) {
+                refineDisabledUntil = System.currentTimeMillis() + 120000;
+                setRefineStatus("Index 彈幕精修暫停 120 秒（" + e.getMessage()
+                        + "），聊天維持快速譯文。");
+            }
+        });
+    }
+
     private void updateMainButton() {
         ui.post(() -> {
             if (internalActive) micBtn.setText("⏹ 停止內部音訊翻譯");
@@ -3370,6 +3769,9 @@ public class MainActivity extends Activity {
         if (fOcrEndpoint != null) fOcrEndpoint.setText(prefs.getString("ocrEndpoint", ""));
         if (fOcrModel != null) fOcrModel.setText(prefs.getString("ocrModel", ""));
         if (fOcrKey != null) fOcrKey.setText(prefs.getString("ocrKey", ""));
+        if (fGlossary != null) fGlossary.setText(prefs.getString("glossary", ""));
+        if (refineBox != null) refineBox.setChecked(
+                prefs.getBoolean("indexRefineEnabled", true));
         if (ocrEngineSpinner != null) ocrEngineSpinner.setSelection(ocrEngineIdx());
         updateOcrEngineUi();
         if (providerSpinner != null)
@@ -3430,6 +3832,8 @@ public class MainActivity extends Activity {
                     : fOcrModel.getText().toString().trim())
             .putString("ocrKey", fOcrKey == null ? ""
                     : fOcrKey.getText().toString().trim())
+            .putString("glossary", fGlossary == null ? prefs.getString("glossary", "")
+                    : fGlossary.getText().toString().trim())
             .putInt("providerIdx", providerSpinner == null ? 0
                     : providerSpinner.getSelectedItemPosition())
             .putInt("fallbackIdx", fallbackSpinner == null ? 0
@@ -3752,13 +4156,23 @@ public class MainActivity extends Activity {
     private CheckBox searchLiveOnlyBox;
     private TextView searchStatus;
     private Button searchNextBtn, searchCollapseBtn;
-    private static final String[] SEARCH_PLATFORMS = {"YouTube", "Twitch"};
+    private static final String[] SEARCH_PLATFORMS = {"YouTube", "Twitch", "Bilibili"};
     private static final String[] SEARCH_SORTS = {"排序：相關性", "排序：收看/觀看人數", "排序：最新（直播優先）"};
     private final ArrayList<SearchCore.Result> searchResults = new ArrayList<>();
     private String searchContinuation = null, searchKeyword = "";
     private String searchYtKey = "", searchYtVer = "";
     private boolean searchUsingDataApi = false;
     private volatile int searchGen = 0;
+    // v1.6.19 Bilibili 搜尋：類型/關鍵字翻譯預覽/結果翻譯/快取
+    private LinearLayout biliSearchRow, kwTrRow;
+    private Spinner biliTypeSpinner, kwTrSpinner;
+    private EditText kwPreviewInput;
+    private Button searchTrBtn;
+    private boolean searchTrOn = false;
+    private final LinkedHashMap<String, Object[]> biliSearchCache =
+            new LinkedHashMap<>();
+    private final LinkedHashMap<String, String[]> searchTrCache =
+            new LinkedHashMap<>();
 
     private void buildSearchUi(LinearLayout root) {
         searchSection = new LinearLayout(this);
@@ -3830,13 +4244,14 @@ public class MainActivity extends Activity {
         LinearLayout ctrlRow = new LinearLayout(this);
         ctrlRow.setGravity(Gravity.CENTER_VERTICAL);
         searchPlatformSpinner = spinner(SEARCH_PLATFORMS);
-        searchPlatformSpinner.setSelection(prefIdx("searchPlatformIdx", 0, 2));
+        searchPlatformSpinner.setSelection(prefIdx("searchPlatformIdx", 0, 3));
         searchPlatformSpinner.setOnItemSelectedListener(
                 new AdapterView.OnItemSelectedListener() {
                     @Override public void onItemSelected(AdapterView<?> p, View v,
                                                          int pos, long id) {
                         if (!uiReady || loadingSettings) return;
                         prefs.edit().putInt("searchPlatformIdx", pos).apply();
+                        updateBiliSearchUi();
                     }
                     @Override public void onNothingSelected(AdapterView<?> p) {}
                 });
@@ -3885,6 +4300,68 @@ public class MainActivity extends Activity {
         sortRow.addView(searchSortSpinner); sortRow.addView(platformBtn);
         searchBody.addView(sortRow);
 
+        // v1.6.19 Bilibili 類型分段（影片/直播/番劇）
+        biliSearchRow = new LinearLayout(this);
+        biliSearchRow.setGravity(Gravity.CENTER_VERTICAL);
+        biliTypeSpinner = spinner(new String[]{
+                "Bilibili 影片", "Bilibili 直播", "Bilibili 番劇"});
+        biliTypeSpinner.setSelection(prefIdx("biliSearchTypeIdx", 0, 3));
+        biliTypeSpinner.setOnItemSelectedListener(
+                new AdapterView.OnItemSelectedListener() {
+                    @Override public void onItemSelected(AdapterView<?> p, View v,
+                                                         int pos, long id) {
+                        if (uiReady) prefs.edit()
+                                .putInt("biliSearchTypeIdx", pos).apply();
+                    }
+                    @Override public void onNothingSelected(AdapterView<?> p) {}
+                });
+        LinearLayout.LayoutParams btLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f);
+        btLp.setMarginEnd(dp(8)); btLp.topMargin = dp(6);
+        biliTypeSpinner.setLayoutParams(btLp);
+        searchTrBtn = btn("翻譯搜尋結果");
+        searchTrBtn.setMinWidth(0);
+        searchTrBtn.setOnClickListener(v -> toggleSearchTranslation());
+        LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        stLp.topMargin = dp(6); searchTrBtn.setLayoutParams(stLp);
+        biliSearchRow.addView(biliTypeSpinner); biliSearchRow.addView(searchTrBtn);
+        searchBody.addView(biliSearchRow);
+
+        // 關鍵字可選翻譯再搜尋（預覽可見可改，不偷偷改寫）
+        kwTrRow = new LinearLayout(this);
+        kwTrRow.setGravity(Gravity.CENTER_VERTICAL);
+        kwTrSpinner = spinner(new String[]{
+                "關鍵字不翻譯", "關鍵字翻簡中", "關鍵字翻日文", "關鍵字翻英文"});
+        kwTrSpinner.setSelection(prefIdx("kwTrIdx", 0, 4));
+        kwTrSpinner.setOnItemSelectedListener(
+                new AdapterView.OnItemSelectedListener() {
+                    @Override public void onItemSelected(AdapterView<?> p, View v,
+                                                         int pos, long id) {
+                        if (uiReady) prefs.edit().putInt("kwTrIdx", pos).apply();
+                    }
+                    @Override public void onNothingSelected(AdapterView<?> p) {}
+                });
+        LinearLayout.LayoutParams ktLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.1f);
+        ktLp.setMarginEnd(dp(8)); ktLp.topMargin = dp(6);
+        kwTrSpinner.setLayoutParams(ktLp);
+        kwPreviewInput = field("翻譯後關鍵字預覽（可改，搜尋用這個）", false);
+        LinearLayout.LayoutParams kpLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f);
+        kpLp.setMarginEnd(dp(8)); kpLp.topMargin = dp(6);
+        kwPreviewInput.setLayoutParams(kpLp);
+        Button kwTrBtn = btn("翻譯關鍵字");
+        kwTrBtn.setMinWidth(0);
+        kwTrBtn.setOnClickListener(v -> translateSearchKeyword());
+        LinearLayout.LayoutParams kbLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f);
+        kbLp.topMargin = dp(6); kwTrBtn.setLayoutParams(kbLp);
+        kwTrRow.addView(kwTrSpinner); kwTrRow.addView(kwPreviewInput);
+        kwTrRow.addView(kwTrBtn);
+        searchBody.addView(kwTrRow);
+        updateBiliSearchUi();
+
         searchHistoryRow = new LinearLayout(this);
         searchHistoryRow.setOrientation(LinearLayout.VERTICAL);
         searchBody.addView(searchHistoryRow);
@@ -3892,7 +4369,8 @@ public class MainActivity extends Activity {
 
         searchStatus = infoText(); searchStatus.setTextColor(C_TEXT);
         searchStatus.setText("免金鑰搜尋：輸入關鍵字按搜尋，點結果直接播放並連聊天。"
-                + "只看直播預設開。");
+                + "只看直播預設開。Bilibili 搜尋使用非官方介面，可能隨時失效"
+                + "或限流；播放使用官方嵌入播放器。");
         searchBody.addView(searchStatus);
         Button twitchLoginBtn = btn("Twitch 官方登入搜尋（逐步引導 5 步）");
         twitchLoginBtn.setOnClickListener(v -> openChatAuthWizard("twitch"));
@@ -4003,11 +4481,12 @@ public class MainActivity extends Activity {
     private void openPlatformSearch() {
         String kw = searchInput == null ? ""
                 : searchInput.getText().toString().trim();
-        boolean twitch = searchPlatformSpinner != null
-                && searchPlatformSpinner.getSelectedItemPosition() == 1;
+        int plat = searchPlatformSpinner == null ? 0
+                : searchPlatformSpinner.getSelectedItemPosition();
         try {
             String enc = URLEncoder.encode(kw, "UTF-8");
-            openUrl(twitch ? "https://www.twitch.tv/search?term=" + enc
+            openUrl(plat == 2 ? "https://search.bilibili.com/all?keyword=" + enc
+                    : plat == 1 ? "https://www.twitch.tv/search?term=" + enc
                     : "https://www.youtube.com/results?search_query=" + enc);
         } catch (Exception e) {
             toast("無法開啟平台搜尋：" + e.getMessage());
@@ -4017,8 +4496,17 @@ public class MainActivity extends Activity {
     private void doSearch(String keyword, boolean append) {
         String kw = keyword == null ? "" : keyword.trim();
         if (kw.isEmpty()) { toast("先輸入搜尋關鍵字"); return; }
-        boolean twitch = searchPlatformSpinner != null
-                && searchPlatformSpinner.getSelectedItemPosition() == 1;
+        int platIdx = searchPlatformSpinner == null ? 0
+                : searchPlatformSpinner.getSelectedItemPosition();
+        boolean twitch = platIdx == 1;
+        boolean bili = platIdx == 2;
+        // Bilibili：關鍵字翻譯預覽非空時用預覽搜尋（可見可改）
+        if (bili && !append && kwPreviewInput != null
+                && !kwPreviewInput.getText().toString().trim().isEmpty())
+            kw = kwPreviewInput.getText().toString().trim();
+        final String fkw = kw;
+        final int biliType = biliTypeSpinner == null ? 0
+                : biliTypeSpinner.getSelectedItemPosition();
         boolean liveOnly = searchLiveOnlyBox == null || searchLiveOnlyBox.isChecked();
         int sortIdx = searchSortSpinner == null ? 0
                 : searchSortSpinner.getSelectedItemPosition();
@@ -4037,14 +4525,16 @@ public class MainActivity extends Activity {
         }
         final int gen = ++searchGen;
         final String continuation = append ? searchContinuation : null;
-        searchStatus.setText("搜尋中（" + (twitch ? "Twitch" : "YouTube")
+        searchStatus.setText("搜尋中（" + (bili ? "Bilibili"
+                : twitch ? "Twitch" : "YouTube")
                 + (liveOnly ? "・只看直播" : "") + "）：「" + kw + "」…");
         if (searchNextBtn != null) searchNextBtn.setEnabled(false);
         new Thread(() -> {
             try {
-                Object[] out = twitch
-                        ? searchTwitch(kw, liveOnly, continuation)
-                        : searchYouTube(kw, liveOnly, sortIdx, continuation);
+                Object[] out = bili
+                        ? searchBilibili(fkw, biliType, sortIdx, continuation)
+                        : twitch ? searchTwitch(fkw, liveOnly, continuation)
+                        : searchYouTube(fkw, liveOnly, sortIdx, continuation);
                 SearchCore.Page page = (SearchCore.Page) out[0];
                 String source = (String) out[1];
                 if (gen != searchGen) return;
@@ -4063,10 +4553,14 @@ public class MainActivity extends Activity {
                     int total;
                     synchronized (searchResults) { total = searchResults.size(); }
                     searchStatus.setText(total == 0
-                            ? "沒有找到" + (liveOnly ? "直播" : "") + "結果：「" + kw
-                                    + "」。下一步：換關鍵字"
-                                    + (liveOnly ? "、關閉「只看直播」" : "")
-                                    + "，或按「開平台搜尋」。"
+                            ? (bili && biliType == 2
+                                    ? "番劇搜尋在此網路環境沒有結果（可能受地區限制，"
+                                            + "待台灣 IP 實測）。可改貼番劇連結（ep/ss）"
+                                            + "直接播放，或按「開平台搜尋」。"
+                                    : "沒有找到" + (liveOnly && !bili ? "直播" : "")
+                                            + "結果：「" + fkw + "」。下一步：換關鍵字"
+                                            + (liveOnly && !bili ? "、關閉「只看直播」" : "")
+                                            + "，或按「開平台搜尋」。")
                             : "找到 " + total + " 個結果（" + fsource + "），點結果直接播放並連聊天。");
                     if (searchNextBtn != null) {
                         searchNextBtn.setEnabled(true);
@@ -4082,7 +4576,8 @@ public class MainActivity extends Activity {
                     if (gen != searchGen) return;
                     searchStatus.setText("搜尋失敗/被擋：" + msg
                             + "。這不代表沒有結果。下一步：按「開平台搜尋」，"
-                            + (twitch
+                            + (bili ? "或直接貼上 Bilibili 連結播放。"
+                                    : twitch
                                     ? "或完成 Twitch 登入設定後用官方搜尋"
                                             + "（發言框旁逐步引導）。"
                                     : "或在搜尋進階設定填 YouTube Data API "
@@ -4254,6 +4749,154 @@ public class MainActivity extends Activity {
         return new JSONObject(r[1]);
     }
 
+    private void updateBiliSearchUi() {
+        boolean bili = searchPlatformSpinner != null
+                && searchPlatformSpinner.getSelectedItemPosition() == 2;
+        if (biliSearchRow != null)
+            biliSearchRow.setVisibility(bili ? View.VISIBLE : View.GONE);
+        if (kwTrRow != null)
+            kwTrRow.setVisibility(bili ? View.VISIBLE : View.GONE);
+        if (searchLiveOnlyBox != null)
+            searchLiveOnlyBox.setVisibility(bili ? View.GONE : View.VISIBLE);
+    }
+
+    /** Bilibili WBI 搜尋：快取 5 分鐘、限流在 biliGetJson、412 退避明示。 */
+    private Object[] searchBilibili(String kw, int typeIdx, int sortIdx,
+                                    String continuation) throws Exception {
+        String[] types = {"video", "live_room", "media_bangumi"};
+        String type = types[Math.max(0, Math.min(2, typeIdx))];
+        String order = typeIdx == 1
+                ? (sortIdx == 2 ? "live_time" : "online")
+                : sortIdx == 1 ? "click" : sortIdx == 2 ? "pubdate" : "totalrank";
+        if (typeIdx == 2) order = "totalrank";
+        int pageNum = continuation == null ? 1
+                : BilibiliCore.parseInt(continuation, 1);
+        String cacheKey = type + "|" + kw + "|" + order + "|" + pageNum;
+        synchronized (biliSearchCache) {
+            Object[] hit = biliSearchCache.get(cacheKey);
+            if (hit != null && System.currentTimeMillis() - (Long) hit[0] < 300000)
+                return new Object[]{hit[1], "Bilibili 快取（5 分鐘內）"};
+        }
+        LinkedHashMap<String, String> params = new LinkedHashMap<>();
+        params.put("search_type", type);
+        params.put("keyword", kw);
+        params.put("page", String.valueOf(pageNum));
+        params.put("order", order);
+        JSONObject root = biliSignedGet(
+                "https://api.bilibili.com/x/web-interface/wbi/search/type", params);
+        BilibiliCore.BiliPage biliPage = BilibiliCore.parseSearch(root, type);
+        SearchCore.Page page = new SearchCore.Page();
+        page.results.addAll(biliPage.results);
+        page.continuation = pageNum < biliPage.numPages
+                ? String.valueOf(pageNum + 1) : null;
+        synchronized (biliSearchCache) {
+            biliSearchCache.put(cacheKey,
+                    new Object[]{System.currentTimeMillis(), page});
+            while (biliSearchCache.size() > 20)
+                biliSearchCache.remove(biliSearchCache.keySet().iterator().next());
+        }
+        return new Object[]{page, "Bilibili 非官方搜尋介面"};
+    }
+
+    /** 關鍵字翻譯預覽：Index 優先，失敗保留原文並明示。 */
+    private void translateSearchKeyword() {
+        String kw = searchInput == null ? ""
+                : searchInput.getText().toString().trim();
+        if (kw.isEmpty()) { toast("先輸入搜尋關鍵字"); return; }
+        int idx = kwTrSpinner == null ? 0 : kwTrSpinner.getSelectedItemPosition();
+        if (idx == 0) { kwPreviewInput.setText(kw); return; }
+        String[] codes = {"", "zh-CN", "ja", "en"};
+        String[] names = {"", "簡體中文", "日本語", "English"};
+        searchStatus.setText("翻譯關鍵字中（" + names[idx] + "）…");
+        net.execute(() -> {
+            try {
+                String out;
+                if (indexTemplateEnabled() || cloudEnabledFor("video"))
+                    out = cloudTranslateKind(kw, codes[idx], names[idx],
+                            "search", null);
+                else throw new Exception("未啟用 Index 範本/雲端翻譯");
+                ui.post(() -> {
+                    kwPreviewInput.setText(out.trim());
+                    searchStatus.setText("關鍵字已翻成" + names[idx] + "：「"
+                            + out.trim() + "」（預覽可改，按搜尋用這個關鍵字）");
+                });
+            } catch (Exception e) {
+                ui.post(() -> {
+                    kwPreviewInput.setText(kw);
+                    searchStatus.setText("關鍵字翻譯失敗（" + e.getMessage()
+                            + "），保留原文搜尋。啟用 Index 範本可免金鑰翻譯。");
+                });
+            }
+        });
+    }
+
+    /** 搜尋結果翻譯：標題/簡介/UP主批次＋快取去重＋原文切換，失敗保留原文。 */
+    private void toggleSearchTranslation() {
+        if (searchTrOn) {
+            searchTrOn = false;
+            searchTrBtn.setText("翻譯搜尋結果");
+            renderSearchResults();
+            return;
+        }
+        java.util.List<SearchCore.Result> copy;
+        synchronized (searchResults) { copy = new ArrayList<>(searchResults); }
+        if (copy.isEmpty()) { toast("先搜尋，之後再翻譯結果"); return; }
+        searchStatus.setText("翻譯搜尋結果中（標題/簡介/UP主）…");
+        net.execute(() -> {
+            try {
+                // 收集未快取文字並去重
+                LinkedHashMap<String, String> textMap = new LinkedHashMap<>();
+                for (SearchCore.Result r : copy) {
+                    if (searchTrCache.containsKey(r.platform + ":" + r.id))
+                        continue;
+                    for (String t : new String[]{r.title, r.desc, r.channel})
+                        if (t != null && !t.trim().isEmpty())
+                            textMap.put(t, null);
+                }
+                java.util.List<String> texts =
+                        new ArrayList<>(textMap.keySet());
+                if (!texts.isEmpty() && indexTemplateEnabled()) {
+                    for (int i = 0; i < texts.size(); i += 15) {
+                        java.util.List<String> chunk = texts.subList(i,
+                                Math.min(texts.size(), i + 15));
+                        java.util.List<String> outs =
+                                indexBatchTranslate(chunk, "search");
+                        if (outs == null)
+                            throw new Exception("批次翻譯對齊失敗");
+                        for (int j = 0; j < chunk.size(); j++)
+                            textMap.put(chunk.get(j), outs.get(j));
+                    }
+                } else {
+                    // 無 Index：本地簡→繁轉換（標題多為簡體），不假裝雲端翻譯
+                    for (String t : texts)
+                        textMap.put(t, TraditionalChinese.convert(t));
+                }
+                for (SearchCore.Result r : copy) {
+                    String key = r.platform + ":" + r.id;
+                    if (searchTrCache.containsKey(key)) continue;
+                    searchTrCache.put(key, new String[]{
+                            textMap.getOrDefault(r.title, r.title),
+                            r.desc == null || r.desc.isEmpty() ? ""
+                                    : textMap.getOrDefault(r.desc, r.desc),
+                            textMap.getOrDefault(r.channel, r.channel)});
+                }
+                while (searchTrCache.size() > 200)
+                    searchTrCache.remove(searchTrCache.keySet().iterator().next());
+                ui.post(() -> {
+                    searchTrOn = true;
+                    searchTrBtn.setText("顯示原文");
+                    renderSearchResults();
+                    searchStatus.setText(indexTemplateEnabled()
+                            ? "搜尋結果已翻譯（Index-Translate 批次，原文可切換）"
+                            : "搜尋結果已做本地簡→繁轉換（啟用 Index 範本可完整翻譯）");
+                });
+            } catch (Exception e) {
+                ui.post(() -> searchStatus.setText(
+                        "搜尋結果翻譯失敗（" + e.getMessage() + "），保留原文。"));
+            }
+        });
+    }
+
     private void renderSearchResults() {
         if (searchResultsList == null) return;
         searchResultsList.removeAllViews();
@@ -4271,18 +4914,31 @@ public class MainActivity extends Activity {
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             lp.topMargin = dp(8); row.setLayoutParams(lp);
+            String[] tr = searchTrOn
+                    ? searchTrCache.get(r.platform + ":" + r.id) : null;
             TextView title = new TextView(this);
-            title.setText(r.title);
+            title.setText(tr != null ? tr[0] : r.title);
             title.setTextSize(14); title.setTextColor(C_TEXT);
             title.setTypeface(Typeface.DEFAULT_BOLD);
             title.setMaxLines(1);
             title.setEllipsize(android.text.TextUtils.TruncateAt.END);
             TextView meta = new TextView(this);
             meta.setText((r.meta.isEmpty() ? "" : r.meta + "・")
-                    + r.channel + "（點按播放並連聊天）");
+                    + (tr != null ? tr[2] : r.channel) + "（點按播放並連聊天）");
             meta.setTextSize(12); meta.setTextColor(C_MUTED);
             meta.setPadding(0, dp(4), 0, 0);
-            row.addView(title); row.addView(meta);
+            row.addView(title);
+            String descShown = tr != null ? tr[1] : r.desc;
+            if (descShown != null && !descShown.isEmpty()) {
+                TextView desc = new TextView(this);
+                desc.setText(descShown);
+                desc.setTextSize(12); desc.setTextColor(C_MUTED);
+                desc.setMaxLines(2);
+                desc.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                desc.setPadding(0, dp(3), 0, 0);
+                row.addView(desc);
+            }
+            row.addView(meta);
             final SearchCore.Result fr = r;
             row.setOnClickListener(v -> {
                 String url = fr.url();
@@ -4365,6 +5021,7 @@ public class MainActivity extends Activity {
     private CheckBox chatSendTranslateBox;
     private TextView chatAuthStatus, oauthStatus;
     private Button chatSendBtn;
+    private Spinner draftToneSpinner;
 
     private static final class ChatRow {
         LiveChat.Msg msg;
@@ -4378,6 +5035,9 @@ public class MainActivity extends Activity {
         boolean translating = false;
         boolean failed = false;
         java.util.List<String> protectedTokens;
+        boolean fromCloud = false;      // v1.6.19 快速軌是否已是雲端/Index
+        String fastTranslated = null;   // 精修前的快速譯文（保留可查）
+        boolean refined = false;        // 已 Index 精修
     }
 
     private boolean chatEnabled() { return prefs.getBoolean("chatEnabled", true); }
@@ -4708,6 +5368,24 @@ public class MainActivity extends Activity {
         chatSendTranslateBox.setOnCheckedChangeListener((b, c) ->
                 prefs.edit().putBoolean("chatSendTranslate", c).apply());
         chatBody.addView(chatSendTranslateBox);
+        // v1.6.19 發言草稿語氣（Bilibili 複製貼上；Index 啟用時套用）
+        LinearLayout toneRow = new LinearLayout(this);
+        toneRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView toneLabel = infoText(); toneLabel.setText("發言草稿語氣：");
+        draftToneSpinner = spinner(new String[]{
+                "一般", "禮貌", "口語", "粉絲應援"});
+        draftToneSpinner.setSelection(prefIdx("draftToneIdx", 0, 4));
+        draftToneSpinner.setOnItemSelectedListener(
+                new AdapterView.OnItemSelectedListener() {
+                    @Override public void onItemSelected(AdapterView<?> p, View v,
+                                                         int pos, long id) {
+                        if (uiReady) prefs.edit().putInt("draftToneIdx", pos).apply();
+                    }
+                    @Override public void onNothingSelected(AdapterView<?> p) {}
+                });
+        toneRow.addView(toneLabel);
+        toneRow.addView(draftToneSpinner);
+        chatBody.addView(toneRow);
 
         TextView hint = infoText(); hint.setTextSize(12);
         hint.setText("發言三條路：①免登入複製貼上（上方複製按鈕，未設定時主要方式）"
@@ -4947,6 +5625,9 @@ public class MainActivity extends Activity {
         java.net.Socket sock = chatSocket;
         chatSocket = null;
         if (sock != null) { try { sock.close(); } catch (Exception ignored) {} }
+        java.net.Socket bsock = biliSocket;
+        biliSocket = null;
+        if (bsock != null) { try { bsock.close(); } catch (Exception ignored) {} }
         synchronized (chatPending) { chatPending.clear(); }
         chatSetState(reason);
         refreshChatKindUi();
@@ -4961,8 +5642,37 @@ public class MainActivity extends Activity {
         }
         String ytId = LiveChat.youtubeId(url);
         String twCh = ytId == null ? LiveChat.twitchChannel(url) : null;
+        BilibiliCore.Ref bili = (ytId == null && twCh == null)
+                ? BilibiliCore.parse(url) : null;
+        if (bili != null && bili.isLive()) {
+            String key = "bili:" + bili.roomId;
+            if (key.equals(chatSourceKey)) return;
+            chatStop("切換聊天來源…");
+            chatSourceKey = key;
+            chatReceived = 0; chatDropped = 0; chatTranslated = 0;
+            chatSeenCounter = 0; chatPolls = 0; chatLastActions = -1;
+            chatPaused = false;
+            synchronized (chatRateWindow) { chatRateWindow.clear(); }
+            clearChatDisplay();
+            chatKind = LiveChat.KIND_BILIBILI;
+            chatSourceLabel = "Bilibili 直播彈幕（唯讀，房間 " + bili.roomId + "）";
+            chatSetState("連線中（匿名彈幕唯讀，免登入、不讀 Cookie）…");
+            refreshChatKindUi();
+            final int gen = chatGen;
+            final String room = bili.roomId;
+            new Thread(() -> chatBilibiliLoop(gen, room), "chat-bili").start();
+            return;
+        }
+        if (bili != null) {
+            chatStop("Bilibili 影片/番劇沒有即時聊天室（直播才有彈幕翻譯）；"
+                    + "字幕翻譯照常用內部音訊辨識。官方字幕需登入，愛翻譯不代登入。");
+            chatKind = LiveChat.KIND_NONE;
+            chatSourceLabel = "Bilibili（非直播）";
+            clearChatDisplay(); refreshChatKindUi(); chatRefreshStatus();
+            return;
+        }
         if (ytId == null && twCh == null) {
-            chatStop("此連結沒有聊天室：不是 YouTube／Twitch 直播或直播存檔"
+            chatStop("此連結沒有聊天室：不是 YouTube／Twitch／Bilibili 直播或直播存檔"
                     + "（HLS／其他網站不支援聊天翻譯，字幕翻譯不受影響）。"
                     + "下一步：貼上直播或已結束直播存檔連結。");
             chatKind = LiveChat.KIND_NONE;
@@ -6403,6 +7113,8 @@ public class MainActivity extends Activity {
     private void chatSendClicked() {
         String url = currentUrl.isEmpty()
                 ? urlInput.getText().toString().trim() : currentUrl;
+        BilibiliCore.Ref bili = BilibiliCore.parse(url);
+        if (bili != null && bili.isLive()) { biliDraftPreview(false); return; }
         String ytId = LiveChat.youtubeId(url);
         String twCh = ytId == null ? LiveChat.twitchChannel(url) : null;
         if (chatKind == LiveChat.KIND_REPLAY) {
@@ -6480,6 +7192,8 @@ public class MainActivity extends Activity {
     private void chatCopyTranslated(boolean openApp) {
         String url = currentUrl.isEmpty()
                 ? urlInput.getText().toString().trim() : currentUrl;
+        BilibiliCore.Ref bili = BilibiliCore.parse(url);
+        if (bili != null && bili.isLive()) { biliDraftPreview(openApp); return; }
         String ytId = LiveChat.youtubeId(url);
         String twCh = ytId == null ? LiveChat.twitchChannel(url) : null;
         if (chatKind == LiveChat.KIND_REPLAY) {
@@ -6487,7 +7201,7 @@ public class MainActivity extends Activity {
             return;
         }
         if (ytId == null && twCh == null) {
-            toast("先貼上 YouTube／Twitch 直播連結");
+            toast("先貼上 YouTube／Twitch／Bilibili 直播連結");
             return;
         }
         String text = chatSendInput == null ? ""
@@ -6945,8 +7659,10 @@ public class MainActivity extends Activity {
             net.execute(() -> {
                 try {
                     java.util.List<String> outs = cloudTranslateChatBatch(batch);
-                    for (int i = 0; i < batch.size(); i++)
+                    for (int i = 0; i < batch.size(); i++) {
+                        batch.get(i).fromCloud = true;
                         finishChatTranslation(batch.get(i), outs.get(i));
+                    }
                 } catch (Exception e) {
                     if (fallbackIdx() == 2) {
                         for (ChatRow r : batch) failChatTranslation(r,
@@ -7122,6 +7838,7 @@ public class MainActivity extends Activity {
         }
         ui.post(() -> { renderChatRow(row); renderOverlayChat(); });
         chatRefreshStatus();
+        enqueueChatRefine(row); // v1.6.19 快速軌後 Index 精修（範本啟用才送）
     }
 
     private void failChatTranslation(ChatRow row, String note) {
@@ -7134,6 +7851,578 @@ public class MainActivity extends Activity {
 
     // ---------- 播放 ----------
     // v1.6.14 播放後自動收合搜尋、捲到播放器，播放畫面首屏可見
+    // ---------- v1.6.19 Bilibili（官方嵌入播放＋WBI 搜尋/資訊＋彈幕唯讀） ----------
+    // 邊界：不繞地區/會員/付費、不冒充登入、不要求 SESSDATA、不讀 Cookie；
+    // 官方 OAuth 非主站登入、不能解鎖字幕/會員，所以不實作登入。
+    // 官方字幕匿名 need_login_subtitle=true，無軌用內部音訊 ASR。
+    private BilibiliCore.Ref biliRef = null;
+    private LinearLayout biliBar, biliChips;
+    private TextView biliInfo;
+    private Button biliDanmakuBtn, biliLivePlayerBtn;
+    private boolean biliLiveH5 = true;
+    private volatile java.net.Socket biliSocket;
+    private String wbiMixin = "";
+    private long wbiMixinAt = 0;
+    private long biliLastReqAt = 0;
+    private volatile long biliBackoffUntil = 0;
+
+    private void buildBiliBar(LinearLayout root) {
+        biliBar = new LinearLayout(this);
+        biliBar.setOrientation(LinearLayout.VERTICAL);
+        biliBar.setVisibility(View.GONE);
+        LinearLayout row = new LinearLayout(this);
+        biliDanmakuBtn = btn("彈幕：關");
+        biliDanmakuBtn.setOnClickListener(v -> {
+            boolean on = !prefs.getBoolean("biliDanmakuOn", false);
+            prefs.edit().putBoolean("biliDanmakuOn", on).apply();
+            if (biliRef != null) loadBiliEmbed(biliRef);
+            toast(on ? "播放器彈幕已開（可能遮住翻譯字幕）"
+                    : "播放器彈幕已關（翻譯字幕不被遮）");
+        });
+        biliLivePlayerBtn = btn("直播播放器：H5");
+        biliLivePlayerBtn.setOnClickListener(v -> {
+            biliLiveH5 = !biliLiveH5;
+            if (biliRef != null) loadBiliEmbed(biliRef);
+        });
+        Button openBtn = btn("在 Bilibili 開啟");
+        openBtn.setOnClickListener(v -> {
+            if (biliRef != null) openUrl(biliRef.canonicalUrl());
+        });
+        for (Button b : new Button[]{biliDanmakuBtn, biliLivePlayerBtn, openBtn}) {
+            b.setMinWidth(0); b.setMinHeight(dp(48));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            lp.setMarginEnd(dp(8)); lp.topMargin = dp(6); b.setLayoutParams(lp);
+            row.addView(b);
+        }
+        biliBar.addView(row);
+        // 橫向選集列用水平捲動容器
+        android.widget.HorizontalScrollView hsv =
+                new android.widget.HorizontalScrollView(this);
+        biliChips = new LinearLayout(this);
+        biliChips.setOrientation(LinearLayout.HORIZONTAL);
+        hsv.addView(biliChips);
+        biliBar.addView(hsv);
+        biliInfo = infoText(); biliInfo.setTextSize(12);
+        biliBar.addView(biliInfo);
+        LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        barLp.topMargin = dp(4); biliBar.setLayoutParams(barLp);
+        root.addView(biliBar); // 可見性由 playBilibili/selectFeature 管理，不進 videoOnlyViews
+    }
+
+    private void loadBiliEmbed(BilibiliCore.Ref ref) {
+        boolean danmaku = prefs.getBoolean("biliDanmakuOn", false);
+        biliDanmakuBtn.setText(danmaku ? "彈幕：開" : "彈幕：關");
+        biliLivePlayerBtn.setText(biliLiveH5 ? "直播播放器：H5" : "直播播放器：活動版");
+        biliLivePlayerBtn.setVisibility(ref.isLive() ? View.VISIBLE : View.GONE);
+        String embed = BilibiliCore.embedUrl(ref, danmaku, biliLiveH5);
+        String html = "<!DOCTYPE html><html><head><meta name=\"viewport\" "
+                + "content=\"width=device-width,initial-scale=1\">"
+                + "<style>html,body{margin:0;padding:0;background:#000;height:100%}"
+                + "iframe{border:0;width:100%;height:100%;display:block}</style></head>"
+                + "<body><iframe src=\"" + embed + "\" "
+                + "allow=\"autoplay; encrypted-media; picture-in-picture; fullscreen\" "
+                + "allowfullscreen></iframe></body></html>";
+        web.loadDataWithBaseURL("https://com.ailivetranslate.app", html,
+                "text/html", "UTF-8", null);
+    }
+
+    private void playBilibili(BilibiliCore.Ref ref) {
+        biliRef = ref;
+        playingYtId = null;
+        video.stopPlayback(); hlsStarted = false;
+        video.setVisibility(View.GONE); web.setVisibility(View.VISIBLE);
+        biliBar.setVisibility(View.VISIBLE);
+        biliChips.removeAllViews();
+        loadBiliEmbed(ref);
+        String loginNote = "Bilibili 官方字幕需登入帳號才提供，愛翻譯不代登入"
+                + "（官方 OAuth 非主站登入，不能解鎖字幕/會員；不要求貼 "
+                + "SESSDATA、不讀 Cookie）。翻譯字幕用內部音訊辨識（預設），"
+                + "按下方開始翻譯；官方播放器無可靠進度回報，字幕以擷取時鐘為準。";
+        if (ref.isLive()) {
+            biliInfo.setText("Bilibili 直播房間 " + ref.roomId
+                    + "（官方直播嵌入播放器，彈幕預設關）。" + loginNote
+                    + "彈幕翻譯在下方聊天面板（唯讀）。");
+            setStatus("來源：Bilibili 直播（官方嵌入）。字幕模式：" + modeName()
+                    + "。若 H5 播放器無法播放，點「直播播放器」切活動版。");
+            return;
+        }
+        biliInfo.setText(loginNote);
+        setStatus("來源：Bilibili 官方外鏈播放器。字幕模式：" + modeName()
+                + "。地區/會員/付費限制由官方播放器顯示，愛翻譯不繞過。");
+        // 非同步取標題/選集/字幕狀態（失敗仍可嵌入播放）
+        net.execute(() -> {
+            try {
+                BilibiliCore.ViewInfo info;
+                if (ref.kind == BilibiliCore.KIND_MD) {
+                    JSONObject md = biliGetJson("https://api.bilibili.com"
+                            + "/pgc/review/user?media_id=" + ref.mdId);
+                    JSONObject media = md.optJSONObject("result") == null ? null
+                            : md.optJSONObject("result").optJSONObject("media");
+                    long ss = media == null ? 0 : media.optLong("season_id", 0);
+                    if (ss == 0) throw new Exception("md 連結轉換失敗");
+                    ref.ssId = String.valueOf(ss); ref.kind = BilibiliCore.KIND_SS;
+                    ui.post(() -> loadBiliEmbed(ref));
+                }
+                if (ref.kind == BilibiliCore.KIND_EP
+                        || ref.kind == BilibiliCore.KIND_SS) {
+                    String q = !ref.epId.isEmpty() ? "ep_id=" + ref.epId
+                            : "season_id=" + ref.ssId;
+                    info = BilibiliCore.parseSeason(biliGetJson(
+                            "https://api.bilibili.com/pgc/view/web/season?" + q));
+                } else {
+                    LinkedHashMap<String, String> params = new LinkedHashMap<>();
+                    if (!ref.bvid.isEmpty()) params.put("bvid", ref.bvid);
+                    else params.put("aid", ref.aid);
+                    info = BilibiliCore.parseView(biliSignedGet(
+                            "https://api.bilibili.com/x/web-interface/wbi/view",
+                            params));
+                    if (!info.bvid.isEmpty()) ref.bvid = info.bvid;
+                    if (!info.aid.isEmpty() && !"0".equals(info.aid))
+                        ref.aid = info.aid;
+                    // 多 P：依 p 選 cid 重載（cid 優先於 p）
+                    if (ref.cid.isEmpty() && info.parts.size() > 1) {
+                        int idx = Math.max(0, Math.min(info.parts.size() - 1,
+                                (ref.p > 0 ? ref.p : 1) - 1));
+                        ref.cid = info.parts.get(idx).cid;
+                        ui.post(() -> loadBiliEmbed(ref));
+                    } else if (ref.cid.isEmpty() && !info.cid.isEmpty()
+                            && !"0".equals(info.cid)) {
+                        ref.cid = info.cid;
+                    }
+                }
+                final BilibiliCore.ViewInfo fInfo = info;
+                ui.post(() -> renderBiliChips(ref, fInfo));
+                // 官方字幕狀態（只查狀態不取軌）
+                if (!ref.aid.isEmpty() && !ref.cid.isEmpty()) {
+                    JSONObject pv2 = biliGetJson("https://api.bilibili.com"
+                            + "/x/player/v2?aid=" + ref.aid + "&cid=" + ref.cid
+                            + "&subtitle=1");
+                    String state = BilibiliCore.subtitleState(pv2);
+                    ui.post(() -> biliInfo.setText(
+                            ("need_login".equals(state)
+                                    ? "官方字幕：需登入才提供（need_login_subtitle），"
+                                            + "愛翻譯不代登入。"
+                                    : "has_tracks".equals(state)
+                                            ? "官方播放器可能有 CC 字幕（點播放器 CC），"
+                                                    + "愛翻譯不擷取字幕軌。"
+                                            : "官方字幕：此影片無公開字幕軌。")
+                            + "翻譯字幕用內部音訊辨識，按開始翻譯；"
+                            + "全螢幕/隱藏字幕用播放器上方按鈕。"));
+                }
+            } catch (Exception e) {
+                ui.post(() -> biliInfo.setText("讀不到影片資訊（" + e.getMessage()
+                        + "），仍嘗試以官方播放器播放；標題與選集可能不完整。"
+                        + "此內容可能需要會員或受地區限制，官方播放器會顯示原因。"));
+            }
+        });
+    }
+
+    private void renderBiliChips(BilibiliCore.Ref ref,
+                                 BilibiliCore.ViewInfo info) {
+        biliChips.removeAllViews();
+        if (!info.title.isEmpty())
+            setStatus("Bilibili：" + info.title + "｜字幕模式：" + modeName()
+                    + (info.pay ? "｜此內容可能需會員/付費/受地區限制，"
+                            + "官方播放器會顯示，愛翻譯不繞過。" : ""));
+        if (info.parts.size() <= 1) return;
+        for (BilibiliCore.Part part : info.parts) {
+            Button chip = btn(part.label.trim());
+            chip.setMinWidth(0); chip.setMinHeight(dp(48));
+            chip.setOnClickListener(v -> {
+                if (!part.epId.isEmpty()) {
+                    ref.epId = part.epId; ref.kind = BilibiliCore.KIND_EP;
+                }
+                ref.cid = part.cid;
+                if (!part.bvid.isEmpty()) ref.bvid = part.bvid;
+                loadBiliEmbed(ref);
+                toast("已切換：" + part.label.trim()
+                        + (part.badgeVip ? "（會員集，官方播放器判定）" : ""));
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.setMarginEnd(dp(8)); lp.topMargin = dp(6);
+            chip.setLayoutParams(lp);
+            biliChips.addView(chip);
+        }
+    }
+
+    /** b23.tv 跟隨重定向（不帶 Cookie，最終 host 必須 *.bilibili.com）。 */
+    private String resolveB23(String shortUrl) throws Exception {
+        String url = shortUrl;
+        for (int i = 0; i < 5; i++) {
+            HttpURLConnection c = open(url, "GET", 15000);
+            c.setInstanceFollowRedirects(false);
+            c.setRequestProperty("User-Agent",
+                    "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 "
+                            + "Chrome/120.0 Mobile Safari/537.36");
+            int code = c.getResponseCode();
+            if (code >= 300 && code < 400) {
+                String loc = c.getHeaderField("Location");
+                if (loc == null || loc.isEmpty()) break;
+                url = loc.startsWith("http") ? loc
+                        : new URL(new URL(url), loc).toString();
+                continue;
+            }
+            break;
+        }
+        if (!BilibiliCore.allowedHost(url))
+            throw new Exception("短連結最終網址不在 bilibili.com，已拒絕");
+        return url;
+    }
+
+    // ---- WBI 原生 HTTP（裝置直連，無 CORS；快取金鑰 10 分、限流 1 req/s） ----
+    private synchronized String wbiMixin() throws Exception {
+        if (!wbiMixin.isEmpty()
+                && System.currentTimeMillis() - wbiMixinAt < 600000)
+            return wbiMixin;
+        JSONObject nav = biliGetJson("https://api.bilibili.com/x/web-interface/nav");
+        String[] keys = BilibiliCore.navKeys(nav);
+        if (keys == null) throw new Exception("取不到 WBI 金鑰");
+        wbiMixin = BilibiliCore.mixinKey(keys[0], keys[1]);
+        wbiMixinAt = System.currentTimeMillis();
+        return wbiMixin;
+    }
+
+    private JSONObject biliSignedGet(String base,
+            LinkedHashMap<String, String> params) throws Exception {
+        if (System.currentTimeMillis() < biliBackoffUntil)
+            throw new Exception("Bilibili 暫時限制查詢（風控退避中），"
+                    + "已停止自動重試，請稍後再試或直接貼連結播放");
+        String query = BilibiliCore.signQuery(params, wbiMixin(),
+                System.currentTimeMillis() / 1000);
+        try {
+            return biliGetJson(base + "?" + query);
+        } catch (Exception e) {
+            if (e.getMessage() != null && e.getMessage().contains("412")) {
+                // 簽名失效與風控外觀相似：刷新金鑰重簽一次，仍失敗退避
+                wbiMixin = ""; wbiMixinAt = 0;
+                String q2 = BilibiliCore.signQuery(params, wbiMixin(),
+                        System.currentTimeMillis() / 1000);
+                try { return biliGetJson(base + "?" + q2); }
+                catch (Exception e2) {
+                    biliBackoffUntil = System.currentTimeMillis() + 300000;
+                    throw new Exception("Bilibili 暫時限制查詢（412 風控），"
+                            + "已停止自動重試並退避 5 分鐘。請稍後再搜尋，"
+                            + "或直接貼上影片連結播放/按「開平台搜尋」");
+                }
+            }
+            throw e;
+        }
+    }
+
+    private JSONObject biliGetJson(String url) throws Exception {
+        synchronized (this) {
+            long wait = biliLastReqAt + 1000 - System.currentTimeMillis();
+            if (wait > 0) Thread.sleep(wait);
+            biliLastReqAt = System.currentTimeMillis();
+        }
+        HttpURLConnection c = open(url, "GET", 20000);
+        c.setRequestProperty("User-Agent",
+                "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 "
+                        + "(KHTML, like Gecko) Chrome/120.0.6099.43 Mobile Safari/537.36");
+        c.setRequestProperty("Referer", "https://www.bilibili.com/");
+        int code = c.getResponseCode();
+        InputStream in = code >= 200 && code < 300
+                ? c.getInputStream() : c.getErrorStream();
+        String text = "";
+        if (in != null) {
+            ByteArrayOutputStream o = new ByteArrayOutputStream();
+            byte[] b = new byte[16384]; int n;
+            while ((n = in.read(b)) > 0 && o.size() < 2000000) o.write(b, 0, n);
+            text = new String(o.toByteArray(), StandardCharsets.UTF_8);
+        }
+        if (code == 412) throw new Exception("HTTP 412 request was banned");
+        if (code < 200 || code >= 300)
+            throw new Exception("HTTP " + code);
+        JSONObject j = new JSONObject(text);
+        int apiCode = j.optInt("code", 0);
+        if (apiCode == -412 || apiCode == -403)
+            throw new Exception("HTTP 412 code=" + apiCode);
+        return j;
+    }
+
+    // ---- Bilibili 直播彈幕唯讀（getDanmuInfo 匿名 token＋WebSocket） ----
+    private void chatBilibiliLoop(int gen, String roomId) {
+        int failures = 0;
+        while (gen == chatGen && failures < 3) {
+            try {
+                LinkedHashMap<String, String> params = new LinkedHashMap<>();
+                params.put("id", roomId); params.put("type", "0");
+                JSONObject info = biliSignedGet("https://api.live.bilibili.com"
+                        + "/xlive/web-room/v1/index/getDanmuInfo", params);
+                String[] di = BilibiliCore.danmuInfo(info);
+                if (di == null)
+                    throw new Exception("getDanmuInfo 無 token（code="
+                            + info.optInt("code", -1) + "，可能未開播/風控）");
+                danmuWebSocket(gen, roomId, di[0], di[1],
+                        Integer.parseInt(di[2]));
+                failures++;
+                if (gen == chatGen) {
+                    chatSetState("彈幕連線中斷，自動重連（" + failures + "/3）…");
+                    Thread.sleep(3000L * failures);
+                }
+            } catch (Exception e) {
+                failures++;
+                if (gen != chatGen) return;
+                if (failures >= 3) {
+                    chatSetState("Bilibili 彈幕接不到（" + e.getMessage()
+                            + "）。已降級：播放與字幕翻譯不受影響，"
+                            + "彈幕可在官方播放器開啟彈幕看原文。");
+                    return;
+                }
+                try { Thread.sleep(3000L * failures); }
+                catch (InterruptedException ie) { return; }
+            }
+        }
+    }
+
+    /** 最小 WebSocket client（wss，client frame 遮罩，ping→pong）。 */
+    private void danmuWebSocket(int gen, String roomId, String token,
+                                String host, int port) throws Exception {
+        javax.net.ssl.SSLSocketFactory factory =
+                (javax.net.ssl.SSLSocketFactory)
+                        javax.net.ssl.SSLSocketFactory.getDefault();
+        java.net.Socket socket = factory.createSocket(host, port);
+        biliSocket = socket;
+        socket.setSoTimeout(45000);
+        try {
+            java.io.OutputStream out = socket.getOutputStream();
+            InputStream in = socket.getInputStream();
+            byte[] keyBytes = new byte[16];
+            new java.security.SecureRandom().nextBytes(keyBytes);
+            String key = Base64.encodeToString(keyBytes, Base64.NO_WRAP);
+            String handshake = "GET /sub HTTP/1.1\r\nHost: " + host + ":" + port
+                    + "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                    + "Sec-WebSocket-Key: " + key + "\r\n"
+                    + "Sec-WebSocket-Version: 13\r\n"
+                    + "User-Agent: Mozilla/5.0 (Linux; Android 13) "
+                    + "AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36\r\n"
+                    + "Origin: https://live.bilibili.com\r\n\r\n";
+            out.write(handshake.getBytes(StandardCharsets.UTF_8));
+            out.flush();
+            StringBuilder head = new StringBuilder();
+            int matched = 0;
+            while (matched < 4) {
+                int ch = in.read();
+                if (ch < 0) throw new Exception("WebSocket 握手被關閉");
+                head.append((char) ch);
+                matched = (ch == '\r' && (matched == 0 || matched == 2)) ? matched + 1
+                        : (ch == '\n' && (matched == 1 || matched == 3)) ? matched + 1
+                        : 0;
+                if (head.length() > 8192) throw new Exception("握手回應過大");
+            }
+            if (!head.toString().contains("101"))
+                throw new Exception("WebSocket 握手失敗："
+                        + head.toString().split("\r\n")[0]);
+            JSONObject auth = new JSONObject();
+            auth.put("uid", 0); auth.put("roomid", Long.parseLong(roomId));
+            auth.put("protover", 2); auth.put("platform", "web");
+            auth.put("type", 2); auth.put("key", token);
+            wsSend(out, BilibiliCore.danmuPacket(7,
+                    auth.toString().getBytes(StandardCharsets.UTF_8)));
+            chatPolls++;
+            long lastHeartbeat = System.currentTimeMillis();
+            ByteArrayOutputStream fragment = new ByteArrayOutputStream();
+            while (gen == chatGen) {
+                if (System.currentTimeMillis() - lastHeartbeat > 30000) {
+                    wsSend(out, BilibiliCore.danmuPacket(2,
+                            "[object Object]".getBytes(StandardCharsets.UTF_8)));
+                    lastHeartbeat = System.currentTimeMillis();
+                }
+                int b0 = in.read();
+                if (b0 < 0) return;
+                int b1 = in.read();
+                if (b1 < 0) return;
+                boolean fin = (b0 & 0x80) != 0;
+                int opcode = b0 & 0x0f;
+                long len = b1 & 0x7f;
+                if (len == 126) len = (readByte(in) << 8) | readByte(in);
+                else if (len == 127) {
+                    len = 0;
+                    for (int i = 0; i < 8; i++) len = (len << 8) | readByte(in);
+                }
+                if ((b1 & 0x80) != 0) { // server 不應遮罩，仍處理
+                    byte[] mask = readExact(in, 4);
+                    byte[] payload = readExact(in, (int) len);
+                    for (int i = 0; i < payload.length; i++)
+                        payload[i] ^= mask[i % 4];
+                    handleWsFrame(out, opcode, fin, payload, fragment, gen);
+                } else {
+                    byte[] payload = readExact(in, (int) len);
+                    handleWsFrame(out, opcode, fin, payload, fragment, gen);
+                }
+                if (opcode == 8) return;
+            }
+        } finally {
+            try { socket.close(); } catch (Exception ignored) {}
+            if (biliSocket == socket) biliSocket = null;
+        }
+    }
+
+    private int readByte(InputStream in) throws Exception {
+        int b = in.read();
+        if (b < 0) throw new Exception("連線關閉");
+        return b;
+    }
+    private byte[] readExact(InputStream in, int n) throws Exception {
+        byte[] buf = new byte[n];
+        int off = 0;
+        while (off < n) {
+            int r = in.read(buf, off, n - off);
+            if (r < 0) throw new Exception("連線關閉");
+            off += r;
+        }
+        return buf;
+    }
+    private void handleWsFrame(java.io.OutputStream out, int opcode,
+            boolean fin, byte[] payload, ByteArrayOutputStream fragment,
+            int gen) throws Exception {
+        if (opcode == 9) { // ping → pong（遮罩）
+            wsSendFrame(out, 10, payload);
+            return;
+        }
+        if (opcode == 2 || opcode == 0) {
+            fragment.write(payload, 0, payload.length);
+            if (!fin) return;
+            byte[] full = fragment.toByteArray();
+            fragment.reset();
+            boolean[] authOk = {false};
+            java.util.List<BilibiliCore.DanmuMsg> msgs =
+                    BilibiliCore.parseDanmuPayload(full, authOk);
+            if (authOk[0])
+                chatSetState("彈幕已連線（唯讀，暱稱可能遮罩；"
+                        + "依聊天預設偵測/去重/抽樣/重要優先翻譯）");
+            for (BilibiliCore.DanmuMsg m : msgs) {
+                LiveChat.Msg msg = new LiveChat.Msg(
+                        "", m.author, m.text);
+                msg.priority = m.priority;
+                msg.badge = m.badge;
+                msg.timestampMs = System.currentTimeMillis();
+                chatOnMessage(msg);
+            }
+        }
+    }
+    private void wsSend(java.io.OutputStream out, byte[] payload)
+            throws Exception {
+        wsSendFrame(out, 2, payload);
+    }
+    private synchronized void wsSendFrame(java.io.OutputStream out, int opcode,
+                                          byte[] payload) throws Exception {
+        byte[] mask = new byte[4];
+        new java.security.SecureRandom().nextBytes(mask);
+        ByteArrayOutputStream frame = new ByteArrayOutputStream();
+        frame.write(0x80 | opcode);
+        if (payload.length < 126) frame.write(0x80 | payload.length);
+        else if (payload.length < 65536) {
+            frame.write(0x80 | 126);
+            frame.write((payload.length >>> 8) & 0xff);
+            frame.write(payload.length & 0xff);
+        } else {
+            frame.write(0x80 | 127);
+            for (int i = 7; i >= 0; i--)
+                frame.write((int) ((payload.length >>> (8 * i)) & 0xff));
+        }
+        frame.write(mask, 0, 4);
+        for (int i = 0; i < payload.length; i++)
+            frame.write(payload[i] ^ mask[i % 4]);
+        out.write(frame.toByteArray());
+        out.flush();
+    }
+
+    /** 發言草稿：中文→直播語言（語氣可選），預覽確認後複製貼上，
+     *  不自動送出、不擷取 Cookie。 */
+    private void biliDraftPreview(boolean openApp) {
+        String text = chatSendInput == null ? ""
+                : chatSendInput.getText().toString().trim();
+        if (text.isEmpty()) { toast("先輸入要發送的訊息"); return; }
+        String liveLang = sourceBase();
+        final String tgtCode = ("auto".equals(liveLang)
+                || "zh-TW".equals(liveLang)) ? "zh-CN" : liveLang;
+        final String tgtName = "zh-CN".equals(tgtCode) ? "簡體中文"
+                : LiveChat.langLabel(tgtCode);
+        final String[] tones = {"general", "polite", "casual", "fan"};
+        final String tone = tones[prefIdx("draftToneIdx", 0, 4)];
+        if (chatSendBtn != null) chatSendBtn.setEnabled(false);
+        net.execute(() -> {
+            String out = null, engine = "";
+            try {
+                if (indexTemplateEnabled()) {
+                    out = cloudTranslateKind(text, tgtCode, tgtName,
+                            "draft", tone);
+                    engine = "Index-Translate";
+                } else if (cloudEnabledFor("video")) {
+                    out = cloudTranslateKind(text, tgtCode, tgtName,
+                            "draft", tone);
+                    engine = hostOf(prefs.getString("trEndpoint", ""));
+                }
+            } catch (Exception e) {
+                out = null;
+            }
+            if (out == null || out.trim().isEmpty()) {
+                // 退回 ML Kit（zh-TW→zh-CN 同為 zh 模型時保留原文並明示）
+                ui.post(() -> {
+                    if (chatSendBtn != null) chatSendBtn.setEnabled(true);
+                    if ("zh-CN".equals(tgtCode)) {
+                        showDraftDialog(text, text, tgtName, tone,
+                                "未啟用 Index/雲端，簡體轉換需 Index 範本；"
+                                        + "先複製原文，繁體多半可直接貼上", openApp);
+                    } else {
+                        translateForSendDraft(text, tgtCode, tgtName, tone,
+                                openApp);
+                    }
+                });
+                return;
+            }
+            final String fOut = out.trim(), fEngine = engine;
+            ui.post(() -> {
+                if (chatSendBtn != null) chatSendBtn.setEnabled(true);
+                showDraftDialog(text, fOut, tgtName, tone, fEngine, openApp);
+            });
+        });
+    }
+    private void translateForSendDraft(String text, String tgtCode,
+            String tgtName, String tone, boolean openApp) {
+        String srcMl = mlLang("zh-TW"), tgtMl = mlLang(tgtCode);
+        Translator tr = Translation.getClient(new TranslatorOptions.Builder()
+                .setSourceLanguage(srcMl).setTargetLanguage(tgtMl).build());
+        tr.downloadModelIfNeeded(new DownloadConditions.Builder().build())
+                .addOnSuccessListener(v -> tr.translate(text)
+                        .addOnSuccessListener(out -> showDraftDialog(
+                                text, out, tgtName, tone,
+                                "ML Kit（語氣調整需 Index 範本）", openApp))
+                        .addOnFailureListener(e -> toast(
+                                "草稿翻譯失敗：" + e.getMessage())))
+                .addOnFailureListener(e -> toast(
+                        "翻譯模型下載失敗：" + e.getMessage()));
+    }
+    private void showDraftDialog(String original, String translated,
+            String tgtName, String tone, String engine, boolean openApp) {
+        String toneName = "polite".equals(tone) ? "禮貌"
+                : "casual".equals(tone) ? "口語"
+                : "fan".equals(tone) ? "粉絲應援" : "一般";
+        new AlertDialog.Builder(this)
+                .setTitle("發言草稿預覽（" + tgtName + "・" + toneName + "）")
+                .setMessage("原文：" + original + "\n譯文：" + translated
+                        + "\n引擎：" + engine
+                        + "\n\n愛翻譯不自動送出、不擷取 Cookie："
+                        + "複製後到 Bilibili 官方 App/頁面貼上送出。")
+                .setPositiveButton("複製譯文", (d, w) -> {
+                    copyToClipboard("聊天譯文", translated);
+                    toast("已複製譯文，到 Bilibili 貼上送出");
+                })
+                .setNeutralButton("複製並開啟 Bilibili", (d, w) -> {
+                    copyToClipboard("聊天譯文", translated);
+                    if (biliRef != null) openUrl(biliRef.canonicalUrl());
+                    toast("已複製譯文，貼上後送出");
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
     private void collapseSearchAndShowStage() {
         if (searchBody != null) {
             searchBody.setVisibility(View.GONE);
@@ -7147,7 +8436,31 @@ public class MainActivity extends Activity {
     private void playUrl(String url) {
         if (url.isEmpty()) { toast("先貼上直播連結，或按「貼上連結」"); updateReadyInfo(); return; }
         saveSettings();
+        BilibiliCore.Ref bili = BilibiliCore.parse(url);
+        if (bili != null && bili.kind == BilibiliCore.KIND_SHORT) {
+            setStatus("解析 b23.tv 短連結中（跟隨重定向，不帶 Cookie）…");
+            net.execute(() -> {
+                try {
+                    String resolved = resolveB23(bili.shortUrl);
+                    ui.post(() -> { urlInput.setText(resolved); playUrl(resolved); });
+                } catch (Exception e) {
+                    setStatus("b23.tv 短連結解析失敗：" + e.getMessage()
+                            + "。請改貼完整 Bilibili 連結。");
+                }
+            });
+            return;
+        }
         currentUrl = url;
+        if (bili != null) {
+            prefs.edit().putString("recentUrl", url).apply();
+            chatOnUrl(url);
+            collapseSearchAndShowStage();
+            playBilibili(bili);
+            updateReadyInfo();
+            return;
+        }
+        if (biliBar != null) biliBar.setVisibility(View.GONE);
+        biliRef = null;
         prefs.edit().putString("recentUrl", url).apply();
         chatOnUrl(url); // v1.6.9 自動辨識平台連公開聊天（免登入免金鑰）
         collapseSearchAndShowStage();
