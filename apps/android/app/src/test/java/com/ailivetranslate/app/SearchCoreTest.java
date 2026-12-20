@@ -144,9 +144,6 @@ List<String> merged2 = SearchCore.mergeHistory(merged, " 歌回 ");
 assertEquals("歌回", merged2.get(0));
 assertEquals(3, merged2.size());
 }
-}
-// v1.6.15 Twitch 公開目錄備援 fixture（2026-12-20 沙盒真連線結構）
-class SearchCoreTwitchDirectoryTest {
 @org.junit.Test public void parseDirectoryAndUser() throws Exception {
 String dir = "{\"data\":{\"streams\":{\"edges\":["
 + "{\"node\":{\"title\":\"新聞直播中\",\"viewersCount\":500,"
