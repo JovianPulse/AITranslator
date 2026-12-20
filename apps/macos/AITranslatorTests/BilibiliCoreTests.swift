@@ -402,8 +402,8 @@ final class BilibiliCoreTests: XCTestCase {
         // 範本內建台灣用語 prompt（只寫「中文」會輸出簡體）
         let prompt = BilibiliCore.indexTranslateSystemPrompt(
             targetLang: "zh-TW")
-        XCTAssertTrue(prompt.contains("繁體中文（台灣用語"))
-        XCTAssertTrue(prompt.contains("不要使用簡體字"))
+        XCTAssertTrue(prompt.contains("繁體中文（台灣）"))
+        XCTAssertTrue(prompt.contains("嚴禁簡體字"))
         XCTAssertEqual(BilibiliCore.indexTranslateUserAgent,
                        "Index-Translate-Client/1.0")
         XCTAssertEqual(BilibiliCore.indexTranslateTemplateName,
