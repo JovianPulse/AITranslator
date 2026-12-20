@@ -201,6 +201,10 @@ public final class BilibiliCore {
     public static final class Verdict {
         public int kind = VERDICT_UNKNOWN;
         public String message = "";
+        public Verdict() {}
+        public Verdict(int kind, String message) {
+            this.kind = kind; this.message = message;
+        }
     }
     public static Verdict verdict(int apiCode, String apiMessage,
                                   ViewInfo info) {
