@@ -13,9 +13,13 @@ from pathlib import Path
 BASE = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("AILT_DATA_DIR", BASE / "data"))
 TOOLS = BASE / "tools"
-VERSION = "1.6.1"
+VERSION = "1.6.2"
 SETTINGS_VERSION = 6
 CHANGELOG = [
+    {"version": "1.6.2", "date": "2026-12-20",
+     "items": ["同步 Android v1.6.14：翻譯字幕隱藏開關——播放器左上角明顯「字幕：開/關」＋播放器下方同步按鈕，記住偏好（設定 subtitle_visible），本頁全螢幕也能切；隱藏只藏字幕疊加，聊天不受影響。用 YouTube 播放器內全螢幕時疊加在跨來源 iframe 外、無法顯示或切換，請用本頁全螢幕按鈕（誠實標示）",
+               "頁面順序以觀眾體感重排：四入口（順序不變）→直播連結→播放器（首屏可見）→開始翻譯/字幕開關緊鄰播放器→聊天→搜尋（預設收合，播放後自動收合並捲到播放器）→字幕顯示/逐字稿；設定仍在上方導覽最後",
+               "依裝置閱讀修正：手機直向常用按鈕拇指可及（觸控高度≥48px）、橫向播放＋聊天疊加/並排、字體行距、鍵盤不遮輸入框（捲動留白）、大螢幕/平板限寬置中"]},
     {"version": "1.6.1", "date": "2026-12-20",
      "items": ["同步 Android v1.6.12/v1.6.13：聊天三狀態（直播中聊天／直播存檔聊天重播／一般影片無聊天室），重播跟隨播放進度、seek 跳對應位置、跟隨/全部載入瀏覽切換",
                "聊天介面改善：作者/時間/原文/譯文層次、重要訊息醒目、自動跟隨＋上滑暫停＋回最新、字體與面板高度、空狀態白話下一步",
@@ -78,6 +82,8 @@ DEFAULTS = {
     "chat_font_size": 15, "chat_panel_height": 440,
     "chat_replay_mode": "follow",  # follow 跟隨播放進度 / browse 全部載入瀏覽
     "chat_overlay_enabled": False, "chat_overlay_opacity": 0.85,
+    # v1.6.2 同步 Android v1.6.14：字幕顯示偏好＋搜尋預設收合
+    "subtitle_visible": True, "search_collapsed": True,
     "chat_overlay_font_size": 14, "chat_send_lang": "ja",
 }
 # v1.4.1 供應商預設範本：套用只填端點與建議模型（模型欄已有值不覆寫），金鑰永遠自己填。
@@ -697,6 +703,8 @@ def normalize_config(cfg):
     if cfg.get("chat_replay_mode") not in ("follow", "browse"):
         cfg["chat_replay_mode"] = "follow"
     cfg["chat_overlay_enabled"] = bool(cfg.get("chat_overlay_enabled"))
+    cfg["subtitle_visible"] = cfg.get("subtitle_visible") is not False
+    cfg["search_collapsed"] = cfg.get("search_collapsed") is not False
     cfg["chat_overlay_opacity"] = _clamp_num(cfg.get("chat_overlay_opacity"), 0.2, 1.0, 0.85, float)
     cfg["chat_overlay_font_size"] = int(_clamp_num(cfg.get("chat_overlay_font_size"), 11, 22, 14, float))
     if cfg.get("chat_send_lang") not in LANGS:
@@ -3891,7 +3899,24 @@ textarea{font-size:17px}select,input{min-height:50px}
 #playerWrap:fullscreen{aspect-ratio:auto;width:100%;height:100%}
 .histchip{display:inline-block;background:#2a3752;border-radius:999px;padding:4px 10px;margin:2px;cursor:pointer}
 .sendcard{background:#111827;border-radius:10px;padding:10px;margin:8px 0}
-@media(max-width:640px){.row{flex-wrap:wrap}.row>*{flex:1 1 140px}main{padding:0 10px 40px}}
+/* v1.6.2 依裝置閱讀：觸控≥48px、字體行距、鍵盤留白、大螢幕限寬、橫向並排 */
+button,input,select,summary{min-height:48px}
+body{line-height:1.55;font-size:16px}
+html{scroll-padding-bottom:45vh}
+input,select,textarea{scroll-margin-bottom:45vh;font-size:16px}
+#subtitleToggleBtn{position:absolute;top:8px;left:8px;z-index:6;min-height:48px;
+ padding:8px 14px;border-radius:10px;background:rgba(5,10,24,.72);color:#fff;
+ border:1px solid rgba(255,255,255,.35);font-size:15px;font-weight:700}
+#playerWrap.sub-off #subtitle{display:none}
+.entrygrid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.entrygrid .entry{margin:0;min-height:64px;padding:12px}
+@media(max-width:640px){.row{flex-wrap:wrap}.row>*{flex:1 1 140px}main{padding:0 10px 40px}
+ header{padding:10px 12px 2px}nav{padding:6px 10px}.card{padding:12px;margin:10px 0}}
+@media(min-width:1100px){main{max-width:880px}}
+@media(orientation:landscape) and (max-height:560px){
+ main{max-width:none}
+ #watchGrid{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(280px,1fr);gap:10px;align-items:start}
+ #chatList{max-height:62vh}}
 </style></head><body>
 <header><h1>愛翻譯（AI 翻譯）</h1><div class="sub">本地版 v__VERSION__ · 四個功能（影片含聊天室翻譯）：影片即時翻譯、對話翻譯、語音翻譯、畫面/截圖/文字翻譯。本地版不能直連 Muse 內建模型，也沒有內建 OCR；需本地或雲端模型（設定頁），未設定會就地告訴你下一步。</div></header>
 <nav>
@@ -3903,57 +3928,43 @@ textarea{font-size:17px}select,input{min-height:50px}
 <main>
 <section id="home">
  <div class="card"><h3>你要翻譯什麼？</h3>
+  <div class="entrygrid">
   <button class="entry" onclick="goVideo()"><b>1. 影片即時翻譯</b><span>搜尋直播或貼連結，電腦抓公開音訊辨識＋翻譯字幕</span><span id="entryVideoStatus"></span></button>
   <button class="entry" onclick="show('dialog')"><b>2. 對話翻譯</b><span>面對面雙語對話，預設繁體中文 ↔ 日文，可交換</span><span id="entryDialogStatus"></span></button>
   <button class="entry" onclick="show('voice')"><b>3. 語音翻譯</b><span>按大按鈕錄音，辨識後翻成目標語言</span><span id="entryVoiceStatus"></span></button>
   <button class="entry" onclick="show('screen')"><b>4. 畫面 / 截圖 / 文字翻譯</b><span>貼文字直接翻，或選截圖 OCR 後翻譯（中/日/韓/英自動）</span><span id="entryScreenStatus"></span></button>
+  </div>
   <div id="featureStatus" class="mut">載入狀態中…</div>
  </div>
+ <!-- v1.6.2 順序（觀眾體感）：連結→播放器→開始翻譯/字幕開關→聊天→搜尋（預設收合）→設定類退後。
+      舊順序：搜尋/貼連結分頁大區塊在播放器之前，播放畫面被推到首屏外。 -->
  <div class="card" id="videoSection">
   <h3>影片即時翻譯</h3>
-  <div class="row"><button id="tabSearch" onclick="tab('search')">搜尋直播</button>
-  <button id="tabPaste" class="ghost" onclick="tab('paste')">貼連結</button></div>
-  <div id="paneSearch">
-   <input id="q" placeholder="輸入關鍵字，例如 lofi radio、新聞直播">
-   <div class="row">
-    <select id="platform"><option value="youtube">YouTube</option><option value="twitch">Twitch</option></select>
-    <select id="sort"><option value="relevance">相關</option><option value="date">最新</option><option value="views">觀看數</option></select>
-    <select id="liveOnly"><option value="1">只看直播中</option><option value="0">全部影片</option></select>
-   </div>
-   <button style="width:100%" onclick="doSearch()">搜尋（免金鑰優先）</button>
-   <div id="searchMsg" class="mut"></div><div id="results"></div>
-   <button class="ghost hidden" id="searchNextBtn" style="width:100%" onclick="searchNextPage()">載入下一頁</button>
-   <div class="mut">搜尋歷史（點一下重新搜尋）：<span id="searchHist"></span></div>
-   <p class="mut">點結果會直接播放並自動連聊天：直播中連即時聊天、已結束存檔連聊天重播、一般影片會明講沒有聊天室。</p>
-  </div>
-  <div id="panePaste" class="hidden">
+  <div id="panePaste">
    <input id="url" placeholder="貼上 YouTube / Twitch 直播連結或 HLS .m3u8">
-   <button class="ghost" style="width:100%" onclick="loadPlayer()">載入並自動檢查來源</button>
+   <div class="row"><button style="flex:2" onclick="loadPlayer()">載入並自動檢查來源</button>
+   <button class="ghost" onclick="expandSearch()">🔍 搜尋直播</button></div>
   </div>
-  <div id="planBox" class="mut" style="margin-top:10px">流程：貼連結或搜尋 → 自動檢查 → 只推薦一個來源 → 按開始翻譯。</div>
-  <details><summary>其他方式（官方字幕／本地辨識／雲端辨識／上傳字幕檔）</summary>
-   <p class="mut">預設只推薦一個來源；需要時才展開。官方字幕在播放器開 CC；本地/雲端辨識在設定選供應商；上傳字幕檔會批次翻譯並顯示逐字稿。</p>
-   <label>上傳 SRT/VTT 字幕檔翻譯</label>
-   <input id="subFile" type="file" accept=".srt,.vtt,text/plain">
-   <button class="ghost" style="width:100%" onclick="uploadSubtitles()">翻譯字幕檔</button>
-   <div id="subFileMsg" class="mut"></div>
-  </details>
+  <div id="planBox" class="mut" style="margin-top:10px">流程：貼連結或搜尋 → 自動檢查 → 只推薦一個來源 → 按開始翻譯。播放器左上角「字幕：開/關」可隱藏翻譯字幕（聊天不受影響）。</div>
  </div>
- <div class="card">
+ <div id="watchGrid">
+ <div class="card" id="playerCard">
   <div id="playerWrap"><div id="player" style="display:grid;place-items:center;height:100%" class="mut">尚未載入直播</div>
+  <button id="subtitleToggleBtn" onclick="toggleSubtitleVisible()" aria-label="隱藏翻譯字幕">字幕：開</button>
   <div id="chatOverlay" aria-label="全螢幕聊天疊加"></div>
   <div id="subtitle"><span id="subText">字幕會顯示在這裡</span></div></div>
+  <div class="row stickybar" style="margin-top:8px"><button id="startBtn" style="flex:2" onclick="startTranslate()">開始翻譯</button>
+  <button class="ghost" id="subtitleToggleBtn2" onclick="toggleSubtitleVisible()">字幕：開</button>
+  <button class="ghost" onclick="stopTranslate()">停止</button></div>
   <div class="row" style="margin-top:8px">
    <button class="ghost" onclick="togglePlayerFullscreen()">⛶ 全螢幕＋聊天疊加</button>
    <button class="ghost" id="overlayToggleBtn" onclick="toggleChatOverlay()">聊天疊加：關</button>
   </div>
-  <p class="mut">全螢幕請用上方按鈕（整個播放區全螢幕，聊天疊加才看得到）；用 YouTube 播放器內的全螢幕按鈕時，疊加層在跨來源 iframe 外面、無法顯示。疊加層不擋播放器控制（點擊穿透），字幕會縮寬避開，退出全螢幕自動還原。</p>
+  <p class="mut">字幕開關在播放器左上角（本頁全螢幕也能切，偏好會記住）；隱藏只藏翻譯字幕，聊天不受影響。用 YouTube 播放器內的全螢幕按鈕時，字幕與聊天疊加都在跨來源 iframe 外面、無法顯示或切換——請用上方本頁全螢幕按鈕。疊加層不擋播放器控制（點擊穿透），字幕會縮寬避開，退出全螢幕自動還原。</p>
   <div class="row" style="margin-top:10px">
    <div><label>目標語言</label><select id="targetLang"></select></div>
    <div><label>模式</label><select id="mode"><option value="fast">快速</option><option value="accurate">準確</option></select></div>
   </div>
-  <div class="row stickybar"><button id="startBtn" onclick="startTranslate()">開始翻譯</button>
-  <button class="ghost" onclick="stopTranslate()">停止</button></div>
   <div id="pipeStatus" class="mut" style="margin-top:8px">狀態：閒置。貼連結後按開始翻譯。</div>
   <details><summary>診斷（延遲分段／實際後端／錯誤）</summary><div id="diag" class="mut"></div></details>
   <div id="embedNote" class="mut"></div>
@@ -4035,6 +4046,32 @@ textarea{font-size:17px}select,input{min-height:50px}
    Client ID 內建進程式。請用①②複製貼上，或用瀏覽器插件在官方頁面發言。</div>
   </details>
  </div>
+ </div><!-- /watchGrid -->
+ <div class="card" id="searchCard">
+  <div class="row" style="align-items:center"><h3 style="flex:2;margin:0">🔍 搜尋直播（免金鑰）</h3>
+  <button class="ghost" id="searchCollapseBtn" onclick="toggleSearchCollapsed()">展開</button></div>
+  <div id="paneSearch" class="hidden">
+   <input id="q" placeholder="輸入關鍵字，例如 lofi radio、新聞直播">
+   <div class="row">
+    <select id="platform"><option value="youtube">YouTube</option><option value="twitch">Twitch</option></select>
+    <select id="sort"><option value="relevance">相關</option><option value="date">最新</option><option value="views">觀看數</option></select>
+    <select id="liveOnly"><option value="1">只看直播中</option><option value="0">全部影片</option></select>
+   </div>
+   <button style="width:100%" onclick="doSearch()">搜尋（免金鑰優先）</button>
+   <div id="searchMsg" class="mut"></div><div id="results"></div>
+   <button class="ghost hidden" id="searchNextBtn" style="width:100%" onclick="searchNextPage()">載入下一頁</button>
+   <div class="mut">搜尋歷史（點一下重新搜尋）：<span id="searchHist"></span></div>
+   <p class="mut">點結果會直接播放並自動連聊天：直播中連即時聊天、已結束存檔連聊天重播、一般影片會明講沒有聊天室。</p>
+
+  </div>
+  <details><summary>其他方式（官方字幕／本地辨識／雲端辨識／上傳字幕檔）</summary>
+   <p class="mut">預設只推薦一個來源；需要時才展開。官方字幕在播放器開 CC；本地/雲端辨識在設定選供應商；上傳字幕檔會批次翻譯並顯示逐字稿。</p>
+   <label>上傳 SRT/VTT 字幕檔翻譯</label>
+   <input id="subFile" type="file" accept=".srt,.vtt,text/plain">
+   <button class="ghost" style="width:100%" onclick="uploadSubtitles()">翻譯字幕檔</button>
+   <div id="subFileMsg" class="mut"></div>
+  </details>
+ </div>
  <details class="card"><summary>進階：字幕顯示</summary>
   <div class="row">
    <div><label>雙語</label><select id="bilingual"><option value="1">開</option><option value="0">關</option></select></div>
@@ -4042,6 +4079,7 @@ textarea{font-size:17px}select,input{min-height:50px}
    <div><label>延遲校正（秒）</label><input id="delay" type="number" step="0.5"></div>
    <div><label>背景濃度 0-1</label><input id="bgOpacity" type="number" step="0.05" min="0" max="1"></div>
    <div><label>位置</label><select id="position"><option value="bottom">下方</option><option value="top">上方</option></select></div>
+   <div><label>翻譯字幕顯示</label><select id="subtitleVisibleSel" onchange="setSubtitleVisible(this.value==='1')"><option value="1">顯示（字幕：開）</option><option value="0">隱藏（字幕：關）</option></select></div>
   </div>
   <button class="ghost" onclick="saveDisplay()">儲存顯示設定</button>
  </details>
@@ -4270,11 +4308,33 @@ async function api(path,opt={}){opt.headers={...(opt.headers||{}),...H,'Content-
 let cfg={},currentUrl='';
 function show(id){['home','dialog','voice','screen','components','settings','pairing'].forEach(x=>document.getElementById(x).classList.toggle('hidden',x!==id));
  window.scrollTo({top:0});if(id==='components')loadComponents();if(id==='settings'){loadInventory();loadFeatureStatus()}if(id==='screen'||id==='dialog'||id==='voice')loadFeatureStatus()}
-function goVideo(){show('home');setTimeout(()=>document.getElementById('videoSection').scrollIntoView({behavior:'smooth'}),50)}
-function tab(t){document.getElementById('paneSearch').classList.toggle('hidden',t!=='search');
- document.getElementById('panePaste').classList.toggle('hidden',t!=='paste');
- document.getElementById('tabSearch').className=t==='search'?'':'ghost';
- document.getElementById('tabPaste').className=t==='paste'?'':'ghost'}
+function goVideo(){show('home');setTimeout(()=>document.getElementById('videoSection').scrollIntoView({behavior:'smooth',block:'start'}),50)}
+function tab(t){if(t==='search')expandSearch();else collapseSearch()}
+let searchCollapsed=true;
+function applySearchCollapsed(){document.getElementById('paneSearch').classList.toggle('hidden',searchCollapsed);
+ document.getElementById('searchCollapseBtn').textContent=searchCollapsed?'展開':'收合'}
+function setSearchCollapsed(v,persist=true){searchCollapsed=!!v;applySearchCollapsed();
+ if(persist)api('/api/settings',{method:'POST',body:JSON.stringify({search_collapsed:searchCollapsed})}).catch(()=>{})}
+function toggleSearchCollapsed(){setSearchCollapsed(!searchCollapsed)}
+function expandSearch(){setSearchCollapsed(false);
+ document.getElementById('searchCard').scrollIntoView({behavior:'smooth',block:'start'})}
+function collapseSearch(){setSearchCollapsed(true)}
+/* v1.6.2 字幕開關（同步 Android v1.6.14）：播放器左上＋控制列＋設定三處同步，
+   偏好存設定 subtitle_visible；隱藏只藏 #subtitle，聊天管線/面板/疊加不受影響。
+   本頁全螢幕（playerWrap requestFullscreen）按鈕在全螢幕元素內、可切；
+   YouTube iframe 內全螢幕無法疊加（介面已明講）。 */
+let subtitleVisible=true;
+function applySubtitleVisible(){const label=subtitleVisible?'字幕：開':'字幕：關';
+ document.getElementById('playerWrap').classList.toggle('sub-off',!subtitleVisible);
+ ['subtitleToggleBtn','subtitleToggleBtn2'].forEach(id=>{const b=document.getElementById(id);
+  if(b){b.textContent=label;b.setAttribute('aria-label',subtitleVisible?'隱藏翻譯字幕':'顯示翻譯字幕')}});
+ const sel=document.getElementById('subtitleVisibleSel');if(sel)sel.value=subtitleVisible?'1':'0'}
+function setSubtitleVisible(v,persist=true){subtitleVisible=!!v;applySubtitleVisible();
+ if(persist)api('/api/settings',{method:'POST',body:JSON.stringify({subtitle_visible:subtitleVisible})}).catch(()=>{})}
+function toggleSubtitleVisible(){setSubtitleVisible(!subtitleVisible);
+ document.getElementById('pipeStatus').textContent=subtitleVisible?'翻譯字幕已顯示':'翻譯字幕已隱藏（聊天不受影響）'}
+function collapseSearchAndShowStage(){setSearchCollapsed(true);
+ setTimeout(()=>document.getElementById('playerCard').scrollIntoView({behavior:'smooth',block:'start'}),60)}
 const LANGS={'zh-TW':'繁體中文','zh-CN':'簡體中文','en':'英文','ja':'日文','ko':'韓文','es':'西班牙文','fr':'法文','de':'德文','vi':'越南文','th':'泰文','id':'印尼文'};
 async function init(){const s=await api('/api/status');cfg=s.config;
  const sel=document.getElementById('targetLang');
@@ -4328,6 +4388,8 @@ async function init(){const s=await api('/api/status');cfg=s.config;
  sendSrc.innerHTML=langOpts;sendSrc.value=cfg.target_lang||'zh-TW';
  sendLang.innerHTML=langOpts;sendLang.value=cfg.chat_send_lang||'ja';
  applyChatUiSettings();
+ setSubtitleVisible(cfg.subtitle_visible!==false,false);
+ setSearchCollapsed(cfg.search_collapsed!==false,false);
  pollChatStatus();
  connectSSE()}
 function applyDisplay(){const st=document.getElementById('subtitle');
@@ -4386,9 +4448,9 @@ async function searchNextPage(){if(!searchState.continuation)return;
   msg.textContent=`已載入下一頁，新增 ${fresh.length} 筆。`;
  }catch(e){msg.innerHTML='<span class="err">'+escapeHtml(e.message)+'</span>'}}
 function escapeHtml(s){return (s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
-function pick(url){currentUrl=url;document.getElementById('url').value=url;tab('paste');
+function pick(url){currentUrl=url;document.getElementById('url').value=url;
  loadPlayer().then(()=>{if(detectChatPlatform(url))startChat()});
- window.scrollTo({top:0,behavior:'smooth'})}
+ collapseSearchAndShowStage()}
 async function loadPlayer(){const url=document.getElementById('url').value.trim()||currentUrl;currentUrl=url;
  const d=await api('/api/embed',{method:'POST',body:JSON.stringify({url})});
  const p=document.getElementById('player');
@@ -4400,7 +4462,7 @@ async function loadPlayer(){const url=document.getElementById('url').value.trim(
   if(window.Hls&&Hls.isSupported()){const h=new Hls();h.loadSource(url);h.attachMedia(v)}
   else v.src=url}
  else p.innerHTML='<div class="mut" style="padding:20px">此平台無法嵌入播放，但仍可按開始翻譯，字幕會顯示在下方。</div>';
- loadPlan(url);updateChatHint(url)}
+ loadPlan(url);updateChatHint(url);collapseSearchAndShowStage()}
 async function loadPlan(url){const box=document.getElementById('planBox');
  box.textContent='自動檢查官方字幕軌與可用來源中…';
  try{const d=await api('/api/video/plan',{method:'POST',body:JSON.stringify({url})});

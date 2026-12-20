@@ -1,7 +1,8 @@
 import XCTest
 @testable import AITranslator
 
-// iOS 原型 v0.2.0 聊天核心單元測試（模擬器執行）。
+// iOS 原型 v0.2.1 聊天核心單元測試（模擬器執行）。
+// v0.2.1 新增：字幕開關標籤/偏好持久化、搜尋收合預設。
 // v0.2.0 新增：重播解析／三狀態／seek 對齊／搜尋解析／發言連結組裝。
 // 2026-12-20 沙盒真連線（與程式相同 headers/body）：直播 get_live_chat
 // 74 actions、存檔重播逐頁 offset 遞增＋seek 跳窗對齊、一般影片無
@@ -589,5 +590,39 @@ final class ChatCoreTests: XCTestCase {
         XCTAssertEqual("KEY123", LiveChatCore.innertubeApiKey(keyHtml))
         XCTAssertEqual("2.20261217.11.00",
                        LiveChatCore.innertubeClientVersion(keyHtml))
+    }
+
+    // v0.2.1 同步 Android v1.6.14：字幕開關
+    func testSubtitleToggleLabel() {
+        XCTAssertEqual("字幕：開",
+                       SettingsStore.subtitleToggleLabel(visible: true))
+        XCTAssertEqual("字幕：關",
+                       SettingsStore.subtitleToggleLabel(visible: false))
+    }
+
+    func testSubtitleVisiblePreferencePersists() {
+        let d = UserDefaults.standard
+        let oldSub = d.object(forKey: "subtitleVisible")
+        let oldSearch = d.object(forKey: "searchCollapsed")
+        defer {
+            if let v = oldSub { d.set(v, forKey: "subtitleVisible") }
+            else { d.removeObject(forKey: "subtitleVisible") }
+            if let v = oldSearch { d.set(v, forKey: "searchCollapsed") }
+            else { d.removeObject(forKey: "searchCollapsed") }
+        }
+        // 未設定時預設：字幕顯示、搜尋收合
+        d.removeObject(forKey: "subtitleVisible")
+        d.removeObject(forKey: "searchCollapsed")
+        let s1 = SettingsStore()
+        XCTAssertTrue(s1.subtitleVisible)
+        XCTAssertTrue(s1.searchCollapsed)
+        XCTAssertEqual("字幕：開", s1.subtitleToggleLabel)
+        // 切換後新實例讀回偏好（記住）
+        s1.subtitleVisible = false
+        s1.searchCollapsed = false
+        let s2 = SettingsStore()
+        XCTAssertFalse(s2.subtitleVisible)
+        XCTAssertFalse(s2.searchCollapsed)
+        XCTAssertEqual("字幕：關", s2.subtitleToggleLabel)
     }
 }

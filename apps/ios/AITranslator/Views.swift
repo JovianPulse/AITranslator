@@ -4,7 +4,12 @@ import Vision
 import PhotosUI
 import UIKit
 
-// 愛翻譯 iOS 原型 v0.2.0 — 繁體中文介面，四入口順序：
+// 愛翻譯 iOS 原型 v0.2.1 — 繁體中文介面，四入口順序：
+// v0.2.1 同步 Android v1.6.14：翻譯字幕隱藏開關（播放器左上
+// 「字幕：開/關」＋控制列同步、記住偏好、聊天不受影響；WKWebView
+// 系統全螢幕無法疊加/切換，橫向 App 內畫面可切，介面明講）、
+// 頁面順序重排（連結→播放器首屏→控制列→聊天→搜尋預設收合→設定
+// 分頁最後）、依裝置閱讀（觸控≥44pt、行距、鍵盤不遮、平板限寬）。
 // v0.2.0 同步 Android v1.6.12／v1.6.13：聊天重播三狀態、聊天介面改善、
 // 發言三條路、免金鑰搜尋、橫向聊天疊加。
 // 影片 → 對話 → 語音 → 畫面/截圖/文字（設定為第五分頁）。
@@ -381,7 +386,6 @@ struct VideoView: View {
     @State private var bridge = PlayerBridge()
     @State private var showWizard: String?
     // 搜尋
-    @State private var searchCollapsed: Bool = false
     @State private var searchKeyword: String = ""
     @State private var searchResults: [SearchResultItem] = []
     @State private var searchStatus: String =
@@ -439,17 +443,21 @@ struct VideoView: View {
         }
     }
 
+    // v0.2.1 順序（觀眾體感）：舊順序搜尋大區塊在播放器之前，播放
+    // 畫面被推到首屏外。新順序：連結→播放器（首屏可見）→開始/字幕
+    // 開關控制列緊鄰播放器→聊天→發言→搜尋（預設收合）→設定分頁
+    // 最後。四入口順序維持影片→對話→語音→畫面截圖文字（不改）。
     private var portraitBody: some View {
         ScrollView {
-            VStack(spacing: 8) {
-                searchSection
+            VStack(spacing: 10) {
                 linkRow
                 if let errorText = errorText {
                     Text(errorText).font(.footnote).foregroundColor(.red)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 playerArea
-                BoundaryNote(text: "iOS 沒有 Android 的內部音訊擷取，原型不做 ReplayKit：影片字幕請用播放器內官方字幕、下方聊天翻譯、麥克風語音翻譯，或 Windows 本地版。會員限定／私人聊天讀不到，不繞 DRM、會員或地區限制。")
+                playerControls
+                BoundaryNote(text: "iOS 沒有 Android 的內部音訊擷取，原型不做 ReplayKit：影片字幕請用播放器內官方字幕（CC）、下方聊天翻譯、麥克風語音翻譯，或 Windows 本地版。「字幕：開/關」控制 App 翻譯字幕疊加，隱藏時聊天不受影響；官方字幕 App 無法代切。會員限定／私人聊天讀不到，不繞 DRM、會員或地區限制。")
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if !settings.hasBackend {
                     Text(settings.backendDescription)
@@ -458,9 +466,38 @@ struct VideoView: View {
                 }
                 chatPanel
                 composeSection
+                searchSection
             }
             .padding(.horizontal)
             .padding(.bottom, 12)
+            // 平板/大螢幕限寬置中，不拉太寬難讀
+            .frame(maxWidth: 640)
+            .frame(maxWidth: .infinity)
+        }
+        // 鍵盤不遮輸入框：可互動收鍵盤，捲動自動避開焦點欄位
+        .scrollDismissesKeyboard(.interactively)
+    }
+
+    // 播放器正下方控制列（拇指可及、觸控≥44pt）：字幕開關與
+    // 播放器左上按鈕同步，偏好記住；聊天疊加開關緊鄰。
+    private var playerControls: some View {
+        HStack(spacing: 8) {
+            Button(settings.subtitleToggleLabel) {
+                settings.subtitleVisible.toggle()
+            }
+            .buttonStyle(.borderedProminent)
+            .frame(minHeight: 44)
+            .accessibilityLabel(settings.subtitleVisible
+                                ? "隱藏翻譯字幕" : "顯示翻譯字幕")
+            Button(settings.overlayEnabled ? "聊天疊加：開" : "聊天疊加：關") {
+                settings.overlayEnabled.toggle()
+            }
+            .buttonStyle(.bordered)
+            .frame(minHeight: 44)
+            Spacer()
+            Text(settings.subtitleVisible
+                 ? "翻譯字幕顯示中" : "翻譯字幕已隱藏（聊天不受影響）")
+                .font(.caption).foregroundColor(.secondary)
         }
     }
 
@@ -469,8 +506,12 @@ struct VideoView: View {
     // App 介面，誠實標示：請橫向使用 App 內畫面看疊加。
     private func landscapeBody(geo: GeometryProxy) -> some View {
         HStack(spacing: 8) {
-            playerArea
-                .frame(width: geo.size.width * 0.58)
+            VStack(spacing: 6) {
+                playerArea
+                playerControls
+                BoundaryNote(text: "橫向 App 內畫面可切字幕開關；按播放器全螢幕（WKWebView 系統全螢幕）由 iOS 接管，App 無法疊加或切換，請退出全螢幕再切。")
+            }
+            .frame(width: geo.size.width * 0.58)
             VStack(spacing: 6) {
                 chatPanel
                 composeSection
@@ -487,8 +528,12 @@ struct VideoView: View {
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
                 .keyboardType(.URL)
+                .frame(minHeight: 44)
+                .submitLabel(.go)
+                .onSubmit { load(link) }
             Button("載入") { load(link) }
                 .buttonStyle(.borderedProminent)
+                .frame(minWidth: 64, minHeight: 44)
         }
     }
 
@@ -499,13 +544,36 @@ struct VideoView: View {
                     .aspectRatio(16.0 / 9.0, contentMode: .fit)
                     .background(Color.black)
             } else {
-                BoundaryNote(text: "貼上公開直播連結後按「載入」，或用上方搜尋找直播：以官方嵌入播放器播放，並自動連公開聊天室翻譯（免登入、免金鑰）。已結束直播／首播存檔會自動載入聊天重播。")
+                BoundaryNote(text: "貼上公開直播連結後按「載入」，或用下方搜尋找直播：以官方嵌入播放器播放，並自動連公開聊天室翻譯（免登入、免金鑰）。已結束直播／首播存檔會自動載入聊天重播。")
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(minHeight: 120)
             }
-            if settings.overlayEnabled && verticalSizeClass == .compact
+            // 翻譯字幕疊加：字幕開關關閉時隱藏，聊天面板不受影響。
+            // 直向與橫向 App 內畫面都顯示；WKWebView 系統全螢幕
+            // 由 iOS 接管，無法疊加（介面明講，不假裝可切）。
+            if settings.subtitleVisible && settings.overlayEnabled
                 && !chat.messages.isEmpty {
                 overlayChat
             }
+            // v0.2.1 字幕開關：播放器左上角明顯按鈕（觸控≥44pt）
+            VStack {
+                HStack {
+                    Button(settings.subtitleToggleLabel) {
+                        settings.subtitleVisible.toggle()
+                    }
+                    .font(.subheadline).bold()
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 44)
+                    .background(Color.black.opacity(0.65))
+                    .cornerRadius(10)
+                    .accessibilityLabel(settings.subtitleVisible
+                                        ? "隱藏翻譯字幕" : "顯示翻譯字幕")
+                    Spacer()
+                }
+                Spacer()
+            }
+            .padding(8)
         }
     }
 
@@ -541,12 +609,13 @@ struct VideoView: View {
             HStack {
                 Text("🔍 搜尋直播（免金鑰）").font(.headline)
                 Spacer()
-                Button(searchCollapsed ? "展開" : "收合") {
-                    searchCollapsed.toggle()
+                Button(settings.searchCollapsed ? "展開" : "收合") {
+                    settings.searchCollapsed.toggle()
                 }
                 .font(.subheadline)
+                .frame(minWidth: 56, minHeight: 44)
             }
-            if !searchCollapsed {
+            if !settings.searchCollapsed {
                 HStack {
                     TextField("輸入關鍵字，例：新聞直播、歌回、VALORANT",
                               text: $searchKeyword)
@@ -556,6 +625,7 @@ struct VideoView: View {
                         .onSubmit { doSearch(append: false) }
                     Button("搜尋") { doSearch(append: false) }
                         .buttonStyle(.borderedProminent)
+                        .frame(minWidth: 64, minHeight: 44)
                         .disabled(searching)
                 }
                 HStack(spacing: 12) {
@@ -844,6 +914,7 @@ struct VideoView: View {
                         }
                         ForEach(chat.messages) { msg in
                             chatRow(msg).id(msg.id)
+                                .lineSpacing(3)
                         }
                     }
                     .padding(.vertical, 4)
@@ -1148,6 +1219,8 @@ struct VideoView: View {
     }
 
     private func load(_ raw: String) {
+        // 播放後自動收合搜尋，播放畫面回到首屏（同步 Android v1.6.14）
+        settings.searchCollapsed = true
         errorText = nil
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if let id = LiveChatCore.youtubeId(trimmed) {
@@ -1469,6 +1542,8 @@ struct ConversationView: View {
                 }
             }
             .padding()
+            .frame(maxWidth: 640)
+            .frame(maxWidth: .infinity)
             .navigationTitle("對話翻譯")
             .onChange(of: speech.transcript) { newValue in
                 if activeSide == 0 { textA = newValue } else { textB = newValue }
@@ -1592,6 +1667,8 @@ struct VoiceView: View {
                 }
             }
             .padding()
+            .frame(maxWidth: 640)
+            .frame(maxWidth: .infinity)
             .navigationTitle("語音翻譯")
         }
     }
@@ -1664,6 +1741,7 @@ struct TextImageView: View {
                     }
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("畫面・截圖・文字")
             .onChange(of: pickerItem) { item in
                 guard let item = item else { return }
@@ -1826,12 +1904,15 @@ struct SettingsView: View {
                     BoundaryNote(text: "免金鑰搜尋失效時的備援（選填）：填了會在免金鑰失敗時自動改用官方 Data API 搜尋。金鑰只存 Keychain、遮罩顯示。Twitch 搜尋備援走登入後的官方 Helix（見發言設定）。")
                 }
                 Section("聊天顯示與疊加") {
-                    Toggle("橫向聊天疊加（半透明，不擋播放器控制）",
+                    Toggle("翻譯字幕顯示（字幕：開/關）",
+                           isOn: $settings.subtitleVisible)
+                    BoundaryNote(text: "與影片頁播放器左上角「字幕：開/關」同步，偏好記住；隱藏只藏 App 翻譯字幕疊加，聊天不受影響。官方字幕在播放器內 CC 控制，App 無法代切；WKWebView 系統全螢幕無法疊加或切換，請用橫向 App 內畫面。")
+                    Toggle("聊天疊加（半透明，不擋播放器控制）",
                            isOn: $settings.overlayEnabled)
                     BoundaryNote(text: "橫向使用 App 內畫面時，聊天疊加在播放器右上（避開底部官方字幕與控制列），透明度與字體在影片頁聊天面板「疊加」選單調整。WKWebView 系統全螢幕（播放器全螢幕按鈕）由 iOS 接管畫面，App 無法在上面疊加介面；要看疊加請橫向使用 App 內畫面，不要按播放器全螢幕。")
                 }
                 Section("邊界與版本") {
-                    BoundaryNote(text: "愛翻譯 iOS 原型 v0.2.0（同步 Android v1.6.12 聊天重播／介面／發言三條路＋v1.6.13 免金鑰搜尋／聊天疊加）。iOS 沒有 Android 的內部音訊擷取，原型不做 ReplayKit：影片字幕靠官方字幕／聊天翻譯／麥克風或 Windows 本地版。")
+                    BoundaryNote(text: "愛翻譯 iOS 原型 v0.2.1（同步 Android v1.6.14 字幕開關／頁面順序／依裝置閱讀；沿用 v0.2.0 聊天重播三狀態、發言三條路、免金鑰搜尋、聊天疊加）。iOS 沒有 Android 的內部音訊擷取，原型不做 ReplayKit：影片字幕靠官方字幕／聊天翻譯／麥克風或 Windows 本地版。")
                     BoundaryNote(text: "會員限定／私人聊天讀不到，不繞 DRM、會員或地區限制。")
                     BoundaryNote(text: "未簽章 IPA 無法直接裝真 iPhone，需 Apple Developer 簽章／TestFlight；本原型未真機實測（開發者沒有 iPhone），僅模擬器建置與單元測試。")
                 }

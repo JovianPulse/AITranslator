@@ -172,6 +172,18 @@ public final class SettingsStore: ObservableObject {
     @Published public var replayFollow: Bool {
         didSet { UserDefaults.standard.set(replayFollow, forKey: "chatReplayFollow") }
     }
+    // v0.2.1 同步 Android v1.6.14：翻譯字幕顯示偏好（播放器左上
+    // 「字幕：開/關」，記住偏好；隱藏只藏 App 翻譯字幕疊加，
+    // 聊天面板不受影響；官方字幕在播放器內 CC 控制，App 無法代切）
+    @Published public var subtitleVisible: Bool {
+        didSet { UserDefaults.standard.set(subtitleVisible,
+                                           forKey: "subtitleVisible") }
+    }
+    // 搜尋預設收合（播放後自動收合），偏好記住
+    @Published public var searchCollapsed: Bool {
+        didSet { UserDefaults.standard.set(searchCollapsed,
+                                           forKey: "searchCollapsed") }
+    }
 
     public init() {
         let d = UserDefaults.standard
@@ -203,6 +215,16 @@ public final class SettingsStore: ObservableObject {
         chatSendLang = d.string(forKey: "chatSendLang") ?? "ja"
         chatSendTranslate = d.object(forKey: "chatSendTranslate") as? Bool ?? true
         replayFollow = d.object(forKey: "chatReplayFollow") as? Bool ?? true
+        subtitleVisible = d.object(forKey: "subtitleVisible") as? Bool ?? true
+        searchCollapsed = d.object(forKey: "searchCollapsed") as? Bool ?? true
+    }
+
+    // 字幕開關標籤（與 Android/Windows/空間版一致）
+    public static func subtitleToggleLabel(visible: Bool) -> String {
+        visible ? "字幕：開" : "字幕：關"
+    }
+    public var subtitleToggleLabel: String {
+        Self.subtitleToggleLabel(visible: subtitleVisible)
     }
 
     public var hasBackend: Bool {
