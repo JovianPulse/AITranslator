@@ -79,11 +79,13 @@ jobs:
             - 解壓縮後雙擊 `AILiveTranslate/start.bat`，瀏覽器開啟 `http://127.0.0.1:8772`；黑色視窗不要關。
             - 手機連區網：`start.bat --lan`，用主控台顯示的含 token 網址開啟，勿外流 token。
 
-            ## 本版內容（v1.6.3，同步 Android v1.6.15）
-            - Twitch 搜尋兩層：免金鑰公開目錄備援（精確頻道 user(login)／精確分類 game(name) 直播＋熱門與中／日／英／韓目錄首頁關鍵字過濾，明講非全站搜尋、零結果誠實提示並給官方登入引導入口）；searchFor 已被 integrity check 擋下，不偽造 integrity、不冒充登入、不繞驗證。
-            - Twitch 官方登入（裝置代碼 device code，免 Secret、免 redirect）：搜尋卡選 Twitch 未設定時直接給逐步引導（註冊應用程式→複製 Client ID→貼回→twitch.tv/activate 輸入代碼）；登入後官方 Helix search/channels（live_only＋分頁）全站搜尋，token 與聊天發言共用、scope 最小只取 user:write:chat（登入發言本身仍未接上）。
-            - token 只存本機 data/twitch_auth.json（Windows DPAPI 加密、非 Windows 權限限制檔案並明示），不進設定匯出、畫面不顯示，登出清除並向 Twitch 撤銷；舊版 Client ID/Secret 備援保留。
-            - 沿用 v1.6.2：字幕隱藏開關、頁面順序重排、依裝置閱讀；v1.6.1 聊天三狀態/重播、發言三條路、免金鑰 YouTube 搜尋、全螢幕聊天疊加。
+            ## 本版內容（v1.6.4 Bilibili）
+            - 連結解析：BV/av、b23.tv 短連結公開重定向、多 P（p/cid）、番劇/影視 ep/ss、直播房間、分享文字夾帶連結；官方外鏈播放器 player.bilibili.com/player.html（bvid/aid/cid/p/t/danmaku）與官方直播嵌入 live.bilibili.com/blanc 播放，彈幕可開關且翻譯字幕疊在 iframe 外層不被遮住；地區/大會員/付費/下架由官方播放器如實顯示，不繞過。
+            - 搜尋：影片/直播/番劇/影視關鍵字搜尋（自寫最小 WBI 簽名、免登入免金鑰、快取＋自我限流、排序、下一頁、歷史、點結果播放；關鍵字會送到 Bilibili 並標示；412/風控/介面變更明示並給 Bilibili 搜尋頁備援，不顯示假結果；未用 GPL bilibili-api-python）。
+            - 翻譯字幕：先查官方 CC/AI 字幕軌，匿名取得得到就解析時間軸翻譯（雙語/隱藏/延遲校正）；匿名查不到明示可能需登入主站，不要求貼 SESSDATA/Cookie，退回既有 yt-dlp/ffmpeg 公開音訊→STT→翻譯。官方播放器無可靠進度回報，官方字幕用可校正本地計時同步（開始/暫停/±5 秒/手動秒數），seek/暫停/切 P/切集重新對位。
+            - 登入邊界：不實作主站 Cookie 登入；官方 OAuth 不等於主站登入、不能解鎖大會員/付費/地區/字幕軌；不繞 DRM/地區/會員/付費/年齡/風控，不偽造指紋。
+            - 可選翻譯範本「Bilibili Index-Translate（免費公開 API，文字會送 Bilibili）」：預填 https://index-translate.bilibili.com/v1 與 Index-Translate-35B-A3B、免金鑰；非預設、不覆寫既有模型，免費公開服務無 SLA、實測延遲約 10 秒級，失敗退回既有引擎；只能翻譯文字，不能取得站內 AI 字幕或影片音訊。
+            - 沿用 v1.6.3 Twitch 兩層搜尋與官方登入、v1.6.2 字幕隱藏開關與頁面順序、v1.6.1 聊天三狀態/重播與免金鑰 YouTube 搜尋。
 
             ## 未驗證
-            - Windows 真機雙擊/手感、Twitch 逐步引導註冊 Client ID 與裝置代碼真帳號登入、DPAPI token 保存/重開免重登/登出清除、登入後 Helix 全站搜尋與下一頁、免金鑰目錄搜尋命中率、字幕開關全螢幕切換、新順序首屏、防火牆 6697（Twitch IRC）、真實翻譯供應商聊天延遲，皆待使用者真機實測；不宣稱真機已確認。沙盒真連線已驗：公開目錄/精確頻道/精確分類 GraphQL 200、裝置代碼端點假 Client ID 回 400 invalid client、Helix 無 token 回 401。
+            - Windows 真機雙擊/手感、Bilibili 官方播放器實際播放與彈幕開關、番劇 episodeId 嵌入與地區/大會員顯示、直播嵌入播放、官方字幕軌在台灣 IP 匿名可得性與本地計時同步手感、yt-dlp 抓 Bilibili 公開音訊辨識、Index-Translate 長期可用性/限流、Twitch 真帳號登入與 DPAPI 保存，皆待使用者真機實測；不宣稱真機已確認。沙盒匿名真連線已驗：搜尋影片/直播/影視 code 0（番劇分類此 IP 回 0 筆、已明示備援）、view/season/live get_info/b23 重定向 code 0、player/wbi/v2 匿名 subtitles=[]（明示退回音訊辨識）、Index-Translate /models 與 chat/completions 免金鑰 200（繁中品質可用、延遲約 10 秒）。

@@ -265,7 +265,7 @@ class TestSpaceCorsPna(unittest.TestCase):
         code, _, headers = self.req("/api/status")
         self.assertEqual(code, 401); self.assert_cors(headers)
         code, d, headers = self.req("/api/status", headers={"X-Lan-Token": "space-token"})
-        self.assertEqual(code, 200); self.assertEqual(d["version"], "1.6.3")
+        self.assertEqual(code, 200); self.assertEqual(d["version"], "1.6.4")
         self.assert_cors(headers)
 
     def test_arbitrary_origin_not_allowed_elsewhere(self):

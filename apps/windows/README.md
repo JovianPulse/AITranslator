@@ -5,6 +5,8 @@ Python 3.10+ 標準函式庫核心、零必裝依賴。不繞過 DRM／登入／
 
 > 本地版不能直連 Muse 內建模型。即時翻譯需要你自己的本地或雲端模型（見下方供應商設定）；未設定時程式會明講缺什麼，不會產生假字幕。
 
+> v1.6.4（2026-12-21）新增 Bilibili（影片／直播／番劇影視／搜尋／翻譯字幕）：貼 BV/av、b23.tv 短連結、多 P（p/cid）、番劇/影視 ep/ss、直播房間連結或分享文字即可解析，官方外鏈播放器 `player.bilibili.com/player.html`（bvid/aid/cid/p/t/danmaku）與官方直播嵌入 `live.bilibili.com/blanc` 播放，彈幕可開關且翻譯字幕疊在 iframe 外層不被遮住；地區/大會員/付費/下架由官方播放器如實顯示，不繞過。搜尋卡選 Bilibili 可搜影片/直播/番劇/影視（自寫最小 WBI 簽名、免登入免金鑰、快取＋自我限流、排序、下一頁、歷史、點結果播放；關鍵字會送到 Bilibili 並標示；412/風控/介面變更明示並給 Bilibili 搜尋頁備援，不顯示假結果；未用 GPL bilibili-api-python）。翻譯字幕先查官方 CC/AI 字幕軌：匿名取得得到就解析時間軸翻譯（雙語/隱藏/延遲校正沿用字幕顯示設定），匿名查不到明示可能需登入主站、不要求貼 SESSDATA/Cookie，退回既有 yt-dlp/ffmpeg 公開音訊→STT→翻譯；官方播放器無可靠進度回報，官方字幕用可校正本地計時同步（開始/暫停/±5 秒/手動秒數），seek/暫停/切 P/切集重新對位。不實作主站 Cookie 登入：官方 OAuth 不等於主站登入、不能解鎖大會員/付費/地區/字幕軌；不繞 DRM/地區/會員/付費/年齡/風控，不偽造指紋。另加可選翻譯供應商範本「Bilibili Index-Translate（免費公開 API，文字會送 Bilibili）」（預填 `https://index-translate.bilibili.com/v1` 與 `Index-Translate-35B-A3B`、免金鑰；非預設、不覆寫既有模型，免費公開服務無 SLA、沙盒實測延遲約 10 秒級，失敗退回既有引擎；只能翻譯文字，不能取得站內 AI 字幕或影片音訊）。preview prerelease，Windows 真機播放/彈幕/同步待實測。
+>
 > v1.6.3（2026-12-20）同步 Android v1.6.15：Twitch 搜尋兩層。①免金鑰公開目錄備援：精確頻道 `user(login)`／精確分類 `game(name)` 直播＋熱門與中／日／英／韓目錄首頁（各 30）關鍵字過濾，介面明講**非全站搜尋**、零結果誠實提示並直接給官方登入引導入口；`searchFor` 已被 integrity check 擋下，不偽造 integrity、不冒充登入、不繞驗證。②Twitch 官方登入（裝置代碼 device code，免 Secret、免 redirect）：搜尋卡選 Twitch 後未設定時直接給逐步引導（註冊應用程式→複製 Client ID→貼回→`twitch.tv/activate` 輸入代碼，一般用戶照步驟做，約 3 分鐘）；登入後官方 Helix `search/channels`（`live_only`＋分頁 cursor）全站搜尋，token 與聊天發言共用、scope 最小只取 `user:write:chat`（登入發言本身本版仍未接上、明講）。token 只存本機 `data/twitch_auth.json`（Windows 以 DPAPI 加密綁目前使用者、非 Windows 權限限制檔案並明示），不進設定匯出、畫面不顯示，登出清除並向 Twitch 撤銷；舊版 Client ID/Secret（client credentials）備援保留。preview prerelease，Windows 真機與真帳號登入待實測。
 >
 > v1.6.2（2026-12-20）同步 Android v1.6.14：①翻譯字幕隱藏開關——播放器左上角明顯「字幕：開/關」＋播放器下方與「進階：字幕顯示」同步開關，偏好存設定 `subtitle_visible` 記住，本頁全螢幕（整個播放區）也能切；隱藏只藏字幕疊加，聊天不受影響。用 YouTube 播放器內全螢幕時疊加在跨來源 iframe 外、無法顯示或切換，請用本頁全螢幕按鈕（誠實標示）。②頁面順序以觀眾體感重排：四入口（影片→對話→語音→畫面截圖文字，順序不變，改 2×2 緊湊）→直播連結→播放器（首屏可見）→開始翻譯/字幕開關緊鄰播放器→聊天→搜尋（預設收合、偏好 `search_collapsed`，點結果/載入後自動收合並捲到播放器）→字幕顯示/逐字稿；設定在上方導覽。舊順序搜尋/貼連結分頁大區塊在播放器之前。③依裝置閱讀：觸控高度≥48px、字體 16px/行距 1.55、鍵盤捲動留白不遮輸入框、手機直向常用按鈕在播放器正下方拇指可及、橫向（矮螢幕）播放＋聊天並排（疊加仍可用）、大螢幕/平板限寬 880px 置中。preview prerelease，Windows 真機待實測。
@@ -121,7 +123,17 @@ App 的「本地版串流模式」由**電腦**直接抓公開直播音訊辨識
 5. **CORS／PNA**：這三個端點允許任意 Origin（反射 Origin 回 `Access-Control-Allow-Origin`）、`Access-Control-Allow-Headers` 含 `Content-Type, X-Lan-Token`、OPTIONS preflight 回 204，並回 `Access-Control-Allow-Private-Network: true` 回應 https 頁面連區網／127.0.0.1 的 Private Network Access preflight。安全性靠 token：`--lan` 時一律驗 `X-Lan-Token`、localhost 不豁免，token 錯誤回 401；token 每次啟動重新產生，請勿外流。
 6. 若連不上：檢查電腦與開空間版的裝置同 Wi-Fi、Windows 防火牆允許 Python 私人網路、位址 IP 正確；部分瀏覽器對 https 頁面連 http 區網位址仍可能跳權限詢問或攔截（混合內容／PNA 政策依瀏覽器而異），請允許本地網路存取後重試。
 
-## 搜尋（免金鑰優先，v1.6.1 補齊；Twitch 兩層 v1.6.3）
+## Bilibili（v1.6.4）
+
+1. **貼連結播放**：影片入口貼 BV/av 連結、b23.tv 短連結、多 P 連結（`?p=`，播放器下方可切分 P）、番劇/影視 `ep`/`ss` 連結（可切集數）、直播房間連結，或整段分享文字（含連結或裸 BV/av 號），按「載入並自動檢查來源」。播放用官方外鏈播放器／官方直播嵌入，**彈幕開關**在播放器下方（偏好記住），翻譯字幕疊在播放器外層上方、不會被彈幕遮住。地區/大會員/付費/下架由官方播放器如實顯示，本程式不繞過；公開介面查到的付費/地區/限免標示會先在畫面明講。
+2. **搜尋**：搜尋卡平台選 Bilibili，分類選影片/直播/番劇/影視，關鍵字搜尋（排序適用影片：相關/最新/觀看/彈幕/收藏；下一頁、搜尋歷史、點結果直接播放）。免登入、免金鑰，自寫最小 WBI 簽名（未用 GPL bilibili-api-python），結果快取 5 分鐘、請求自我限流；**搜尋關鍵字會送到 Bilibili**。412/風控/介面變更會明示原因並給 Bilibili 搜尋頁備援連結，不顯示假結果。番劇分類在某些 IP 地區匿名可能回 0 筆，畫面會明講並建議改搜影片或用備援。
+3. **翻譯字幕**：先按「載入官方字幕翻譯」查官方 CC/AI 字幕軌——匿名取得得到就解析時間軸並用你設定的翻譯供應商翻譯（雙語/隱藏/延遲校正沿用字幕顯示設定，實際引擎會標示）；匿名查不到會明示「可能無 CC，或字幕軌需登入主站」，**不要求貼 SESSDATA/Cookie**，改按「開始翻譯」走既有 yt-dlp/ffmpeg 公開音訊→STT→翻譯（公開內容；地區/會員/付費取不到串流會明示）。直播無官方字幕軌，直接走音訊辨識。官方播放器沒有可靠進度回報，官方字幕以**可校正本地計時**同步：播放後按「計時開始」，在播放器暫停/seek/切 P/切集後用暫停計時、±5 秒或手動秒數重新對位（若收到官方進度訊息會自動對位並明示不保證持續）。
+4. **登入邊界**：不實作主站 Cookie 登入。Bilibili 官方開放平台 OAuth 不等於主站登入，不能解鎖大會員/付費/地區內容或官方字幕軌；不要貼 SESSDATA/Cookie，本程式不會讀取或外傳 Cookie。不繞 DRM/地區/會員/付費/年齡/風控，不偽造指紋。Bilibili 彈幕不是聊天室翻譯支援範圍（聊天翻譯仍為 YouTube/Twitch）。
+5. **Index-Translate 可選範本**：設定頁供應商範本可選「Bilibili Index-Translate（免費公開 API，文字會送 Bilibili）」，預填 `https://index-translate.bilibili.com/v1` 與模型 `Index-Translate-35B-A3B`、免金鑰。**不是預設、不覆寫你已填的翻譯模型**（已有模型時請自行確認改名）；文字會送到 Bilibili，免費公開服務無 SLA、可能限流/變更/停用，沙盒低量實測繁中品質可用但延遲約 10 秒級，不適合即時直播字幕主線，較適合官方字幕批次翻譯/聊天/文字；失敗依備援順序退回既有引擎。它只能翻譯文字，**不能取得站內 AI 字幕或影片音訊**。
+
+新增端點（本機 UI 用，區網需 token）：`POST /api/bilibili/subtitles`；`/api/embed`、`/api/video/plan`、`/api/search`（platform=`bilibili`、bili_kind=`video|live|bangumi|ft`）擴充 Bilibili。
+
+## 搜尋（免金鑰優先，v1.6.1 補齊；Twitch 兩層 v1.6.3；Bilibili v1.6.4）
 
 1. **免金鑰 Innertube 搜尋（YouTube，v1.6.1）**：自寫最小實作讀公開搜尋頁 `ytInitialData`（不碰 GPL/NewPipeExtractor），「只看直播中」預設開啟（`sp=EgJAAQ==`）、排序（相關/最新/觀看數）、**下一頁**（continuation 打 `youtubei/v1/search`）、搜尋歷史可點重新搜尋；點結果**直接播放並自動連聊天**（直播中連即時聊天、已結束存檔連聊天重播、一般影片明講沒有聊天室）。失效明講原因，不假裝結果。
 2. **yt-dlp 搜尋**（已安裝時）：YouTube 關鍵字搜尋備援。
