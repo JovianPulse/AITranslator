@@ -43,17 +43,8 @@ jobs:
       - name: Surface build errors
         if: failure()
         run: |
-          grep -E "error:|XCTAssert|Test Case .* failed|BUILD FAILED|TEST FAILED" build-test.log | head -80 > /tmp/errors.txt || true
-          tail -40 build-test.log >> /tmp/errors.txt || true
-          cat /tmp/errors.txt
-          cd "$GITHUB_WORKSPACE"
-          git config user.name "ci-debug"
-          git config user.email "ci-debug@localhost"
-          git checkout -B ci-debug-ios
-          cp /tmp/errors.txt ci-errors.txt
-          git add ci-errors.txt
-          git commit -m "ci debug errors" || true
-          git push -f origin ci-debug-ios || true
+          grep -E "error:|XCTAssert|Test Case .* failed|BUILD FAILED|TEST FAILED" build-test.log | head -80 || true
+          tail -40 build-test.log || true
       - name: Package simulator app
         run: |
           VER=$(grep -o 'MARKETING_VERSION: "[^"]*"' project.yml | head -1 | cut -d'"' -f2)
