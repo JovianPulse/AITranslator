@@ -45,8 +45,10 @@ return (targetLang || "") + "|" + (purpose || "") + "|" + String(text || "").tri
 function buildRefinePayload(items, opts) {
 opts = opts || {};
 const lines = [];
-lines.push("你是字幕精修翻譯。把下列每一句原文精修翻成" + (opts.targetLabel || "繁體中文（台灣用語）") +
-"，參考前後文、角色名與術語表，修正快速譯文的誤譯與不自然處；口語照原意，不要加解釋、不要合併或省略任何一句。");
+lines.push("你是字幕精修翻譯。把下列每一句原文精修翻成" + (opts.targetLabel || "繁體中文（台灣）") +
+"，參考前後文、角色名與術語表，修正快速譯文的誤譯與不自然處；口語照原意，不要加解釋、不要合併或省略任何一句。" +
+"若目標為繁體中文（台灣），使用台灣慣用詞彙，不要使用簡體字或中國大陸用語。" +
+"字幕句尾不要加句號「。」或「.」；問號、驚嘆號、省略號可保留；未完句不要補成完整句、不要自行補句尾句點。");
 if (opts.context && opts.context.length)
 lines.push("\n" + opts.context.map((c) => "・" + String(c).replace(/\s*\n\s*/g, " ")).join("\n"));
 if (opts.glossary && String(opts.glossary).trim())

@@ -3,7 +3,7 @@
 <body><h2>愛翻譯（AI 翻譯） — 設定</h2>
 <div id="recommend">推薦路徑讀取中…</div>
 <div id="statusPanel">已設定後端狀態讀取中…</div>
-<p class="note">插件<b>不能直接連 Muse</b>、本身不含模型。只需選一條後端路徑；金鑰只存這台裝置的插件儲存空間、遮罩顯示、不會匯出。變更會自動儲存並立即生效（影片頁下一句字幕起套用）。</p>
+<p class="note">插件<b>不能直接連 Muse</b>、本身不含模型、<b>不下載任何模型</b>。分清兩階段：<b>① 語音轉文字（辨識）</b>用雲端 STT（不需下載）或 Windows 本地版（本地辨識模型在 Windows 版下載，不是翻譯模型）；<b>② 文字翻譯</b>雲端翻譯（含 Index-Translate 範本）只送文字、<b>不需下載模型</b>。官方字幕/聊天彈幕/搜尋/純文字/圖文不需要辨識模型。只需選一條後端路徑；金鑰只存這台裝置的插件儲存空間、遮罩顯示、不會匯出。變更會自動儲存並立即生效（影片頁下一句字幕起套用）。</p>
 <div id="saveState"></div>
 <fieldset><legend>常用設定</legend>
 <label>主要後端</label><select id="backend">
@@ -45,7 +45,7 @@
 <button id="applyPreset" type="button">套用範本位址與模型（不覆寫金鑰）</button>
 <div id="presetNote" class="note"></div>
 <div id="indexBox" class="warn" style="display:none;margin-top:10px">
-<b>Bilibili Index-Translate（免費公開 API，免申請）</b>：免金鑰、不要求假金鑰；<b>文字/圖片會送到 Bilibili 伺服器翻譯</b>，官方未公布額度/限流/資料保留/<b>可用性無保證</b>，可能限流、變更或停用，失敗退回既有後端。<b>非預設</b>，只有你按下方套用並啟用才會使用；套用只改翻譯（與勾選的視覺）端點/模型，<b>不改 STT、不覆寫金鑰</b>。
+<b>Bilibili Index-Translate（免費公開 API，免申請）</b>：免金鑰、不要求假金鑰；<b>文字/圖片會送到 Bilibili 伺服器翻譯</b>，官方未公布額度/限流/資料保留/<b>可用性無保證</b>，可能限流、變更或停用，失敗退回既有後端。<b>非預設</b>，只有你按下方套用並啟用才會使用；套用只改②文字翻譯（與勾選的視覺）端點/模型，<b>不改①辨識 STT、不覆寫金鑰、不需下載模型</b>。
 插件直連會被 Bilibili WAF 回 412（不移除 Origin 繞風控），須<b>經 Windows 本地版代理</b>：①開啟本地版（區網模式）②在本地版設定套用同一範本 ③上方填本地版區網位址/token ④按連線測試實翻驗證。未連本地版時此範本不可用，介面會明講、不假裝可用。
 <label><input type="checkbox" id="indexTranslateEnabled" style="width:auto"> 啟用此範本翻譯（字幕/聊天/文字，經本地版代理）</label>
 <label><input type="checkbox" id="indexVisionEnabled" style="width:auto"> 同步套用到 OCR/圖文視覺（圖片經本地版代理送 Bilibili）</label>
@@ -54,15 +54,15 @@
 <textarea id="refineGlossary" rows="4" style="width:100%;padding:11px;font-size:15px;box-sizing:border-box" placeholder="原文=譯名，一行一個"></textarea>
 <label><input type="checkbox" id="searchTranslateEnabled" style="width:auto"> popup Bilibili 搜尋結果批次翻譯（標題/簡介/UP主＋快取去重，失敗保留原文，可切換原文）</label>
 </div>
-<label>辨識（STT）端點</label><input id="sttEndpoint" placeholder="https://api.openai.com/v1">
-<label>辨識模型（可手填，或取得清單後選）</label><input id="sttModel" list="sttModels" placeholder="whisper-1"><datalist id="sttModels"></datalist>
+<label>① 語音轉文字（辨識 STT）端點（雲端辨識不需下載模型）</label><input id="sttEndpoint" placeholder="https://api.openai.com/v1">
+<label>① 辨識模型名稱（雲端服務的模型名，不需下載；可手填，或取得清單後選）</label><input id="sttModel" list="sttModels" placeholder="whisper-1"><datalist id="sttModels"></datalist>
 <button class="listModels" data-kind="stt" type="button">取得辨識模型清單</button>
 <label>辨識金鑰</label><input id="sttKey" type="password" autocomplete="off">
-<label>翻譯端點</label><input id="translateEndpoint" placeholder="https://api.openai.com/v1">
-<label>翻譯模型（可手填，或取得清單後選）</label><input id="translateModel" list="translateModels" placeholder="gpt-4o-mini"><datalist id="translateModels"></datalist>
+<label>② 文字翻譯端點（雲端翻譯不需下載模型）</label><input id="translateEndpoint" placeholder="https://api.openai.com/v1">
+<label>② 翻譯模型名稱（雲端服務的模型名，不需下載；可手填，或取得清單後選）</label><input id="translateModel" list="translateModels" placeholder="gpt-4o-mini"><datalist id="translateModels"></datalist>
 <button class="listModels" data-kind="translate" type="button">取得翻譯模型清單</button>
 <label>翻譯金鑰</label><input id="translateKey" type="password" autocomplete="off">
-<label>視覺 OCR 端點（留空沿用翻譯端點）</label><input id="visionEndpoint" placeholder="留空沿用翻譯端點">
+<label>視覺 OCR 端點（圖文用，留空沿用翻譯端點；雲端不需下載）</label><input id="visionEndpoint" placeholder="留空沿用翻譯端點">
 <label>視覺 OCR 模型（留空沿用翻譯模型；需支援圖片）</label><input id="visionModel" list="visionModels" placeholder="留空沿用翻譯模型"><datalist id="visionModels"></datalist>
 <button class="listModels" data-kind="vision" type="button">取得視覺模型清單</button>
 <label>視覺 OCR 金鑰（留空沿用翻譯金鑰）</label><input id="visionKey" type="password" autocomplete="off">

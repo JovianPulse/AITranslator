@@ -35,7 +35,7 @@ const jsonRes = (obj) => ({ ok: true, text: async () => JSON.stringify(obj) });
   // prompt 分用途：字幕/聊天/圖文皆繁中台灣用語、只輸出譯文、保留行數順序專名
   for (const purpose of ["subtitle", "chat", "vision"]) {
     const pr = m.indexPrompt(purpose, "zh-TW");
-    assert.ok(/繁體中文（台灣用語/.test(pr) && /只輸出譯文/.test(pr) && /專有名詞/.test(pr), purpose);
+    assert.ok(/繁體中文（台灣）/.test(pr) && /只輸出譯文/.test(pr) && /專有名詞/.test(pr), purpose);
   }
   assert.ok(/彈幕/.test(m.indexPrompt("chat", "zh-TW")));
   assert.ok(/圖片/.test(m.indexPrompt("vision", "zh-TW")));

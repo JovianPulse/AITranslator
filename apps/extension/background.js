@@ -106,14 +106,15 @@ function indexProxyError(what) {
 // 本地版現行以其內建台灣用語 prompt 翻譯，未來版可直接採用此提示。
 function indexPrompt(purpose, targetLang) {
   const target = targetLang === "zh-TW"
-    ? "繁體中文（台灣用語，使用台灣慣用詞彙與標點，不要使用簡體字或中國大陸用語）"
-    : (LANG_NAMES[targetLang] || targetLang || "繁體中文（台灣用語）");
+    ? "繁體中文（台灣）——使用台灣慣用詞彙與標點，不要使用簡體字或中國大陸用語"
+    : (LANG_NAMES[targetLang] || targetLang || "繁體中文（台灣）");
   if (purpose === "chat")
     return "你是直播聊天室/彈幕翻譯。把每則聊天翻成" + target +
       "，只輸出譯文，不要解釋；保留行數、順序與專有名詞，口語、網路用語與梗照原意自然翻譯，⟦數字⟧ 佔位符原樣保留。";
   if (purpose === "refine")
     return "你是字幕精修翻譯。依前後文、角色名與術語表把每句精修成" + target +
-      "，只輸出精修結果，每行 ID 與譯文以 Tab 分隔，行數與 ID 與輸入完全一致，不要解釋、不要合併省略，專有名詞照術語表。";
+      "，只輸出精修結果，每行 ID 與譯文以 Tab 分隔，行數與 ID 與輸入完全一致，不要解釋、不要合併省略，專有名詞照術語表。" +
+      "字幕句尾不要加句號「。」或「.」；未完句不要補成完整句。";
   if (purpose === "danmaku")
     return "你是 Bilibili 直播彈幕翻譯。把每則彈幕翻成" + target +
       "，只輸出譯文，不要解釋；保留行數、順序與專有名詞，俚語、梗與社群表達照原意自然翻譯，⟦數字⟧ 佔位符原樣保留。";
@@ -128,7 +129,10 @@ function indexPrompt(purpose, targetLang) {
     return "辨識圖片中的文字並翻成" + target +
       "，只輸出譯文，不要解釋；保留原本行數、順序、專有名詞、數字與版面分行。";
   return "你是即時字幕翻譯。把字幕翻成" + target +
-    "，只輸出譯文，不要解釋、不要加引號；保留行數、順序與專有名詞，編號格式原樣保留。";
+    "，只輸出譯文，不要解釋、不要加引號；保留行數、順序與專有名詞，編號格式原樣保留。" +
+    "字幕句尾不要加句號「。」或「.」；問號、驚嘆號、省略號可保留；" +
+    "原文未完句不要補成完整句、不要自行補句尾句點；小數點與縮寫照原文保留。" +
+    "附上的前文只供理解，只翻最後一句，不要輸出前文譯文。";
 }
 // 編號批次解析：行數/編號/順序全對才接受，否則回 null 由呼叫端逐句重試。
 function parseNumberedBatch(out, expected) {
@@ -237,6 +241,166 @@ function toTraditional(text) {
 function maybeTraditional(text, targetLang) {
   return targetLang === "zh-TW" ? toTraditional(text) : text;
 }
+// v0.7.3 簡轉繁擴充（與 Windows 版共用同一套對照表；自建表，非 OpenCC 資料檔。
+// OpenCC 為 Apache-2.0，本版不內嵌其字典，改擴充既有表＋殘留偵測重試）。
+S2T_PHRASES.push(...[["头发", "頭髮"], ["复制", "複製"], ["粘贴", "貼上"], ["剪切", "剪下"], ["撤销", "復原"], ["文件夹", "資料夾"], ["浏览器", "瀏覽器"], ["应用程序", "應用程式"], ["操作系统", "作業系統"], ["人工智能", "人工智慧"], ["机器学习", "機器學習"], ["深度学习", "深度學習"], ["云端", "雲端"], ["在线", "線上"], ["离线", "離線"], ["实时", "即時"], ["弹幕", "彈幕"], ["粉丝", "粉絲"], ["点赞", "按讚"], ["转发", "轉發"], ["下载", "下載"], ["上传", "上傳"], ["链接", "連結"], ["网址", "網址"], ["网页", "網頁"], ["网站", "網站"], ["注册", "註冊"], ["验证码", "驗證碼"], ["显卡", "顯示卡"], ["主板", "主機板"], ["固态硬盘", "固態硬碟"], ["移动硬盘", "行動硬碟"], ["摄像头", "攝影機"], ["麦克风", "麥克風"], ["耳机", "耳機"], ["扬声器", "喇叭"], ["打印机", "印表機"], ["复印", "影印"], ["扫描", "掃描"], ["充电宝", "行動電源"], ["充电器", "充電器"], ["数据线", "傳輸線"], ["信号", "訊號"], ["直播间", "直播間"], ["观众", "觀眾"], ["翻译", "翻譯"], ["识别", "辨識"], ["语音", "語音"], ["录音", "錄音"], ["录像", "錄影"], ["截图", "截圖"], ["画质", "畫質"], ["音质", "音質"], ["延迟", "延遲"], ["卡顿", "卡頓"], ["流畅", "流暢"], ["选项", "選項"], ["菜单", "選單"], ["按钮", "按鈕"], ["键盘", "鍵盤"], ["触摸", "觸控"], ["滑动", "滑動"], ["滚动", "捲動"], ["点击", "點擊"], ["双击", "雙擊"], ["长按", "長按"], ["确认", "確認"], ["保存", "儲存"], ["删除", "刪除"], ["添加", "新增"], ["编辑", "編輯"], ["搜索", "搜尋"], ["查找", "尋找"], ["筛选", "篩選"], ["导入", "匯入"], ["导出", "匯出"], ["打开", "開啟"], ["关闭", "關閉"], ["启动", "啟動"], ["暂停", "暫停"], ["失败", "失敗"], ["错误", "錯誤"], ["消息", "訊息"], ["状态", "狀態"], ["进度", "進度"], ["连接", "連線"], ["断开", "中斷"], ["宽带", "寬頻"], ["账单", "帳單"], ["支付", "付款"], ["余额", "餘額"], ["优惠券", "優惠券"], ["积分", "點數"], ["等级", "等級"], ["会员", "會員"], ["权限", "權限"], ["访问", "存取"], ["拒绝", "拒絕"], ["允许", "允許"], ["隐私", "隱私"], ["验证", "驗證"], ["绑定", "綁定"], ["解绑", "解除綁定"], ["身份证", "身分證"], ["护照", "護照"], ["签证", "簽證"], ["机票", "機票"], ["酒店", "飯店"], ["餐厅", "餐廳"], ["外卖", "外送"], ["快递", "快遞"], ["邮编", "郵遞區號"], ["地铁", "捷運"], ["公交", "公車"], ["出租车", "計程車"], ["飞机", "飛機"], ["火车", "火車"], ["高铁", "高鐵"], ["汽车", "汽車"], ["自行车", "腳踏車"], ["摩托车", "機車"], ["电动车", "電動車"], ["充电桩", "充電樁"], ["停车场", "停車場"], ["皇后", "皇后"], ["太后", "太后"], ["以后", "以後"]]);
+for (let i = 0; i + 1 < "维維觉覺汇彙键鍵滚滾删刪辑輯筛篩滤濾启啟暂暫错錯静靜麦麥摄攝缆纜蓝藍连連红紅级級册冊侣侶侨僑俭儉偿償储儲刚剛剂劑勋勳匮匱厕廁厨廚县縣叙敘呕嘔呜嗚咏詠咸鹹哑啞哗嘩唠嘮唤喚啧嘖啰囉啸嘯喽嘍嘘噓园園圆圓场場坛壇坞塢坟墳垄壟堑塹妆妝妈媽娄婁娅婭娇嬌娱娛娴嫻婶嬸孪孿寝寢对對尧堯尴尷尽盡属屬屡屢屿嶼岂豈岗崗岖嶇岚嵐岭嶺峄嶧峡峽峥崢峦巒崭嶄嵘嶸巅巔币幣庄莊庐廬库庫废廢张張弹彈归歸录錄彦彥径徑忏懺忧憂怂慫怃憮怄慪怅悵怆愴怜憐怼懟怿懌恳懇恶惡恸慟恹懨恺愷恻惻恼惱悬懸悭慳悯憫惊驚惧懼惨慘惩懲惫憊惬愜惭慚惮憚惯慣愠慍愦憒愤憤愿願慑懾懑懣懒懶戏戲戗戧战戰览覽讯訊询詢诚誠诞誕诂詁诃訶诅詛诈詐诛誅诞誕诟詬诠詮诡詭诣詣诤諍该該诧詫诨諢诩詡诫誡诬誣诮誚诰誥诲誨诳誆诶誒请請诹諏诼諑诽誹诿諉谀諛谂諗谄諂谅諒谆諄谇誶谊誼谌諶谍諜谎謊谏諫谐諧谑謔谒謁谓謂谔諤谕諭谖諼谗讒谘諮谙諳谚諺谛諦谝諞谞諝谟謨谠讜谡謖谣謠谤謗谥諡谦謙谧謐谨謹谩謾谪謫谫譾谬謬谭譚谮譖谯譙谰讕谱譜谲譎谳讞谴譴谵譫谶讖财財责責贤賢账賬货貨贩販贪貪贫貧贬貶贮貯贯貫贰貳贱賤贲賁贳貰贶貺贸貿贺賀贻貽贽贄贾賈贿賄赀貲赁賃赂賂赃贓赅賅赆贐赇賕赈賑赉賚赊賒赋賦赍齎赎贖赏賞赐賜赑贔赒賙赓賡赔賠赕賧赖賴赗賵赘贅赙賻赛賽赜賾赝贗赞贊赟贇赡贍赣贛贝貝贞貞负負贡貢贫貧货貨贩販贪貪贯貫贱賤贴貼贷貸贸貿费費贺賀贼賊贾賈资資赋賦赌賭赏賞赔賠赖賴赚賺赛賽赞贊赠贈钅釒钆釓钇釔针針钉釘钊釗钋釙钌釕钍釷钎釺钏釧钐釤钒釩钓釣钔鍆钕釹钖鍚钗釵钙鈣钚鈈钛鈦钜鉅钝鈍钞鈔钟鐘钠鈉钡鋇钢鋼钣鈑钤鈐钥鑰钦欽钧鈞钨鎢钩鉤钪鈧钫鈁钬鈥钭鈄钮鈕钯鈀钰鈺钱錢钲鉦钳鉗钴鈷钵缽钶鈳钷鉕钸鈸钹鈹钺鉞钻鑽钼鉬钽鉭钾鉀钿鈿铀鈾铁鐵铂鉑铃鈴铄鑠铅鉛铆鉚铇鉋铈鈰铉鉉铊鉈铋鉍铌鈮铍鈹铎鐸铏鉶铐銬铑銠铒鉺铓鋩铕銪铖鋮铗鋏铘鋣铙鐃铚銍铛鐺铜銅铝鋁铞銱铟銦铠鎧铡鍘铢銖铣銑铤鋌铥銩铦銛铧鏵铨銓铩鎩铪鉿铫銚铬鉻铮錚铯銫铰鉸铱銥铲鏟铳銃铴鐋铵銨银銀铷銣铸鑄铹鐒铺鋪铻鋙铼錸铽鋱链鏈铿鏗销銷锁鎖锂鋰锄鋤锅鍋锆鋯锇鋨锉銼锊鋝锋鋒锌鋅锍鋶锎鐦锏鐧锐銳锑銻锒鋃锔鋦锕錒锖錆锗鍺锘鍩错錯锚錨锜錡锝鍀锞錁锟錕锠錩锡錫锢錮锣鑼锤錘锥錐锦錦锧鑕锨鍁锩錈锪鍃锫錇锬錟锭錠键鍵锯鋸锰錳锱錙锲鍥锳鍈锴鍇锵鏘锶鍶锷鍔锸鍤锹鍬锺鍾锻鍛锼鎪锽鍠锾鍰锿鎄镀鍍镁鎂镂鏤镃鎡镄鐨镆鏌镇鎮镈鎛镉鎘镊鑷镌鐫镍鎳镎鎿镏鎦镐鎬镑鎊镒鎰镓鎵镔鑌镕鎔镖鏢镗鏜镘鏝镙鏍镚鏰镛鏞镜鏡镝鏑镞鏃镟鏇镠鎦镡鐔镢鐝镣鐐镤鏷镥鑥镦鐓镧鑭镨鐠镩鑹镪鏹镫鐙镬鑊镭鐳镮鐶镯鐲镰鐮镱鐿镲鑔镳鏢镴鑞镵鑱镶鑲".length; i += 2) {
+  const _p = "维維觉覺汇彙键鍵滚滾删刪辑輯筛篩滤濾启啟暂暫错錯静靜麦麥摄攝缆纜蓝藍连連红紅级級册冊侣侶侨僑俭儉偿償储儲刚剛剂劑勋勳匮匱厕廁厨廚县縣叙敘呕嘔呜嗚咏詠咸鹹哑啞哗嘩唠嘮唤喚啧嘖啰囉啸嘯喽嘍嘘噓园園圆圓场場坛壇坞塢坟墳垄壟堑塹妆妝妈媽娄婁娅婭娇嬌娱娛娴嫻婶嬸孪孿寝寢对對尧堯尴尷尽盡属屬屡屢屿嶼岂豈岗崗岖嶇岚嵐岭嶺峄嶧峡峽峥崢峦巒崭嶄嵘嶸巅巔币幣庄莊庐廬库庫废廢张張弹彈归歸录錄彦彥径徑忏懺忧憂怂慫怃憮怄慪怅悵怆愴怜憐怼懟怿懌恳懇恶惡恸慟恹懨恺愷恻惻恼惱悬懸悭慳悯憫惊驚惧懼惨慘惩懲惫憊惬愜惭慚惮憚惯慣愠慍愦憒愤憤愿願慑懾懑懣懒懶戏戲戗戧战戰览覽讯訊询詢诚誠诞誕诂詁诃訶诅詛诈詐诛誅诞誕诟詬诠詮诡詭诣詣诤諍该該诧詫诨諢诩詡诫誡诬誣诮誚诰誥诲誨诳誆诶誒请請诹諏诼諑诽誹诿諉谀諛谂諗谄諂谅諒谆諄谇誶谊誼谌諶谍諜谎謊谏諫谐諧谑謔谒謁谓謂谔諤谕諭谖諼谗讒谘諮谙諳谚諺谛諦谝諞谞諝谟謨谠讜谡謖谣謠谤謗谥諡谦謙谧謐谨謹谩謾谪謫谫譾谬謬谭譚谮譖谯譙谰讕谱譜谲譎谳讞谴譴谵譫谶讖财財责責贤賢账賬货貨贩販贪貪贫貧贬貶贮貯贯貫贰貳贱賤贲賁贳貰贶貺贸貿贺賀贻貽贽贄贾賈贿賄赀貲赁賃赂賂赃贓赅賅赆贐赇賕赈賑赉賚赊賒赋賦赍齎赎贖赏賞赐賜赑贔赒賙赓賡赔賠赕賧赖賴赗賵赘贅赙賻赛賽赜賾赝贗赞贊赟贇赡贍赣贛贝貝贞貞负負贡貢贫貧货貨贩販贪貪贯貫贱賤贴貼贷貸贸貿费費贺賀贼賊贾賈资資赋賦赌賭赏賞赔賠赖賴赚賺赛賽赞贊赠贈钅釒钆釓钇釔针針钉釘钊釗钋釙钌釕钍釷钎釺钏釧钐釤钒釩钓釣钔鍆钕釹钖鍚钗釵钙鈣钚鈈钛鈦钜鉅钝鈍钞鈔钟鐘钠鈉钡鋇钢鋼钣鈑钤鈐钥鑰钦欽钧鈞钨鎢钩鉤钪鈧钫鈁钬鈥钭鈄钮鈕钯鈀钰鈺钱錢钲鉦钳鉗钴鈷钵缽钶鈳钷鉕钸鈸钹鈹钺鉞钻鑽钼鉬钽鉭钾鉀钿鈿铀鈾铁鐵铂鉑铃鈴铄鑠铅鉛铆鉚铇鉋铈鈰铉鉉铊鉈铋鉍铌鈮铍鈹铎鐸铏鉶铐銬铑銠铒鉺铓鋩铕銪铖鋮铗鋏铘鋣铙鐃铚銍铛鐺铜銅铝鋁铞銱铟銦铠鎧铡鍘铢銖铣銑铤鋌铥銩铦銛铧鏵铨銓铩鎩铪鉿铫銚铬鉻铮錚铯銫铰鉸铱銥铲鏟铳銃铴鐋铵銨银銀铷銣铸鑄铹鐒铺鋪铻鋙铼錸铽鋱链鏈铿鏗销銷锁鎖锂鋰锄鋤锅鍋锆鋯锇鋨锉銼锊鋝锋鋒锌鋅锍鋶锎鐦锏鐧锐銳锑銻锒鋃锔鋦锕錒锖錆锗鍺锘鍩错錯锚錨锜錡锝鍀锞錁锟錕锠錩锡錫锢錮锣鑼锤錘锥錐锦錦锧鑕锨鍁锩錈锪鍃锫錇锬錟锭錠键鍵锯鋸锰錳锱錙锲鍥锳鍈锴鍇锵鏘锶鍶锷鍔锸鍤锹鍬锺鍾锻鍛锼鎪锽鍠锾鍰锿鎄镀鍍镁鎂镂鏤镃鎡镄鐨镆鏌镇鎮镈鎛镉鎘镊鑷镌鐫镍鎳镎鎿镏鎦镐鎬镑鎊镒鎰镓鎵镔鑌镕鎔镖鏢镗鏜镘鏝镙鏍镚鏰镛鏞镜鏡镝鏑镞鏃镟鏇镠鎦镡鐔镢鐝镣鐐镤鏷镥鑥镦鐓镧鑭镨鐠镩鑹镪鏹镫鐙镬鑊镭鐳镮鐶镯鐲镰鐮镱鐿镲鑔镳鏢镴鑞镵鑱镶鑲";
+  if (_p[i] !== _p[i + 1]) S2T_CHAR[_p[i]] = _p[i + 1];
+}
+const SIMPLIFIED_ONLY = new Set("维觉汇键滚删辑筛滤启暂错静麦摄缆蓝连红级册侣侨俭偿储刚剂勋匮厕厨县叙呕呜咏咸哑哗唠唤啧啰啸喽嘘园圆场坛坞坟垄堑妆妈娄娅娇娱娴婶孪寝对尧尴尽属屡屿岂岗岖岚岭峄峡峥峦崭嵘巅币庄庐库废张弹归录彦径忏忧怂怃怄怅怆怜怼怿恳恶恸恹恺恻恼悬悭悯惊惧惨惩惫惬惭惮惯愠愦愤愿慑懑懒戏戗战览讯询诚诞诂诃诅诈诛诟诠诡诣诤该诧诨诩诫诬诮诰诲诳诶请诹诼诽诿谀谂谄谅谆谇谊谌谍谎谏谐谑谒谓谔谕谖谗谘谙谚谛谝谞谟谠谡谣谤谥谦谧谨谩谪谫谬谭谮谯谰谱谲谳谴谵谶财责贤账货贩贪贫贬贮贯贰贱贲贳贶贸贺贻贽贾贿赀赁赂赃赅赆赇赈赉赊赋赍赎赏赐赑赒赓赔赕赖赗赘赙赛赜赝赞赟赡赣钅针钉钊钋钌钍钎钏钐钒钓钔钕钗钙钚钛钜钝钞钟钠钡钢钣钤钥钦钧钨钩钪钫钬钭钮钯钰钱钲钳钴钵钶钷钸钹钺钻钼钽钾钿铀铁铂铃铄铅铆铇铈铉铊铋铌铍铎铏铐铑铒铓铕铖铗铘铙铚铛铜铝铞铟铠铡铢铣铤铥铦铧铨铩铪铫铬铮铯铰铱铲铳铴铵银铷铸铹铺铻铼铽链铿销锁锂锄锅锆锇锉锊锋锌锍锎锏锐锑锒锔锕锖锗锘错锚锜锝锞锟锠锡锢锣锤锥锦锧锨锩锪锫锬锭键锯锰锱锲锳锴锵锶锷锸锹锺锻锼锽锾锿镀镁镂镃镄镆镇镈镉镊镋镌镍镎镏镐镑镒镓镔镕镖镗镘镙镚镛镜镝镞镟镠镡镢镣镤镥镦镧镨镩镪镫镬镭镮镯镰镱镲镳镴镵镶爱碍袄坝罢摆败颁办帮绑宝报贝备辈笔闭边变标别宾并补参残蚕仓层产长尝肠厂畅车彻尘陈衬称惩迟齿冲虫宠筹丑础处触传创词辞聪从达带贷单担胆当挡党导岛祷灯邓敌递点电垫调叠订东动冻栋斗独读赌断锻队对兑钝夺堕恶饿尔发罚阀范饭访飞费纷奋粪丰风锋冯凤肤妇复负赋赶个给巩贡钩构购够顾挂关观馆广归规龟国过还韩汉号后壶护华画话怀坏欢环缓换黄汇会毁获祸击鸡积积极际继纪记价驾坚间艰监拣简见剑荐鉴将浆奖讲酱骄胶脚搅轿阶节洁结届紧仅进经惊竞净径纠旧举据惧剧绝军开凯刊壳颗课恳垦块矿亏困扩阔蜡来赖兰拦栏烂劳乐类泪离礼历厉丽联练炼粮两辆疗辽猎临邻灵龄领刘龙楼录陆虑绿乱伦轮罗萝逻骆码骂买买卖迈麦满么没门们梦弥谜绵庙灭鸣铭谋亩纳难恼脑内拟鸟聂宁钮农浓诺欧盘庞赔喷贫频苹凭评泼颇扑铺朴齐骑气弃牵签钱潜浅枪强墙抢桥乔窃亲轻倾庆穷琼区驱权劝却确让扰热认荣绒软锐润洒萨赛伞丧扫涩杀纱筛晒伤赏烧绍设摄审肾渗声胜圣师诗湿时识实蚀驶势视试饰适释寿兽书输术树竖数帅双谁顺说硕丝饲松讼诉肃虽随岁孙损缩锁态摊贪谈叹汤涛讨腾体条贴铁听厅图涂团脱驮湾弯万网为围违伟伪纬卫温闻稳问卧乌无吴务误雾牺习袭戏细虾峡狭吓鲜闲贤显险现宪献乡详响项萧销晓协胁写谢兴绪续轩悬选学寻讯压亚严岩盐颜厌验扬阳养样瑶药爷业叶页医仪遗艺忆议异译阴银隐应营赢影拥优邮犹游诱于鱼渔与语狱预远愿约跃云运杂灾载暂赞脏则择泽责贼赠扎闸诈斋债战张涨账赵这针诊阵争征证郑织职执纸质滞钟种众昼皱猪诸烛嘱专砖转赚桩装壮状坠准资踪总纵组钻边际应当时过进远运还这么为们个来对开关门问间闻阅队阳阴阵阶际陆陈随隐难双称种积称");
+for (const c of "影后斗复松面干里只台借余准范姜板表征制致志周朱注筑著秘朴郁咸淀涂涌游划刮券剩剪副割占卜尸宫岩岳巫差市布平年幸幻庶康庸廉廊弦御德徽")
+  SIMPLIFIED_ONLY.delete(c);
+const S2T_DIAG = { detected: 0, retries: 0, residual: 0 };
+function simplifiedResidual(text) {
+  return [...new Set([...String(text || "")].filter((c) => SIMPLIFIED_ONLY.has(c)))].sort();
+}
+async function finalizeTraditional(text, targetLang, retryFn) {
+  if (targetLang !== "zh-TW" || !text) return text;
+  let out = toTraditional(text);
+  let residual = simplifiedResidual(out);
+  if (!residual.length) return out;
+  S2T_DIAG.detected += 1;
+  if (retryFn) {
+    S2T_DIAG.retries += 1;
+    try {
+      const again = toTraditional(await retryFn() || "");
+      if (again && simplifiedResidual(again).length < residual.length) {
+        out = again; residual = simplifiedResidual(out);
+      }
+    } catch (e) { /* 重試失敗保留已轉換版 */ }
+  }
+  if (residual.length) S2T_DIAG.residual += 1;
+  return out;
+}
+function stripTerminalPeriod(text) {
+  const t = String(text || "").replace(/\s+$/, "");
+  if (!t) return t;
+  if (/[。．]$/.test(t)) return t.slice(0, -1).replace(/\s+$/, "");
+  if (t.endsWith(".") && !t.endsWith("...")) {
+    if (/\d\.\d$/.test(t) || /(?:^|\s)(?:[A-Za-z]\.){2,}$/.test(t) ||
+        /\b[A-Za-z]\.$/.test(t)) return t;
+    return t.slice(0, -1).replace(/\s+$/, "");
+  }
+  return t;
+}
+// ---------- v0.7.3 斷句（停頓＋句末標點＋最大等待，固定切塊只作上限） ----------
+// 參數與 Windows 版一致：停頓約 0.8 秒、最大累積約 7 秒/60 字。
+const SEG_PAUSE_MS = 800, SEG_MAX_MS = 7000, SEG_MAX_CHARS = 60, SEG_MIN_CHARS = 4;
+const JA_CONT = ["は","が","を","に","へ","と","で","も","や","、","て","し","けど","けれど","から","ので","のに","ながら","たり","ば","たら","ても","でも"];
+const JA_FINAL = ["です","ます","でした","ました","ください","でしょう","ですね","ですよ","ますね","ますよ","だよ","だね","かな","かも","じゃない","ではない","ありがとう","すごい","やばい"];
+const ZH_CONT = ["因為","但是","所以","而且","然後","如果","雖然","不過","就是","還是","或者","以及","還有","接著","覺得","認為","知道","希望","想要","應該","可以","會","要","想","是","有","在","把","被","和","與","的","地","得"];
+const EN_CONT = [" and"," but"," so"," because"," if"," when"," that"," the"," a"," an"," to"," of"," in"," on"," with"," for"," or"," then"," which"," who"];
+function segCore(text) { return String(text || "").trim().replace(/[。．.!！?？…、,，;；:：\s]+$/, ""); }
+function endsContinuation(text) {
+  const t = segCore(text);
+  if (!t) return false;
+  if (/(嗎|呢|吧|啊|呀|喔|哦)$/.test(t)) return false;
+  if (ZH_CONT.some((w) => t.endsWith(w))) return true;
+  if (/[\u3040-\u30ff]/.test(t) && JA_CONT.some((w) => t.endsWith(w))) return true;
+  const low = " " + t.toLowerCase();
+  return EN_CONT.some((w) => low.endsWith(w));
+}
+function endsComplete(text) {
+  const t = String(text || "").trim();
+  if (/[。！？!?…]$/.test(t) || t.endsWith("...")) return true;
+  if (t.endsWith(".") && stripTerminalPeriod(t) !== t) return true;
+  const core = segCore(t);
+  if (/(嗎|呢|吧|啊|呀|喔|哦)$/.test(core)) return true;
+  if (/[\u3040-\u30ff]/.test(core) && JA_FINAL.some((w) => core.endsWith(w))) return true;
+  return false;
+}
+function joinFragments(a, b) {
+  a = stripTerminalPeriod(String(a || "").trim());
+  b = String(b || "").trim();
+  if (!a) return b;
+  if (!b) return a;
+  if (/[\u3040-\u30ff\u3400-\u9fff]$/.test(a) ||
+      /^[\u3040-\u30ff\u3400-\u9fff，。！？、；：,.!?;:]/.test(b)) return a + b;
+  return a + " " + b;
+}
+function splitSentencePieces(text) {
+  const t = String(text || "").trim();
+  if (!t) return [];
+  const pieces = t.match(/[^。！？!?…]+(?:[。！？!?]|\.\.\.|…)?/g) || [t];
+  const out = [];
+  for (const pc0 of pieces) {
+    const pc = pc0.trim();
+    if (!pc) continue;
+    const sub = pc.split(/(?<=[a-zA-Z])\.(?=\s+[A-Z])/);
+    sub.forEach((sp, i) => { const v = sp.trim(); if (v) out.push(v + (i < sub.length - 1 ? "." : "")); });
+  }
+  return out.length ? out : [t];
+}
+class SentenceSegmenter {
+  constructor() { this.reset(); }
+  reset() { this.buffer = ""; this.bufferStart = null; this.bufferEnd = null;
+    this.merged = 0; this.emitted = 0; this.lastReason = ""; this.lastWaitMs = 0;
+    this.history = []; }
+  get partial() { return stripTerminalPeriod(this.buffer); }
+  _emit(reason) {
+    const text = this.buffer.trim();
+    const start = this.bufferStart == null ? 0 : this.bufferStart;
+    const end = this.bufferEnd == null ? start : this.bufferEnd;
+    this.lastReason = reason; this.lastWaitMs = Math.max(0, end - start);
+    this.emitted += 1; this.buffer = ""; this.bufferStart = null; this.bufferEnd = null;
+    return { text, start, end, reason, waitMs: this.lastWaitMs };
+  }
+  _shouldEmit(pauseAfterMs, final) {
+    if (!this.buffer) return "";
+    const core = segCore(this.buffer);
+    const duration = (this.bufferStart != null && this.bufferEnd != null)
+      ? this.bufferEnd - this.bufferStart : 0;
+    if (final) return "結束定稿";
+    const short = core.length < SEG_MIN_CHARS && !/[！？!?]$/.test(this.buffer.trim());
+    if (endsComplete(this.buffer) && !short && !endsContinuation(this.buffer))
+      return "句末標點";
+    if (duration >= SEG_MAX_MS || core.length >= SEG_MAX_CHARS) return "最大等待上限";
+    if (pauseAfterMs != null && pauseAfterMs >= SEG_PAUSE_MS && !short &&
+        !endsContinuation(this.buffer)) return "停頓";
+    return "";
+  }
+  feed(text, opts) {
+    opts = opts || {};
+    const out = [];
+    const pieces = splitSentencePieces(text);
+    if (!pieces.length && opts.final && this.buffer) { out.push(this._emit("結束定稿")); return out; }
+    pieces.forEach((piece, i) => {
+      if (this.buffer) this.merged += 1;
+      this.buffer = joinFragments(this.buffer, piece);
+      if (this.bufferStart == null) this.bufferStart = opts.start != null ? opts.start : Date.now();
+      if (opts.end != null) this.bufferEnd = opts.end;
+      const isLast = i === pieces.length - 1;
+      let reason = this._shouldEmit(isLast ? opts.pauseAfterMs : null,
+                                     !!(opts.final && isLast));
+      if (!reason && !isLast && endsComplete(piece) && !endsContinuation(this.buffer))
+        reason = "句末標點";
+      if (reason) out.push(this._emit(reason));
+    });
+    return out;
+  }
+  notePause(pauseMs, end) {
+    if (end != null && this.buffer) this.bufferEnd = end;
+    const reason = this._shouldEmit(pauseMs, false);
+    return reason ? [this._emit(reason)] : [];
+  }
+  diagnostics() {
+    const wait = (this.buffer && this.bufferStart != null && this.bufferEnd != null)
+      ? Math.max(0, this.bufferEnd - this.bufferStart) : this.lastWaitMs;
+    return { segment_reason: this.lastReason, segment_wait_s: Math.round(wait / 100) / 10,
+      segment_buffer_chars: this.buffer.length, segments_merged: this.merged,
+      segments_emitted: this.emitted, segment_pause_s: SEG_PAUSE_MS / 1000,
+      segment_max_s: SEG_MAX_MS / 1000 };
+  }
+}
+const _segmenters = new Map();
+function extSegmenter(sessionId) {
+  if (!_segmenters.has(sessionId)) {
+    if (_segmenters.size > 20) _segmenters.delete(_segmenters.keys().next().value);
+    _segmenters.set(sessionId, new SentenceSegmenter());
+  }
+  return _segmenters.get(sessionId);
+}
 
 // ---------- 共用診斷欄位（與 App/本地版同名；content 另計擷取端欄位） ----------
 const DIAG = {
@@ -245,9 +409,14 @@ const DIAG = {
   last_chars: 0, total_chars: 0, last_segments: 0,
   stt_status: "未啟動", translate_status: "未啟動", model_status: "未啟動",
   last_error: "", translate_timeouts: 0, stt_timeouts: 0,
-  last_latency_ms: 0, last_latency_s: 0
+  last_latency_ms: 0, last_latency_s: 0,
+  segment_reason: "", segment_wait_s: 0, segments_merged: 0,
+  s2t_detected: 0, s2t_retries: 0, s2t_residual: 0
 };
-function diagSnapshot() { return Object.assign({}, DIAG); }
+function diagSnapshot() {
+  return Object.assign({}, DIAG, { s2t_detected: S2T_DIAG.detected,
+    s2t_retries: S2T_DIAG.retries, s2t_residual: S2T_DIAG.residual });
+}
 const TRANSLATE_TIMEOUT_MS = 10000;  // 與 App 一致：逾時跳句
 const STT_TIMEOUT_MS = 30000;        // 雲端/本地辨識含傳輸，逾時跳句
 
@@ -371,22 +540,42 @@ async function listModels(endpoint, key) {
 }
 
 const LANG_NAMES = {
-  "zh-TW": "繁體中文", "zh-CN": "簡體中文", "en": "English", "ja": "日本語",
+  "zh-TW": "繁體中文（台灣）——使用台灣慣用詞彙與標點，不要使用簡體字或中國大陸用語",
+  "zh-CN": "简体中文", "en": "English", "ja": "日本語",
   "ko": "한국어", "es": "español", "fr": "français", "de": "Deutsch",
   "vi": "tiếng Việt", "th": "ภาษาไทย", "id": "Bahasa Indonesia"
 };
 
-async function translateOpenAI(s, text, targetLang) {
+async function translateOpenAI(s, text, targetLang, opts) {
+  opts = opts || {};
   if (isIndexEndpoint(s.translateEndpoint)) throw indexProxyError();
-  const target = LANG_NAMES[targetLang || s.targetLang] || targetLang || s.targetLang;
-  const out = await fetchChat(s, s.translateEndpoint, s.translateKey, {
-    model: s.translateModel, temperature: s.temperature,
-    messages: [
-      { role: "system", content: "你是即時字幕翻譯。把使用者給的直播字幕翻成" + target + "，只輸出譯文，不要解釋、不要加引號。" },
-      { role: "user", content: text }
-    ]
-  }, s.translateTimeoutSec * 1000, "翻譯");
-  return maybeTraditional(out.trim(), targetLang || s.targetLang);
+  const tl = targetLang || s.targetLang;
+  const target = LANG_NAMES[tl] || tl;
+  const purpose = opts.purpose || "subtitle";
+  const context = Array.isArray(opts.context) ? opts.context.slice(-2) : [];
+  const call = async (extraRule) => {
+    let system = "你是即時字幕翻譯。把使用者給的直播字幕翻成" + target +
+      "，只輸出譯文，不要解釋、不要加引號。";
+    if (purpose === "subtitle")
+      system += "字幕句尾不要加句號「。」或「.」；問號、驚嘆號、省略號可保留；" +
+        "原文未完句不要補成完整句、不要自行補句尾句點；小數點與縮寫照原文保留。";
+    if (context.length)
+      system += "前面的對話只供理解代名詞與語氣，只翻最後一句，不要輸出前文譯文。";
+    if (extraRule) system += extraRule;
+    const messages = [{ role: "system", content: system }];
+    for (const pair of context) {
+      if (pair && pair[0]) messages.push({ role: "user", content: String(pair[0]) });
+      if (pair && pair[1]) messages.push({ role: "assistant", content: String(pair[1]) });
+    }
+    messages.push({ role: "user", content: text });
+    const out = await fetchChat(s, s.translateEndpoint, s.translateKey, {
+      model: s.translateModel, temperature: s.temperature, messages
+    }, s.translateTimeoutSec * 1000, "翻譯");
+    return String(out || "").trim();
+  };
+  const out = await call("");
+  return finalizeTraditional(out, tl, () =>
+    call("上一版譯文仍含簡體字，請全部改為繁體中文（台灣）台灣用語，不要使用簡體字。"));
 }
 
 async function translateLocalFull(s, text, targetLang, sourceLang, opts) {
@@ -410,7 +599,9 @@ async function translateLocalFull(s, text, targetLang, sourceLang, opts) {
   }, Math.max(s.translateTimeoutSec, opts.provider ? 15 : 0) * 1000, "翻譯");
   const out = d && (d.translated || d.translation || d.text);
   if (!out) throw new Error("本地版回傳格式不符");
-  return { text: maybeTraditional(String(out).trim(), targetLang || s.targetLang),
+  // 後處理層級：Windows 代理端已做簡轉繁＋殘留重試；這裡再轉一次為冪等，
+  // 仍有殘留只計診斷，不經代理盲目重送。
+  return { text: await finalizeTraditional(String(out).trim(), targetLang || s.targetLang),
            provider: (d && (d.translate_provider || d.provider)) || "", via: (d && d.via) || "" };
 }
 async function translateLocal(s, text, targetLang, sourceLang) {
@@ -451,7 +642,8 @@ async function translate(s, text, opts) {
             ? (await translateIndexProxy(s, text, opts.targetLang, opts.sourceLang, opts.purpose || "subtitle")).text
             : backend === "local"
             ? await translateLocal(s, text, opts.targetLang, opts.sourceLang)
-            : await translateOpenAI(s, text, opts.targetLang);
+            : await translateOpenAI(s, text, opts.targetLang,
+              { purpose: opts.purpose || "subtitle", context: opts.context });
           attemptErr = null; break;
         } catch (e) {
           attemptErr = e;
@@ -493,18 +685,36 @@ function parseBatchJson(out, expected) {
 }
 async function translateBatchOpenAI(s, texts, targetLang) {
   if (isIndexEndpoint(s.translateEndpoint)) throw indexProxyError();
-  const target = LANG_NAMES[targetLang || s.targetLang] || targetLang || s.targetLang;
-  const out = await fetchChat(s, s.translateEndpoint, s.translateKey, {
-    model: s.translateModel, temperature: s.temperature,
-    messages: [
-      { role: "system", content: "你是直播聊天室翻譯。把使用者給的 JSON 字串陣列逐則翻成" + target +
-        "，只輸出 JSON 字串陣列（則數與順序與輸入相同），不要解釋。⟦數字⟧ 是表情/連結佔位符，原樣保留。" },
-      { role: "user", content: JSON.stringify(texts) }
-    ]
-  }, Math.max(s.translateTimeoutSec, 15) * 1000, "聊天翻譯");
-  const arr = parseBatchJson(out, texts.length);
-  if (!arr) throw new Error("批次翻譯回傳格式不符（非等長 JSON 陣列）");
-  return arr.map((x) => maybeTraditional(x, targetLang || s.targetLang));
+  const tl = targetLang || s.targetLang;
+  const target = LANG_NAMES[tl] || tl;
+  const call = async (extraRule) => {
+    const out = await fetchChat(s, s.translateEndpoint, s.translateKey, {
+      model: s.translateModel, temperature: s.temperature,
+      messages: [
+        { role: "system", content: "你是直播聊天室翻譯。把使用者給的 JSON 字串陣列逐則翻成" + target +
+          "，只輸出 JSON 字串陣列（則數與順序與輸入相同），不要解釋。⟦數字⟧ 是表情/連結佔位符，原樣保留。" + (extraRule || "") },
+        { role: "user", content: JSON.stringify(texts) }
+      ]
+    }, Math.max(s.translateTimeoutSec, 15) * 1000, "聊天翻譯");
+    const arr = parseBatchJson(out, texts.length);
+    if (!arr) throw new Error("批次翻譯回傳格式不符（非等長 JSON 陣列）");
+    return arr;
+  };
+  let arr = await call("");
+  if (tl === "zh-TW") {
+    arr = arr.map((x) => toTraditional(x));
+    if (arr.some((x) => simplifiedResidual(x).length)) {
+      S2T_DIAG.detected += 1; S2T_DIAG.retries += 1;
+      try {
+        const again = (await call("上一版仍含簡體字，請全部改為繁體中文（台灣）台灣用語，不要使用簡體字。"))
+          .map((x) => toTraditional(x));
+        const bad = (a) => a.reduce((n, x) => n + simplifiedResidual(x).length, 0);
+        if (bad(again) < bad(arr)) arr = again;
+      } catch (e) { /* 保留已轉換版 */ }
+      if (arr.some((x) => simplifiedResidual(x).length)) S2T_DIAG.residual += 1;
+    }
+  }
+  return arr;
 }
 async function translateBatchIndexProxy(s, list, opts) {
   const purpose = opts.purpose || "chat";
@@ -518,7 +728,7 @@ async function translateBatchIndexProxy(s, list, opts) {
       const out = (await translateIndexProxy(s, numbered, opts.targetLang, opts.sourceLang, purpose)).text;
       arr = parseNumberedBatch(out, chunk.length);
     }
-    if (arr) { for (const t of arr) results.push({ ok: true, translated: maybeTraditional(t, opts.targetLang || s.targetLang) }); continue; }
+    if (arr) { for (const t of arr) results.push({ ok: true, translated: await finalizeTraditional(t, opts.targetLang || s.targetLang) }); continue; }
     for (const text of chunk) {
       try {
         const out = (await translateIndexProxy(s, text, opts.targetLang, opts.sourceLang, purpose)).text;
@@ -574,7 +784,8 @@ async function translateBatchExisting(s, list, opts, order) {
         try {
           const out = backend === "local"
             ? await translateLocal(s, text, opts.targetLang, opts.sourceLang)
-            : await translateOpenAI(s, text, opts.targetLang);
+            : await translateOpenAI(s, text, opts.targetLang,
+                { purpose: opts.purpose || "chat" });
           results.push({ ok: true, translated: out });
         } catch (e) {
           results.push({ ok: false, error: String(e && e.message || e) });
@@ -615,7 +826,7 @@ async function refineBatchInner(s, items, opts) {
   for (let i = 0; i < items.length; i += batchSize) {
     const chunk = items.slice(i, i + batchSize);
     const payload = AiltRefine.buildRefinePayload(chunk, {
-      targetLabel: (opts.targetLang || s.targetLang) === "zh-TW" ? "繁體中文（台灣用語）" : (LANG_NAMES[opts.targetLang || s.targetLang] || opts.targetLang || s.targetLang),
+      targetLabel: (opts.targetLang || s.targetLang) === "zh-TW" ? "繁體中文（台灣）" : (LANG_NAMES[opts.targetLang || s.targetLang] || opts.targetLang || s.targetLang),
       context: opts.context || [], glossary: s.refineGlossary || "" });
     let map = null, batchErr = null;
     try {
@@ -628,7 +839,7 @@ async function refineBatchInner(s, items, opts) {
       refineState.failStreak = 0;
       for (const it of chunk) {
         results.push({ id: it.id, ok: true, status: "refined",
-          refined: maybeTraditional(map.get(String(it.id)), opts.targetLang || s.targetLang) });
+          refined: await finalizeTraditional(map.get(String(it.id)), opts.targetLang || s.targetLang) });
         refineState.refinedItems++;
       }
       continue;
@@ -644,13 +855,13 @@ async function refineBatchInner(s, items, opts) {
     for (const it of chunk) {
       try {
         const single = AiltRefine.buildRefinePayload([it], {
-          targetLabel: (opts.targetLang || s.targetLang) === "zh-TW" ? "繁體中文（台灣用語）" : (LANG_NAMES[opts.targetLang || s.targetLang] || opts.targetLang || s.targetLang),
+          targetLabel: (opts.targetLang || s.targetLang) === "zh-TW" ? "繁體中文（台灣）" : (LANG_NAMES[opts.targetLang || s.targetLang] || opts.targetLang || s.targetLang),
           context: opts.context || [], glossary: s.refineGlossary || "" });
         const out = (await translateIndexProxy(s, single, opts.targetLang, opts.sourceLang, "refine")).text;
         const m2 = AiltRefine.parseRefineOutput(out, [it.id]);
         if (!m2) throw new Error("逐句精修對齊不一致");
         results.push({ id: it.id, ok: true, status: "refined-retry",
-          refined: maybeTraditional(m2.get(String(it.id)), opts.targetLang || s.targetLang) });
+          refined: await finalizeTraditional(m2.get(String(it.id)), opts.targetLang || s.targetLang) });
         refineState.refinedItems++;
       } catch (e) {
         results.push({ id: it.id, ok: false, status: "kept-fast", refined: "", error: String(e && e.message || e) });
@@ -738,17 +949,21 @@ async function transcribeOpenAI(s, b64, mime, sourceLang) {
   return (d && d.text || "").trim();
 }
 
-async function transcribeLocal(s, b64, mime, sourceLang, targetLang) {
+async function transcribeLocal(s, b64, mime, sourceLang, targetLang, segment) {
   // 端點：POST {localUrl}/api/extension/transcribe {audio_base64,mime,target_lang}
   // Windows 本地版已實作（--lan 需 X-Lan-Token）；失敗明講。
   const headers = { "Content-Type": "application/json" };
   if (s.localToken) headers["X-Lan-Token"] = s.localToken;
   const d = await fetchJson(s.localUrl.replace(/\/$/, "") + "/api/extension/transcribe", {
     method: "POST", headers,
-    body: JSON.stringify({ audio_base64: b64, mime, target_lang: targetLang || s.targetLang, source_lang: sourceLang || s.sourceLang })
+    body: JSON.stringify({ audio_base64: b64, mime, target_lang: targetLang || s.targetLang, source_lang: sourceLang || s.sourceLang,
+      segment: segment || undefined })
   }, s.sttTimeoutSec * 1000, "辨識");
   return { text: (d && d.text || "").trim(),
-           translated: maybeTraditional((d && (d.translated || d.translation) || "").trim(), targetLang || s.targetLang) };
+           partial: !!(d && d.partial),
+           segment: (d && d.segment) || null,
+           segment_reason: (d && d.segment_reason) || "",
+           translated: await finalizeTraditional((d && (d.translated || d.translation) || "").trim(), targetLang || s.targetLang) };
 }
 
 async function testCloudChecks(s) {
@@ -889,7 +1104,7 @@ async function ocrViaLocalProxy(s, dataUrl, targetLang, sourceLang) {
   }, 60000, "圖片辨識");
   if (!d || d.ok === false) throw new Error((d && d.error) || "本地版圖片代理回傳格式不符");
   return { text: (d.text || "").trim(),
-           translated: maybeTraditional((d.translated || "").trim(), targetLang || s.targetLang),
+           translated: await finalizeTraditional((d.translated || "").trim(), targetLang || s.targetLang),
            route: d.route || "", warning: d.warning || "" };
 }
 async function ocrImage(s, dataUrl) {
@@ -1464,24 +1679,65 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const order = backendOrder(s);
         if (!order.length) throw new Error("尚未設定後端，無法辨識。請開啟插件設定頁。");
         let text = "", translated = "", usedBackend = order[0], lastErr = null;
+        let partial = false, segDiag = null, segReason = "";
+        const segment = msg.segment || null;
         DIAG.chunks_sent += 1;
         try {
-          for (let i = 0; i < order.length && !text; i++) {
+          for (let i = 0; i < order.length && !text && !partial; i++) {
             usedBackend = order[i];
             DIAG.stt_status = DIAG.model_status = usedBackend + (i ? "（備援）" : "");
             try {
               if (usedBackend === "local") {
-                const r = await transcribeLocal(s, msg.audioBase64, msg.mime, msg.sourceLang, msg.targetLang);
+                // 斷句在 Windows 後端層：碎片合併後 partial 先回原文，定稿才翻譯
+                const r = await transcribeLocal(s, msg.audioBase64, msg.mime, msg.sourceLang, msg.targetLang, segment);
                 text = r.text; translated = r.translated;
+                partial = !!r.partial; segDiag = r.segment; segReason = r.segment_reason || "";
               } else {
-                text = await transcribeOpenAI(s, msg.audioBase64, msg.mime, msg.sourceLang);
+                const raw = await transcribeOpenAI(s, msg.audioBase64, msg.mime, msg.sourceLang);
+                if (segment && segment.session) {
+                  // 斷句在插件背景層（雲端 STT 直連時）：同參數合併碎片
+                  const seg = extSegmenter(String(segment.session).slice(0, 64));
+                  const now = Date.now();
+                  const emitted = seg.feed(raw, {
+                    start: now - Math.round((segment.duration_s || 5) * 1000),
+                    end: now,
+                    pauseAfterMs: segment.pause_after_s != null
+                      ? Math.round(segment.pause_after_s * 1000) : null,
+                    final: !!segment.final });
+                  segDiag = seg.diagnostics();
+                  if (!emitted.length) {
+                    partial = true; text = seg.partial;
+                  } else {
+                    text = emitted.map((d) => d.text).join(" ");
+                    segReason = emitted[emitted.length - 1].reason;
+                    seg._pendingHistory = seg.history.slice(-2);
+                  }
+                } else {
+                  text = raw; segReason = "整塊定稿";
+                }
               }
             } catch (e) { lastErr = e; if (e && e.timeout) break; }
           }
-          if (!text && lastErr) throw lastErr;
-          if (text && !translated) {
-            const r = await translate(s, text, { targetLang: msg.targetLang, sourceLang: msg.sourceLang });
+          if (!text && !partial && lastErr) throw lastErr;
+          if (segDiag) {
+            DIAG.segment_reason = segDiag.segment_reason || segReason;
+            DIAG.segment_wait_s = segDiag.segment_wait_s || 0;
+            DIAG.segments_merged = segDiag.segments_merged || 0;
+          }
+          if (text && !translated && !partial) {
+            let context = [];
+            if (segment && segment.session) {
+              const seg = extSegmenter(String(segment.session).slice(0, 64));
+              context = (seg._pendingHistory || seg.history.slice(-2));
+            }
+            const r = await translate(s, text, { targetLang: msg.targetLang,
+              sourceLang: msg.sourceLang, purpose: "subtitle", context });
             translated = r.text;
+            if (segment && segment.session) {
+              const seg = extSegmenter(String(segment.session).slice(0, 64));
+              seg.history.push([text, translated]);
+              seg.history = seg.history.slice(-4);
+            }
           }
         } catch (e) {
           if (e && e.timeout && /辨識/.test(e.message)) DIAG.stt_timeouts += 1;
@@ -1492,7 +1748,10 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         DIAG.last_segments = text ? 1 : 0;
         DIAG.last_latency_ms = Date.now() - t0;
         DIAG.last_latency_s = Math.round((Date.now() - t0) / 100) / 10;
-        sendResponse({ ok: true, text, translated, ms: Date.now() - t0, backend: usedBackend, diagnostics: diagSnapshot() });
+        sendResponse({ ok: true, text, translated, partial,
+          translated_display: stripTerminalPeriod(translated),
+          segment: segDiag, segment_reason: segReason,
+          ms: Date.now() - t0, backend: usedBackend, diagnostics: diagSnapshot() });
       } else if (msg.type === "bilibiliSearch") {
         sendResponse(await bilibiliSearch(msg));
       } else if (msg.type === "bilibiliResolve") {
@@ -1522,5 +1781,5 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { INDEX_TRANSLATE, isIndexEndpoint, indexPrompt, parseNumberedBatch, translate, ocrViaLocalProxy, toTraditional, maybeTraditional, DIAG, diagSnapshot, fetchJson, TRANSLATE_TIMEOUT_MS, STT_TIMEOUT_MS, recommendPath, backendOrder, backendReadyFor, DEFAULTS, PROVIDER_PRESETS, normalizeSettings, sanitizeExport, mergeImport, backendStatus, parseStreamText, listModels, testConnection, parseBatchJson, translateBatch, TWITCH_PUBLIC_CLIENT_ID, TWITCH_SCOPE, TWITCH_LOGIN_STEPS, maskSecret, twitchGqlBlocked, parseTwitchDirectory, parseTwitchUser, parseTwitchHelix, mergeTwitchResults, twitchDeviceBody, twitchDeviceTokenBody, twitchRefreshBody, classifyTwitchError, twitchSearchGuidance, twitchDirectorySearch, twitchSearch, bilibiliSearch, bilibiliResolve, refineStatus, refineBatch, translateSearchTexts, composeDraft, refineState, twitchAuthStatus, twitchDeviceStart, twitchDevicePoll, twitchLogout };
+  module.exports = { INDEX_TRANSLATE, isIndexEndpoint, indexPrompt, parseNumberedBatch, translate, translateOpenAI, translateBatchOpenAI, ocrViaLocalProxy, toTraditional, maybeTraditional, finalizeTraditional, simplifiedResidual, stripTerminalPeriod, SentenceSegmenter, extSegmenter, S2T_DIAG, DIAG, diagSnapshot, fetchJson, TRANSLATE_TIMEOUT_MS, STT_TIMEOUT_MS, recommendPath, backendOrder, backendReadyFor, DEFAULTS, PROVIDER_PRESETS, normalizeSettings, sanitizeExport, mergeImport, backendStatus, parseStreamText, listModels, testConnection, parseBatchJson, translateBatch, TWITCH_PUBLIC_CLIENT_ID, TWITCH_SCOPE, TWITCH_LOGIN_STEPS, maskSecret, twitchGqlBlocked, parseTwitchDirectory, parseTwitchUser, parseTwitchHelix, mergeTwitchResults, twitchDeviceBody, twitchDeviceTokenBody, twitchRefreshBody, classifyTwitchError, twitchSearchGuidance, twitchDirectorySearch, twitchSearch, bilibiliSearch, bilibiliResolve, refineStatus, refineBatch, translateSearchTexts, composeDraft, refineState, twitchAuthStatus, twitchDeviceStart, twitchDevicePoll, twitchLogout };
 }

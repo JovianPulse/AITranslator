@@ -20,8 +20,8 @@ app.BILI_MIN_INTERVAL = 0
 
 class TestVersion(unittest.TestCase):
     def test_version(self):
-        self.assertEqual(app.VERSION, "1.6.7")
-        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.7")
+        self.assertEqual(app.VERSION, "1.6.8")
+        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.8")
         self.assertTrue(CFG["bilibili_danmaku"])
 
 
@@ -363,7 +363,7 @@ class TestIndexTranslateIntegration(unittest.TestCase):
         self.assertEqual(payload["chat_template_kwargs"],
                          {"enable_thinking": False})
         system = payload["messages"][0]["content"]
-        self.assertIn("繁體中文（台灣用語，", system)
+        self.assertIn("繁體中文（台灣）", system)
         self.assertIn("不要使用簡體字", system)
         self.assertIn("AILiveTranslate", captured["headers"]["User-Agent"])
         self.assertEqual(app.translate_batch_size(cfg), 15)

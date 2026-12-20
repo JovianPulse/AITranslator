@@ -14,9 +14,14 @@ from pathlib import Path
 BASE = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("AILT_DATA_DIR", BASE / "data"))
 TOOLS = BASE / "tools"
-VERSION = "1.6.7"
+VERSION = "1.6.8"
 SETTINGS_VERSION = 6
 CHANGELOG = [
+    {"version": "1.6.8", "date": "2026-12-21",
+     "items": ["下載分清：介面分「① 語音轉文字（辨識）」「② 文字翻譯」並各顯示引擎與是否需下載；雲端翻譯（含 Index-Translate 範本）明示「不需下載模型，只送文字」；本地 STT 卡標「語音辨識模型，不是翻譯模型」＋大小用途；yt-dlp/ffmpeg 標串流擷取元件、Tesseract 標 OCR 語言包。官方字幕/聊天彈幕/搜尋/純文字/圖文/已設雲端 STT 不被下載提示擋；影片無官方字幕且未設雲端 STT 時三選一（下載本地辨識模型/設定雲端辨識/只看官方字幕與聊天）",
+               "斷句改以停頓＋句末標點＋最大等待為主，固定切塊只作上限：短碎片合併、日文助詞/て形與中文連接詞結尾延續、partial 原文先顯示完成定稿替換、翻譯附前 1–2 句上下文（只翻新句）、字幕最短停留與兩行上限；參數停頓約 0.8 秒、最大累積約 7 秒，診斷顯示斷句原因/等待。官方字幕/聊天/搜尋/純文字不套用；對話/語音整段錄音定稿不切塊",
+               "繁體修正：所有路徑 prompt 明示「繁體中文（台灣）」禁止簡體；輸出後處理 zh-TW 一律簡→繁＋台灣詞彙（軟體/影片/網路等）共用一套並擴充對照表，仍偵測簡體專用字時診斷計數並重試一次；zh-CN 不誤轉、原文不轉",
+               "句尾句點：字幕顯示移除強制句尾「。」/「.」，問號驚嘆省略號保留，逐字稿/匯出保留完整標點；partial 不加句點，碎片合併先去假句點，prompt 明示未完句不補完整句，小數點/縮寫不誤刪"]},
     {"version": "1.6.7", "date": "2026-12-21",
      "items": ["雙軌精修字幕：快速軌既有引擎即時顯示不等待；已啟用 Bilibili Index-Translate 範本時，精修軌以批次（10 句或 6 秒）依前後文/角色名/術語表重譯，回來只替換對應句（逐字稿保留原文與快速譯文可查、標示實際引擎與精修狀態，不跳動錯位）。編號/行數對齊驗證，不一致逐句重試、仍失敗保留快速譯文；限流（429/412）/逾時/離線自動降載停用精修 120 秒並明示。精修可開關；未啟用 Index 範本不送出。適用 ASR 原文字幕（YouTube/Twitch/Bilibili 音訊辨識）與 Bilibili 官方字幕（播放位置附近視窗精修）",
                "搜尋結果翻譯：Bilibili/YouTube/Twitch 搜尋結果標題/簡介/頻道（UP主）批次翻譯成目標語言（快取去重、簡中轉繁本地處理），可切換原文/譯文；翻譯失敗保留原文不擋搜尋與播放。關鍵字可選先翻成簡體中文/日文/英文預覽（可見可改，按下才用譯文搜尋，不偷改）",
@@ -186,6 +191,18 @@ STT_ENGINES = [
 LANGS = {"zh-TW": "繁體中文", "zh-CN": "簡體中文", "en": "英文", "ja": "日文",
          "ko": "韓文", "es": "西班牙文", "fr": "法文", "de": "德文",
          "vi": "越南文", "th": "泰文", "id": "印尼文"}
+def target_lang_rule(target_lang):
+    """所有翻譯路徑共用：zh-TW 明示繁體中文（台灣）禁止簡體。"""
+    if target_lang == "zh-TW":
+        return ("繁體中文（台灣）——使用台灣慣用詞彙與標點，"
+                "不要使用簡體字或中國大陸用語")
+    if target_lang == "zh-CN":
+        return "简体中文"
+    return LANGS.get(target_lang, target_lang or "繁體中文（台灣）")
+SUBTITLE_PUNCT_RULE = ("字幕句尾不要加句號「。」或「.」；問號、驚嘆號、省略號可保留；"
+                       "原文未完句不要補成完整句、不要自行補句尾句點；"
+                       "小數點與縮寫照原文保留。")
+CONTEXT_RULE = "附上的前文只供理解代名詞與語氣，只翻譯最後一句，不要輸出前文譯文。"
 
 # ---------- v1.5.0 架構：模型目錄 / 狀態機 / 運算配置 / 字幕管線 ----------
 # 原則：來源 adapter 只產生字幕事件；翻譯層只處理文字；顯示層只消費事件。
@@ -459,6 +476,9 @@ class TranslationEngine:
         if not text:
             return ""
         glossary = parse_glossary(cfg.get("glossary_text"))
+        with self.lock:
+            context = list(self.context[-min(2, int(cfg.get("context_lines") or 2)):]) \
+                if cfg.get("context_enabled", True) else []
         key = (text, cfg.get("source_lang"), cfg.get("target_lang"),
                cfg.get("translate_provider"), cfg.get("translate_endpoint"),
                cfg.get("translate_model"), cfg.get("cloud_endpoint"),
@@ -468,9 +488,6 @@ class TranslationEngine:
         if hit is not None:
             if diag: diag.add(cache_hits=1)
             return hit
-        with self.lock:
-            context = list(self.context[-int(cfg.get("context_lines") or 3):]) \
-                if cfg.get("context_enabled", True) else []
         out, _via, _warn = translate_with_fallback(
             text, cfg.get("source_lang"), cfg.get("target_lang") or "zh-TW", cfg,
             context=context, glossary=glossary)
@@ -508,9 +525,15 @@ def subtitle_event(index, start, end, source, translated, source_kind,
                    lang="", latency_ms=0):
     # v1.6.7 雙軌：translated 顯示用（精修後替換），fast_translated 保留
     # 快速譯文可查，refine_status: fast/pending/refined/kept_fast/off
+    # v1.6.8：顯示去強制句尾句點（translated/source_display）；
+    # translated_full/source 保留完整標點供逐字稿/匯出。
     return {"index": index, "start": round(float(start), 2),
             "end": round(float(end), 2), "source": source,
-            "translated": translated, "fast_translated": translated,
+            "source_display": strip_terminal_period(source or ""),
+            "translated": strip_terminal_period(translated or ""),
+            "translated_full": translated,
+            "fast_translated": strip_terminal_period(translated or ""),
+            "fast_translated_full": translated,
             "refine_status": "fast", "refine_engine": "",
             "source_kind": source_kind,
             "lang": lang, "latency": round(latency_ms / 1000, 1),
@@ -569,10 +592,15 @@ def recommend_subtitle_source(url, cfg, official_probe=None):
                "why": "本地辨識未設定，但雲端辨識模型已填；音訊會送到你設定的服務。",
                "next_step": "按「開始翻譯」，或到設定改本地辨識。"}
     else:
-        rec = {"kind": "upload", "label": "先設定辨識，或上傳字幕檔",
-               "why": probe.get("reason", "") + " 目前沒有可用的辨識供應商。",
-               "next_step": "到設定選推薦模型，或在「其他方式」上傳 SRT/VTT 翻譯。"}
-    return {"recommended": rec, "official": probe,
+        rec = {"kind": "choose", "label": "無官方字幕：三選一",
+               "why": probe.get("reason", "") + " 目前沒有可用的辨識供應商；"
+                      "雲端翻譯不需下載模型，要下載的是本地語音辨識模型。",
+               "next_step": "下載本地辨識模型／設定雲端辨識／只看官方字幕與聊天，"
+                            "或在「其他方式」上傳 SRT/VTT 翻譯。"}
+    overview = engine_overview(cfg)
+    return {"recommended": rec, "official": probe, "engines": overview,
+            "options": overview["no_official_options"]
+                       if rec["kind"] == "choose" else [],
             "alternatives": [
                 {"kind": "official", "label": "官方字幕"},
                 {"kind": "local", "label": "本地辨識"},
@@ -595,6 +623,241 @@ def to_traditional(text):
 def maybe_traditional(text, target_lang):
     return to_traditional(text) if target_lang == "zh-TW" else text
 
+# v1.6.8 簡轉繁擴充（自建對照表，非 OpenCC 資料檔；OpenCC 為 Apache-2.0，
+# 本版不內嵌其字典以維持零依賴小體積，改擴充既有共用表＋殘留偵測重試）。
+_S2T_PHRASES += [('头发', '頭髮'), ('复制', '複製'), ('粘贴', '貼上'), ('剪切', '剪下'), ('撤销', '復原'), ('文件夹', '資料夾'), ('浏览器', '瀏覽器'), ('应用程序', '應用程式'), ('操作系统', '作業系統'), ('人工智能', '人工智慧'), ('机器学习', '機器學習'), ('深度学习', '深度學習'), ('云端', '雲端'), ('在线', '線上'), ('离线', '離線'), ('实时', '即時'), ('弹幕', '彈幕'), ('粉丝', '粉絲'), ('点赞', '按讚'), ('转发', '轉發'), ('下载', '下載'), ('上传', '上傳'), ('链接', '連結'), ('网址', '網址'), ('网页', '網頁'), ('网站', '網站'), ('注册', '註冊'), ('验证码', '驗證碼'), ('显卡', '顯示卡'), ('主板', '主機板'), ('固态硬盘', '固態硬碟'), ('移动硬盘', '行動硬碟'), ('摄像头', '攝影機'), ('麦克风', '麥克風'), ('耳机', '耳機'), ('扬声器', '喇叭'), ('打印机', '印表機'), ('复印', '影印'), ('扫描', '掃描'), ('充电宝', '行動電源'), ('充电器', '充電器'), ('数据线', '傳輸線'), ('信号', '訊號'), ('直播间', '直播間'), ('观众', '觀眾'), ('翻译', '翻譯'), ('识别', '辨識'), ('语音', '語音'), ('录音', '錄音'), ('录像', '錄影'), ('截图', '截圖'), ('画质', '畫質'), ('音质', '音質'), ('延迟', '延遲'), ('卡顿', '卡頓'), ('流畅', '流暢'), ('选项', '選項'), ('菜单', '選單'), ('按钮', '按鈕'), ('键盘', '鍵盤'), ('触摸', '觸控'), ('滑动', '滑動'), ('滚动', '捲動'), ('点击', '點擊'), ('双击', '雙擊'), ('长按', '長按'), ('确认', '確認'), ('保存', '儲存'), ('删除', '刪除'), ('添加', '新增'), ('编辑', '編輯'), ('搜索', '搜尋'), ('查找', '尋找'), ('筛选', '篩選'), ('导入', '匯入'), ('导出', '匯出'), ('打开', '開啟'), ('关闭', '關閉'), ('启动', '啟動'), ('暂停', '暫停'), ('失败', '失敗'), ('错误', '錯誤'), ('消息', '訊息'), ('状态', '狀態'), ('进度', '進度'), ('连接', '連線'), ('断开', '中斷'), ('宽带', '寬頻'), ('账单', '帳單'), ('支付', '付款'), ('余额', '餘額'), ('优惠券', '優惠券'), ('积分', '點數'), ('等级', '等級'), ('会员', '會員'), ('权限', '權限'), ('访问', '存取'), ('拒绝', '拒絕'), ('允许', '允許'), ('隐私', '隱私'), ('验证', '驗證'), ('绑定', '綁定'), ('解绑', '解除綁定'), ('身份证', '身分證'), ('护照', '護照'), ('签证', '簽證'), ('机票', '機票'), ('酒店', '飯店'), ('餐厅', '餐廳'), ('外卖', '外送'), ('快递', '快遞'), ('邮编', '郵遞區號'), ('地铁', '捷運'), ('公交', '公車'), ('出租车', '計程車'), ('飞机', '飛機'), ('火车', '火車'), ('高铁', '高鐵'), ('汽车', '汽車'), ('自行车', '腳踏車'), ('摩托车', '機車'), ('电动车', '電動車'), ('充电桩', '充電樁'), ('停车场', '停車場'), ('皇后', '皇后'), ('太后', '太后'), ('以后', '以後')]
+_S2T_PAIRS += '维維觉覺汇彙键鍵滚滾删刪辑輯筛篩滤濾启啟暂暫错錯静靜麦麥摄攝缆纜蓝藍连連红紅级級册冊侣侶侨僑俭儉偿償储儲刚剛剂劑勋勳匮匱厕廁厨廚县縣叙敘呕嘔呜嗚咏詠咸鹹哑啞哗嘩唠嘮唤喚啧嘖啰囉啸嘯喽嘍嘘噓园園圆圓场場坛壇坞塢坟墳垄壟堑塹妆妝妈媽娄婁娅婭娇嬌娱娛娴嫻婶嬸孪孿寝寢对對尧堯尴尷尽盡属屬屡屢屿嶼岂豈岗崗岖嶇岚嵐岭嶺峄嶧峡峽峥崢峦巒崭嶄嵘嶸巅巔币幣庄莊庐廬库庫废廢张張弹彈归歸录錄彦彥径徑忏懺忧憂怂慫怃憮怄慪怅悵怆愴怜憐怼懟怿懌恳懇恶惡恸慟恹懨恺愷恻惻恼惱悬懸悭慳悯憫惊驚惧懼惨慘惩懲惫憊惬愜惭慚惮憚惯慣愠慍愦憒愤憤愿願慑懾懑懣懒懶戏戲戗戧战戰览覽讯訊询詢诚誠诞誕诂詁诃訶诅詛诈詐诛誅诞誕诟詬诠詮诡詭诣詣诤諍该該诧詫诨諢诩詡诫誡诬誣诮誚诰誥诲誨诳誆诶誒请請诹諏诼諑诽誹诿諉谀諛谂諗谄諂谅諒谆諄谇誶谊誼谌諶谍諜谎謊谏諫谐諧谑謔谒謁谓謂谔諤谕諭谖諼谗讒谘諮谙諳谚諺谛諦谝諞谞諝谟謨谠讜谡謖谣謠谤謗谥諡谦謙谧謐谨謹谩謾谪謫谫譾谬謬谭譚谮譖谯譙谰讕谱譜谲譎谳讞谴譴谵譫谶讖财財责責贤賢账賬货貨贩販贪貪贫貧贬貶贮貯贯貫贰貳贱賤贲賁贳貰贶貺贸貿贺賀贻貽贽贄贾賈贿賄赀貲赁賃赂賂赃贓赅賅赆贐赇賕赈賑赉賚赊賒赋賦赍齎赎贖赏賞赐賜赑贔赒賙赓賡赔賠赕賧赖賴赗賵赘贅赙賻赛賽赜賾赝贗赞贊赟贇赡贍赣贛贝貝贞貞负負贡貢贫貧货貨贩販贪貪贯貫贱賤贴貼贷貸贸貿费費贺賀贼賊贾賈资資赋賦赌賭赏賞赔賠赖賴赚賺赛賽赞贊赠贈钅釒钆釓钇釔针針钉釘钊釗钋釙钌釕钍釷钎釺钏釧钐釤钒釩钓釣钔鍆钕釹钖鍚钗釵钙鈣钚鈈钛鈦钜鉅钝鈍钞鈔钟鐘钠鈉钡鋇钢鋼钣鈑钤鈐钥鑰钦欽钧鈞钨鎢钩鉤钪鈧钫鈁钬鈥钭鈄钮鈕钯鈀钰鈺钱錢钲鉦钳鉗钴鈷钵缽钶鈳钷鉕钸鈸钹鈹钺鉞钻鑽钼鉬钽鉭钾鉀钿鈿铀鈾铁鐵铂鉑铃鈴铄鑠铅鉛铆鉚铇鉋铈鈰铉鉉铊鉈铋鉍铌鈮铍鈹铎鐸铏鉶铐銬铑銠铒鉺铓鋩铕銪铖鋮铗鋏铘鋣铙鐃铚銍铛鐺铜銅铝鋁铞銱铟銦铠鎧铡鍘铢銖铣銑铤鋌铥銩铦銛铧鏵铨銓铩鎩铪鉿铫銚铬鉻铮錚铯銫铰鉸铱銥铲鏟铳銃铴鐋铵銨银銀铷銣铸鑄铹鐒铺鋪铻鋙铼錸铽鋱链鏈铿鏗销銷锁鎖锂鋰锄鋤锅鍋锆鋯锇鋨锉銼锊鋝锋鋒锌鋅锍鋶锎鐦锏鐧锐銳锑銻锒鋃锔鋦锕錒锖錆锗鍺锘鍩错錯锚錨锜錡锝鍀锞錁锟錕锠錩锡錫锢錮锣鑼锤錘锥錐锦錦锧鑕锨鍁锩錈锪鍃锫錇锬錟锭錠键鍵锯鋸锰錳锱錙锲鍥锳鍈锴鍇锵鏘锶鍶锷鍔锸鍤锹鍬锺鍾锻鍛锼鎪锽鍠锾鍰锿鎄镀鍍镁鎂镂鏤镃鎡镄鐨镆鏌镇鎮镈鎛镉鎘镊鑷镌鐫镍鎳镎鎿镏鎦镐鎬镑鎊镒鎰镓鎵镔鑌镕鎔镖鏢镗鏜镘鏝镙鏍镚鏰镛鏞镜鏡镝鏑镞鏃镟鏇镠鎦镡鐔镢鐝镣鐐镤鏷镥鑥镦鐓镧鑭镨鐠镩鑹镪鏹镫鐙镬鑊镭鐳镮鐶镯鐲镰鐮镱鐿镲鑔镳鏢镴鑞镵鑱镶鑲'
+_S2T_CHAR.update({_S2T_PAIRS[i]: _S2T_PAIRS[i+1]
+                   for i in range(0, len(_S2T_PAIRS)-1, 2)
+                   if _S2T_PAIRS[i] != _S2T_PAIRS[i+1]})
+# 簡體專用字偵測集：轉換後仍殘留（對照表未收錄）時計數並重試一次。
+_SIMPLIFIED_ONLY = set('维觉汇键滚删辑筛滤启暂错静麦摄缆蓝连红级册侣侨俭偿储刚剂勋匮厕厨县叙呕呜咏咸哑哗唠唤啧啰啸喽嘘园圆场坛坞坟垄堑妆妈娄娅娇娱娴婶孪寝对尧尴尽属屡屿岂岗岖岚岭峄峡峥峦崭嵘巅币庄庐库废张弹归录彦径忏忧怂怃怄怅怆怜怼怿恳恶恸恹恺恻恼悬悭悯惊惧惨惩惫惬惭惮惯愠愦愤愿慑懑懒戏戗战览讯询诚诞诂诃诅诈诛诟诠诡诣诤该诧诨诩诫诬诮诰诲诳诶请诹诼诽诿谀谂谄谅谆谇谊谌谍谎谏谐谑谒谓谔谕谖谗谘谙谚谛谝谞谟谠谡谣谤谥谦谧谨谩谪谫谬谭谮谯谰谱谲谳谴谵谶财责贤账货贩贪贫贬贮贯贰贱贲贳贶贸贺贻贽贾贿赀赁赂赃赅赆赇赈赉赊赋赍赎赏赐赑赒赓赔赕赖赗赘赙赛赜赝赞赟赡赣钅针钉钊钋钌钍钎钏钐钒钓钔钕钗钙钚钛钜钝钞钟钠钡钢钣钤钥钦钧钨钩钪钫钬钭钮钯钰钱钲钳钴钵钶钷钸钹钺钻钼钽钾钿铀铁铂铃铄铅铆铇铈铉铊铋铌铍铎铏铐铑铒铓铕铖铗铘铙铚铛铜铝铞铟铠铡铢铣铤铥铦铧铨铩铪铫铬铮铯铰铱铲铳铴铵银铷铸铹铺铻铼铽链铿销锁锂锄锅锆锇锉锊锋锌锍锎锏锐锑锒锔锕锖锗锘错锚锜锝锞锟锠锡锢锣锤锥锦锧锨锩锪锫锬锭键锯锰锱锲锳锴锵锶锷锸锹锺锻锼锽锾锿镀镁镂镃镄镆镇镈镉镊镋镌镍镎镏镐镑镒镓镔镕镖镗镘镙镚镛镜镝镞镟镠镡镢镣镤镥镦镧镨镩镪镫镬镭镮镯镰镱镲镳镴镵镶爱碍袄坝罢摆败颁办帮绑宝报贝备辈笔闭边变标别宾并补参残蚕仓层产长尝肠厂畅车彻尘陈衬称惩迟齿冲虫宠筹丑础处触传创词辞聪从达带贷单担胆当挡党导岛祷灯邓敌递点电垫调叠订东动冻栋斗独读赌断锻队对兑钝夺堕恶饿尔发罚阀范饭访飞费纷奋粪丰风锋冯凤肤妇复负赋赶个给巩贡钩构购够顾挂关观馆广归规龟国过还韩汉号后壶护华画话怀坏欢环缓换黄汇会毁获祸击鸡积积极际继纪记价驾坚间艰监拣简见剑荐鉴将浆奖讲酱骄胶脚搅轿阶节洁结届紧仅进经惊竞净径纠旧举据惧剧绝军开凯刊壳颗课恳垦块矿亏困扩阔蜡来赖兰拦栏烂劳乐类泪离礼历厉丽联练炼粮两辆疗辽猎临邻灵龄领刘龙楼录陆虑绿乱伦轮罗萝逻骆码骂买买卖迈麦满么没门们梦弥谜绵庙灭鸣铭谋亩纳难恼脑内拟鸟聂宁钮农浓诺欧盘庞赔喷贫频苹凭评泼颇扑铺朴齐骑气弃牵签钱潜浅枪强墙抢桥乔窃亲轻倾庆穷琼区驱权劝却确让扰热认荣绒软锐润洒萨赛伞丧扫涩杀纱筛晒伤赏烧绍设摄审肾渗声胜圣师诗湿时识实蚀驶势视试饰适释寿兽书输术树竖数帅双谁顺说硕丝饲松讼诉肃虽随岁孙损缩锁态摊贪谈叹汤涛讨腾体条贴铁听厅图涂团脱驮湾弯万网为围违伟伪纬卫温闻稳问卧乌无吴务误雾牺习袭戏细虾峡狭吓鲜闲贤显险现宪献乡详响项萧销晓协胁写谢兴绪续轩悬选学寻讯压亚严岩盐颜厌验扬阳养样瑶药爷业叶页医仪遗艺忆议异译阴银隐应营赢影拥优邮犹游诱于鱼渔与语狱预远愿约跃云运杂灾载暂赞脏则择泽责贼赠扎闸诈斋债战张涨账赵这针诊阵争征证郑织职执纸质滞钟种众昼皱猪诸烛嘱专砖转赚桩装壮状坠准资踪总纵组钻边际应当时过进远运还这么为们个来对开关门问间闻阅队阳阴阵阶际陆陈随隐难双称种积称')
+_SIMPLIFIED_ONLY -= set("影后斗复松面干里只台借余准范姜板表征制致志周朱注筑著秘朴郁咸淀涂涌游划刮券剩剪副割占卜尸宫岩岳巫差市布平年幸幻庶康庸廉廊弦御德徽")
+S2T_DIAG = {"detected": 0, "retries": 0, "residual": 0}
+_s2t_diag_lock = threading.Lock()
+def simplified_residual(text):
+    """回傳文字中殘留的簡體專用字（去重排序）；繁體/原文不誤判由呼叫端限定 zh-TW。"""
+    return sorted({c for c in (text or "") if c in _SIMPLIFIED_ONLY})
+def _s2t_note(kind, n=1):
+    with _s2t_diag_lock:
+        S2T_DIAG[kind] = S2T_DIAG.get(kind, 0) + n
+def finalize_traditional(text, target_lang, retry_fn=None):
+    """zh-TW 輸出後處理共用一套：簡→繁＋台灣詞彙；仍殘留簡體專用字時
+    診斷計數並以 retry_fn() 重試一次（重試結果較乾淨才採用）。zh-CN/其他不轉。"""
+    if target_lang != "zh-TW" or not text:
+        return text
+    out = to_traditional(text)
+    residual = simplified_residual(out)
+    if not residual:
+        return out
+    _s2t_note("detected")
+    if retry_fn is not None:
+        _s2t_note("retries")
+        try:
+            again = to_traditional(retry_fn() or "")
+        except Exception:
+            again = ""
+        if again and len(simplified_residual(again)) < len(residual):
+            out = again
+            residual = simplified_residual(out)
+    if residual:
+        _s2t_note("residual")
+    return out
+
+def strip_terminal_period(text):
+    """字幕顯示用：移除強制句尾「。」/「.」；問號/驚嘆/省略號保留；
+    小數點（3.5）與縮寫（U.S.）不誤刪。逐字稿/匯出不用此函式。"""
+    t = (text or "").rstrip()
+    if not t:
+        return t
+    if t.endswith(("。", "．")):
+        return t[:-1].rstrip()
+    if t.endswith(".") and not t.endswith("..."):
+        if re.search(r"\d\.\d$", t) or re.search(r"(?:^|\s)(?:[A-Za-z]\.){2,}$", t) \
+                or re.search(r"\b[A-Za-z]\.$", t):
+            return t
+        return t[:-1].rstrip()
+    return t
+
+# ---------- v1.6.8 斷句（停頓＋句末標點＋最大等待，固定切塊只作上限） ----------
+# 參數：停頓門檻約 0.8 秒；最大累積約 7 秒（或 60 字）強制定稿，避免無限等待。
+SEG_PAUSE_SECONDS = 0.8
+SEG_MAX_SECONDS = 7.0
+SEG_MAX_CHARS = 60
+SEG_MIN_CHARS = 4        # 短碎片（去標點後 <4 字）先合併，除非問號/驚嘆定稿
+_JA_CONTINUATION = ("は", "が", "を", "に", "へ", "と", "で", "も", "や", "、",
+                    "て", "し", "けど", "けれど", "から", "ので", "のに",
+                    "ながら", "たり", "ば", "たら", "ても", "でも", "たりして")
+_JA_FINAL = ("です", "ます", "でした", "ました", "ください", "でしょう",
+             "ですね", "ですよ", "ますね", "ますよ", "だよ", "だね", "かな",
+             "かも", "じゃない", "ではない", "ありがとう", "すごい", "やばい")
+_ZH_CONTINUATION = ("因為", "但是", "所以", "而且", "然後", "如果", "雖然",
+                    "不過", "就是", "還是", "或者", "以及", "還有", "接著",
+                    "覺得", "認為", "知道", "希望", "想要", "應該", "可以",
+                    "會", "要", "想", "是", "有", "在", "把", "被", "和",
+                    "與", "的", "地", "得", "了嗎", "嗎", "呢")
+# 「嗎/呢」其實是句末語氣詞，下方 complete 判定優先於延續判定。
+_EN_CONTINUATION = (" and", " but", " so", " because", " if", " when", " that",
+                    " the", " a", " an", " to", " of", " in", " on", " with",
+                    " for", " or", " then", " which", " who")
+def _seg_core(text):
+    return re.sub(r"[。．.!！?？…、,，;；:：\s]+$", "", (text or "").strip())
+def ends_continuation(text):
+    """結尾是助詞/連接詞/て形等未完句訊號 → 延續合併，不強制斷句。"""
+    t = _seg_core(text)
+    if not t:
+        return False
+    if t.endswith(("嗎", "呢", "吧", "啊", "呀", "喔", "哦")):
+        return False
+    if any(t.endswith(w) for w in _ZH_CONTINUATION if w not in ("嗎", "呢")):
+        # 中文單字延續詞需前文夠長，避免「是」單字誤判（短碎片另行合併）
+        return True
+    if any(t.endswith(w) for w in _JA_CONTINUATION):
+        # 日文助詞結尾：需含假名，避免中文「に」等誤判
+        if re.search(r"[\u3040-\u30ff]", t):
+            return True
+    low = " " + t.lower()
+    return any(low.endswith(w) for w in _EN_CONTINUATION)
+def ends_complete(text):
+    t = (text or "").strip()
+    if t.endswith(("。", "！", "？", "!", "?", "…", "...")):
+        return True
+    if t.endswith(".") and strip_terminal_period(t) != t:
+        return True
+    core = _seg_core(t)
+    if core.endswith(("嗎", "呢", "吧", "啊", "呀", "喔", "哦")):
+        return True
+    if re.search(r"[\u3040-\u30ff]", core) and \
+            any(core.endswith(w) for w in _JA_FINAL):
+        return True
+    return False
+def join_fragments(a, b):
+    """合併碎片：先去前段假句點；CJK 邊界不加空格，拉丁邊界加空格。"""
+    a = strip_terminal_period((a or "").strip())
+    b = (b or "").strip()
+    if not a:
+        return b
+    if not b:
+        return a
+    if re.search(r"[\u3040-\u30ff\u3400-\u9fff]$", a) or \
+            re.match(r"^[\u3040-\u30ff\u3400-\u9fff，。！？、；：,.!?;:]", b):
+        return a + b
+    return a + " " + b
+def split_sentence_pieces(text):
+    """一塊含多句時依句末標點切開（小數點/縮寫不切），保留標點供逐字稿。"""
+    t = (text or "").strip()
+    if not t:
+        return []
+    pieces = re.findall(r"[^。！？!?…]+(?:[。！？!?]|\.\.\.|…)?", t)
+    out = []
+    for pc in pieces:
+        pc = pc.strip()
+        if not pc:
+            continue
+        # 英文句點結尾且非小數/縮寫時再切
+        sub = re.split(r"(?<=[a-zA-Z])\.(?=\s+[A-Z])", pc)
+        for i, sp in enumerate(sub):
+            sp = sp.strip()
+            if sp:
+                out.append(sp + ("." if i < len(sub) - 1 else ""))
+    return out or [t]
+class SentenceSegmenter:
+    """ASR 碎片→完整句：停頓（>=0.8s）/句末標點定稿，短碎片與未完句合併，
+    最大累積 7 秒/60 字強制上限。feed 回傳定稿清單；buffer 為 partial。"""
+    def __init__(self, pause_seconds=SEG_PAUSE_SECONDS,
+                 max_seconds=SEG_MAX_SECONDS, max_chars=SEG_MAX_CHARS):
+        self.pause_seconds = pause_seconds
+        self.max_seconds = max_seconds
+        self.max_chars = max_chars
+        self.buffer = ""
+        self.buffer_start = None
+        self.buffer_end = None
+        self.merged = 0
+        self.emitted = 0
+        self.last_reason = ""
+        self.last_wait = 0.0
+    def reset(self):
+        self.buffer = ""; self.buffer_start = None; self.buffer_end = None
+        self.merged = 0; self.emitted = 0; self.last_reason = ""
+        self.last_wait = 0.0
+    @property
+    def partial(self):
+        return strip_terminal_period(self.buffer)
+    def _emit(self, reason):
+        text = self.buffer.strip()
+        start = self.buffer_start if self.buffer_start is not None else 0.0
+        end = self.buffer_end if self.buffer_end is not None else start
+        self.last_reason = reason
+        self.last_wait = round(max(0.0, end - start), 2)
+        self.emitted += 1
+        self.buffer = ""; self.buffer_start = None; self.buffer_end = None
+        return {"text": text, "start": start, "end": end, "reason": reason,
+                 "wait_seconds": self.last_wait}
+    def _should_emit(self, pause_after, final):
+        if not self.buffer:
+            return ""
+        core = _seg_core(self.buffer)
+        duration = 0.0
+        if self.buffer_start is not None and self.buffer_end is not None:
+            duration = self.buffer_end - self.buffer_start
+        if final:
+            return "結束定稿"
+        complete = ends_complete(self.buffer)
+        short = len(core) < SEG_MIN_CHARS and \
+            not self.buffer.strip().endswith(("！", "？", "!", "?"))
+        if complete and not short and not ends_continuation(self.buffer):
+            return "句末標點"
+        if duration >= self.max_seconds or len(core) >= self.max_chars:
+            return "最大等待上限"
+        if pause_after is not None and pause_after >= self.pause_seconds \
+                and not short and not ends_continuation(self.buffer):
+            return "停頓"
+        return ""
+    def feed(self, text, start=None, end=None, pause_after=None, final=False):
+        out = []
+        pieces = split_sentence_pieces(normalize_asr_text(text))
+        if not pieces and final and self.buffer:
+            out.append(self._emit("結束定稿"))
+            return out
+        for i, piece in enumerate(pieces):
+            if self.buffer:
+                self.merged += 1
+            self.buffer = join_fragments(self.buffer, piece)
+            if self.buffer_start is None:
+                self.buffer_start = start
+            self.buffer_end = end if end is not None else self.buffer_end
+            is_last = i == len(pieces) - 1
+            reason = self._should_emit(
+                pause_after if is_last else None,
+                final and is_last)
+            # 塊內多句：非最後一句已是完整句就先定稿
+            if not reason and not is_last and ends_complete(piece) \
+                    and not ends_continuation(self.buffer):
+                reason = "句末標點"
+            if reason:
+                out.append(self._emit(reason))
+        return out
+    def note_pause(self, pause_seconds, end=None):
+        """靜音塊/停頓訊號：停頓夠久且非未完句/短碎片才定稿。"""
+        if end is not None and self.buffer:
+            self.buffer_end = end
+        reason = self._should_emit(pause_seconds, False)
+        return [self._emit(reason)] if reason else []
+    def flush(self, reason="結束定稿"):
+        return [self._emit(reason)] if self.buffer else []
+    def diagnostics(self):
+        wait = 0.0
+        if self.buffer and self.buffer_start is not None \
+                and self.buffer_end is not None:
+            wait = round(max(0.0, self.buffer_end - self.buffer_start), 2)
+        return {"segment_reason": self.last_reason,
+                 "segment_wait_s": wait or self.last_wait,
+                 "segment_buffer_chars": len(self.buffer),
+                 "segments_merged": self.merged,
+                 "segments_emitted": self.emitted,
+                 "segment_pause_s": self.pause_seconds,
+                 "segment_max_s": self.max_seconds}
+
 # ---------- 共用診斷欄位（與 App/插件同名同文案，不無聲失敗） ----------
 DIAG_FIELDS = ("capture_rms","capture_rms_max","captured_seconds","speech_seconds",
     "chunks_sent","chunks_dropped","chunks_skipped_silence","last_chars","total_chars",
@@ -602,7 +865,9 @@ DIAG_FIELDS = ("capture_rms","capture_rms_max","captured_seconds","speech_second
     "translate_timeouts","stt_timeouts","last_latency_ms","last_latency_s",
     "state","source","actual_backend","capture_latency_ms","stt_latency_ms",
     "translate_latency_ms","display_latency_ms","cache_hits","deduped",
-    "batch_count","hardware_tier")
+    "batch_count","hardware_tier","segment_reason","segment_wait_s",
+    "segment_buffer_chars","segments_merged","segments_emitted",
+    "s2t_detected","s2t_retries","s2t_residual")
 class Diagnostics:
     def __init__(self):
         self.lock = threading.Lock(); self.reset()
@@ -616,7 +881,11 @@ class Diagnostics:
                           actual_backend="CPU", capture_latency_ms=0,
                           stt_latency_ms=0, translate_latency_ms=0,
                           display_latency_ms=0, cache_hits=0, deduped=0,
-                          batch_count=0, hardware_tier="")
+                          batch_count=0, hardware_tier="",
+                          segment_reason="", segment_wait_s=0.0,
+                          segment_buffer_chars=0, segments_merged=0,
+                          segments_emitted=0, s2t_detected=0,
+                          s2t_retries=0, s2t_residual=0)
             if cfg:
                 self.d["stt_status"] = self.d["model_status"] = \
                     f"{cfg.get('stt_provider') or '未設定'}（{cfg.get('stt_model') or '-'}）"
@@ -641,6 +910,10 @@ class Diagnostics:
                     self.d[k] = round(self.d[k] + v, 2) if isinstance(v, float) else self.d[k] + v
     def snapshot(self, running=False, status=""):
         with self.lock: d = dict(self.d)
+        with _s2t_diag_lock:
+            d.update(s2t_detected=S2T_DIAG["detected"],
+                     s2t_retries=S2T_DIAG["retries"],
+                     s2t_residual=S2T_DIAG["residual"])
         d["running"] = running; d["status"] = status
         d["summary"] = (
             f"診斷｜擷取音量 RMS {d['capture_rms']}（最高 {d['capture_rms_max']}）"
@@ -655,9 +928,24 @@ class Diagnostics:
             f"｜實際後端 {d.get('actual_backend','CPU')}｜快取命中 {d.get('cache_hits',0)}"
             f"｜去重 {d.get('deduped',0)}"
             f"｜翻譯逾時跳句 {d['translate_timeouts']} 次｜辨識逾時 {d['stt_timeouts']} 次"
+            f"｜斷句：{d.get('segment_reason') or '-'}"
+            f"（等待 {d.get('segment_wait_s',0)} 秒、合併 {d.get('segments_merged',0)} 碎片、"
+            f"緩衝 {d.get('segment_buffer_chars',0)} 字；停頓門檻 {SEG_PAUSE_SECONDS} 秒、"
+            f"最大累積 {SEG_MAX_SECONDS:.0f} 秒）"
+            f"｜簡體殘留偵測 {d.get('s2t_detected',0)} 次"
+            f"（重試 {d.get('s2t_retries',0)}、仍殘留 {d.get('s2t_residual',0)}）"
             f"｜最近錯誤：{d['last_error'] or '無'}")
         return d
 EXT_DIAG = Diagnostics()  # 插件/App 一次性端點的診斷計數
+_EXT_SEGMENTERS = {}
+_EXT_SEGMENTERS_LOCK = threading.Lock()
+def ext_segmenter(session_id):
+    with _EXT_SEGMENTERS_LOCK:
+        if session_id not in _EXT_SEGMENTERS:
+            if len(_EXT_SEGMENTERS) > 20:
+                _EXT_SEGMENTERS.pop(next(iter(_EXT_SEGMENTERS)), None)
+            _EXT_SEGMENTERS[session_id] = SentenceSegmenter()
+        return _EXT_SEGMENTERS[session_id]
 
 # ---------- 看門狗（逾時跳句，不讓單塊卡死整條管線） ----------
 TRANSLATE_TIMEOUT = 10.0   # 秒，與 App 一致
@@ -680,7 +968,7 @@ def translate_watchdog(text, cfg, diag=None):
         out = run_watchdog(lambda: translate_any(text, cfg), TRANSLATE_TIMEOUT, "翻譯")
     except WatchdogTimeout as e:
         diag.add(translate_timeouts=1); diag.update(last_error=str(e)); raise
-    out = maybe_traditional(out, cfg.get("target_lang"))
+    out = finalize_traditional(out, cfg.get("target_lang"))
     diag.update(last_latency_ms=int((time.time()-t0)*1000),
                 translate_latency_ms=int((time.time()-t0)*1000),
                 last_latency_s=round(time.time()-t0, 1),
@@ -965,9 +1253,10 @@ def parse_srt(text):
 def format_srt(cues, bilingual=True):
     out = []
     for i, c in enumerate(cues, 1):
-        text = c.get("translated") or c.get("source", "")
-        if bilingual and c.get("translated") and c.get("source") and c["translated"] != c["source"]:
-            text = c["translated"] + "\n" + c["source"]
+        full = c.get("translated_full") or c.get("translated") or ""
+        text = full or c.get("source", "")
+        if bilingual and full and c.get("source") and full != c["source"]:
+            text = full + "\n" + c["source"]
         out.append(f"{i}\n{_sec_to_ts(c['start'])} --> {_sec_to_ts(c['end'])}\n{text}\n")
     return "\n".join(out)
 
@@ -1244,6 +1533,7 @@ def components_status(cfg=None):
                   "vision_model": cloud_model_for(cfg, "vision"),
                   "stt_model": cloud_model_for(cfg, "stt")},
         "local_models": models_inventory(cfg),
+        "engines": engine_overview(cfg),
         "platform": sys.platform,
     }
 
@@ -2427,7 +2717,7 @@ def download_sherpa_model(model_id):
     threading.Thread(target=run, daemon=True).start()
     return True
 
-def stt_transcribe(wav_path, cfg):
+def _stt_transcribe_impl(wav_path, cfg):
     provider = cfg.get("stt_provider", "none")
     if provider == "faster-whisper":
         from faster_whisper import WhisperModel
@@ -2445,7 +2735,9 @@ def stt_transcribe(wav_path, cfg):
         _fw_model[name] = _fw_model[key]  # 相容舊快取鍵
         lang = None if cfg.get("source_lang") in ("auto", "", None) else cfg["source_lang"].split("-")[0]
         segments, info = _fw_model[name].transcribe(wav_path, language=lang, vad_filter=True)
-        return " ".join(s.text.strip() for s in segments).strip(), getattr(info, "language", lang or "")
+        segs = [{"text": sg.text.strip(), "start": float(sg.start or 0),
+                 "end": float(sg.end or 0)} for sg in segments if sg.text.strip()]
+        return segs, getattr(info, "language", lang or "")
     if provider == "breeze-asr":
         if not breeze_language_ok(cfg.get("source_lang")):
             raise RuntimeError("Breeze-ASR-25 只優化台灣華語＋英文，來源語言 "
@@ -2469,7 +2761,9 @@ def stt_transcribe(wav_path, cfg):
         src = cfg.get("source_lang")
         lang = "zh" if src in ("zh-TW", "zh-CN", "zh") else ("en" if src == "en" else None)
         segments, info = _fw_model[key].transcribe(wav_path, language=lang, vad_filter=True)
-        return " ".join(s.text.strip() for s in segments).strip(), getattr(info, "language", lang or "")
+        segs = [{"text": sg.text.strip(), "start": float(sg.start or 0),
+                 "end": float(sg.end or 0)} for sg in segments if sg.text.strip()]
+        return segs, getattr(info, "language", lang or "")
     if provider == "whisper-cpp":
         exe, model = cfg.get("whisper_cpp_path"), cfg.get("whisper_model_path")
         if not (exe and Path(exe).exists() and model and Path(model).exists()):
@@ -2512,11 +2806,25 @@ def stt_transcribe(wav_path, cfg):
         return (d.get("text") or "").strip(), d.get("language", "")
     raise RuntimeError("尚未設定 STT 供應商：請到設定選 Breeze-ASR-25 / faster-whisper / sherpa-onnx / whisper.cpp / OpenAI 相容端點")
 
+def stt_transcribe_segments(wav_path, cfg, seg_seconds=5.0):
+    """回 ([{text,start,end}], lang)：faster-whisper/Breeze 用 VAD 分段時間
+    供斷句停頓判定；其他引擎整塊一段（start=0,end=塊長）。"""
+    out, lang = _stt_transcribe_impl(wav_path, cfg)
+    if isinstance(out, list):
+        return out, lang
+    text = normalize_asr_text(out or "")
+    return ([{"text": text, "start": 0.0, "end": float(seg_seconds)}]
+            if text else []), lang
+
+def stt_transcribe(wav_path, cfg):
+    segs, lang = stt_transcribe_segments(wav_path, cfg)
+    return " ".join(sg["text"] for sg in segs).strip(), lang
+
 def _translate_raw(text, cfg, context=None, glossary=None,
                    system_override=None):
     if not text: return ""
     provider = cfg.get("translate_provider", "none")
-    target = LANGS.get(cfg.get("target_lang"), cfg.get("target_lang"))
+    target = target_lang_rule(cfg.get("target_lang"))
     if provider == "libre":
         endpoint = (cfg.get("translate_endpoint") or "").rstrip("/")
         d = _http_json(endpoint + "/translate",
@@ -2530,7 +2838,10 @@ def _translate_raw(text, cfg, context=None, glossary=None,
             raise RuntimeError("翻譯供應商未設定完整：需要端點與模型名稱（例如 Ollama 的 qwen2.5:7b）")
         headers = {}
         if cfg.get("translate_key"): headers["Authorization"] = "Bearer " + cfg["translate_key"]
-        system = system_override or f"你是即時字幕翻譯。把使用者文字翻成{target}，只輸出譯文，不要解釋。保留專有名詞。"
+        system = system_override or (
+            f"你是即時字幕翻譯。把使用者文字翻成{target}，只輸出譯文，"
+            f"不要解釋。保留專有名詞。{SUBTITLE_PUNCT_RULE}"
+            + (CONTEXT_RULE if context else ""))
         if glossary:
             system += " 術語表（必須照用）：" + "；".join(f"{a}→{b}" for a, b in glossary.items())
         messages = [{"role": "system", "content": system}]
@@ -2546,10 +2857,84 @@ def _translate_raw(text, cfg, context=None, glossary=None,
 
 def translate_text(text, cfg, context=None, glossary=None,
                    system_override=None):
-    return maybe_traditional(
-        _translate_raw(text, cfg, context=context, glossary=glossary,
-                       system_override=system_override),
-        cfg.get("target_lang"))
+    out = _translate_raw(text, cfg, context=context, glossary=glossary,
+                         system_override=system_override)
+    def _retry():
+        rule = ("上一版譯文仍含簡體字，必須全部改為繁體中文（台灣）"
+                "並使用台灣詞彙，嚴禁簡體字。")
+        base = system_override or (
+            f"你是即時字幕翻譯。把使用者文字翻成"
+            f"{target_lang_rule(cfg.get('target_lang'))}，只輸出譯文，不要解釋。")
+        return _translate_raw(text, cfg, context=context, glossary=glossary,
+                              system_override=base + rule)
+    return finalize_traditional(out, cfg.get("target_lang"), retry_fn=_retry)
+
+def _endpoint_is_local(endpoint):
+    host = (urllib.parse.urlparse(endpoint or "").hostname or "").lower()
+    return host in ("127.0.0.1", "localhost", "::1") or host.startswith("192.168.") \
+        or host.startswith("10.") or host.endswith(".local")
+def engine_overview(cfg):
+    """① 語音轉文字（辨識）② 文字翻譯 分開顯示引擎與是否需下載。
+    雲端翻譯只送文字、不需下載模型；要下載的是本地辨識模型/串流擷取元件。"""
+    cfg = cfg or {}
+    eff = effective_stt_cfg(cfg)
+    provider = eff.get("stt_provider") or "none"
+    model = eff.get("stt_model") or ""
+    local_sizes = {"breeze-asr": "約 1.5 GB", "faster-whisper": "small 約 500 MB／base 約 150 MB",
+                   "sherpa-onnx": "SenseVoice int8 約 239 MB",
+                   "whisper-cpp": "使用者自備 ggml 模型檔"}
+    if provider in local_sizes:
+        stt = {"stage": "① 語音轉文字（辨識）", "engine": f"{provider}（{model or '-'}）",
+               "configured": True, "needs_download": True,
+               "download_label": f"語音辨識模型（不是翻譯模型），{local_sizes[provider]}；"
+                                 "用途：把影片/麥克風語音轉成文字，未下載前不能辨識無官方字幕的影片"}
+    elif provider == "openai":
+        stt = {"stage": "① 語音轉文字（辨識）",
+               "engine": f"雲端/本地服務辨識（{model or 'whisper-1'}）",
+               "configured": True, "needs_download": False,
+               "download_label": "不需下載模型（音訊送到你設定的辨識服務）"}
+    else:
+        stt = {"stage": "① 語音轉文字（辨識）", "engine": "尚未設定",
+               "configured": False, "needs_download": None,
+               "download_label": "官方字幕/聊天彈幕/搜尋/純文字/圖文不需要辨識模型；"
+                                 "只有無官方字幕影片要辨識時，才需下載本地辨識模型或設定雲端辨識"}
+    seq = fallback_sequence(cfg)
+    if is_index_translate(cfg) and "cloud" in seq:
+        tr = {"stage": "② 文字翻譯", "engine": "Bilibili Index-Translate（雲端）",
+              "configured": True, "needs_download": False,
+              "download_label": "不需下載模型（雲端翻譯只送文字，免金鑰公開 API）"}
+    elif seq and seq[0] == "cloud":
+        local_ep = _endpoint_is_local(cfg.get("cloud_endpoint"))
+        tr = {"stage": "② 文字翻譯",
+              "engine": f"{'本地服務' if local_ep else '雲端'}翻譯（{cloud_model_for(cfg, 'translate')}）",
+              "configured": True, "needs_download": local_ep,
+              "download_label": ("本地服務需自行安裝並下載模型（如 Ollama pull），本程式不代下載"
+                                 if local_ep else
+                                 "不需下載模型（雲端翻譯只送文字）")}
+    elif seq:
+        local_ep = _endpoint_is_local(cfg.get("translate_endpoint"))
+        tr = {"stage": "② 文字翻譯",
+              "engine": f"既有翻譯供應商 {cfg.get('translate_provider')}（{cfg.get('translate_model') or '-'}）",
+              "configured": True, "needs_download": local_ep,
+              "download_label": ("本地服務需自行安裝並下載模型（如 Ollama pull），本程式不代下載"
+                                 if local_ep else
+                                 "不需下載模型（只送文字到翻譯服務）")}
+    else:
+        tr = {"stage": "② 文字翻譯", "engine": "尚未設定", "configured": False,
+              "needs_download": None,
+              "download_label": "設定雲端翻譯不需下載模型；本地翻譯服務才需自行下載模型"}
+    return {"stt": stt, "translate": tr,
+            "components": [
+                {"name": "yt-dlp", "purpose": "串流擷取元件（抓公開音訊/查字幕軌，不是翻譯模型）"},
+                {"name": "ffmpeg", "purpose": "串流擷取元件（音訊切塊/轉檔，不是翻譯模型）"},
+                {"name": "Tesseract", "purpose": "OCR 語言包（截圖文字辨識，不是翻譯模型）"}],
+            "no_official_options": [
+                {"kind": "download_local_stt", "label": "下載本地辨識模型",
+                 "next_step": "到設定選推薦的語音辨識模型（只下載一個）或元件頁下載 Breeze-ASR-25"},
+                {"kind": "cloud_stt", "label": "設定雲端辨識",
+                 "next_step": "到設定填雲端辨識模型（不需下載，音訊會送到該服務）"},
+                {"kind": "official_chat_only", "label": "只看官方字幕與聊天",
+                 "next_step": "不啟動音訊辨識：開播放器 CC 看官方字幕、聊天室/彈幕照常翻譯"}]}
 
 def provider_readiness(cfg):
     # 狀態與實際一致：雲端辨識模型已填時 STT 算就緒；翻譯依備援順序判定
@@ -2557,10 +2942,14 @@ def provider_readiness(cfg):
     cfg = effective_stt_cfg(cfg)
     missing = []
     if cfg.get("stt_provider") in (None, "none", ""):
-        missing.append("STT 語音辨識供應商（設定頁選擇並填寫）")
+        missing.append("① 語音轉文字（辨識 STT）尚未設定：無官方字幕影片三選一——"
+                       "下載本地辨識模型（語音辨識模型，不是翻譯模型）／"
+                       "設定雲端辨識（不需下載）／只看官方字幕與聊天；"
+                       "雲端翻譯已設定時不需下載翻譯模型")
     if cfg.get("stt_provider") == "breeze-asr":
         if not breeze_status()["downloaded"]:
-            missing.append(f"Breeze-ASR-25 模型（元件頁一鍵下載，{BREEZE['size_label']}）")
+            missing.append(f"Breeze-ASR-25 模型（語音辨識模型，不是翻譯模型；"
+                           f"元件頁一鍵下載，{BREEZE['size_label']}，用途台灣華語辨識）")
         if not breeze_language_ok(cfg.get("source_lang")):
             missing.append("Breeze-ASR-25 不適用目前來源語言（只優化台灣華語＋英文，"
                            "請改自動/繁體中文或切回一般 Whisper）")
@@ -2569,10 +2958,13 @@ def provider_readiness(cfg):
         except Exception:
             missing.append("faster-whisper（pip install faster-whisper，Breeze-ASR 需要）")
     if not translate_available(cfg):
-        missing.append("翻譯供應商（設定頁選擇並填寫；備援順序目前為"
+        missing.append("② 文字翻譯供應商（設定頁選擇並填寫；雲端翻譯不需下載模型；"
+                       "備援順序目前為"
                        + FALLBACK_LABELS.get(cfg.get("fallback_order") or "local_first", "") + "）")
-    if not find_tool("yt-dlp"): missing.append("yt-dlp（元件頁一鍵下載）")
-    if not find_tool("ffmpeg"): missing.append("ffmpeg（元件頁一鍵下載）")
+    if not find_tool("yt-dlp"):
+        missing.append("yt-dlp（串流擷取元件，抓公開音訊，不是翻譯模型；元件頁一鍵下載）")
+    if not find_tool("ffmpeg"):
+        missing.append("ffmpeg（串流擷取元件，音訊切塊，不是翻譯模型；元件頁一鍵下載）")
     return missing
 
 
@@ -2724,13 +3116,7 @@ def index_translate_system_prompt(target_lang, glossary=None,
                                   prompt_kind="subtitle"):
     """官方 prompt 只寫「中文」會輸出簡體；繁中必須明寫台灣用語。
     字幕/聊天彈幕/一般文字分開 prompt。"""
-    if target_lang == "zh-TW":
-        lang_rule = ("繁體中文（台灣用語，使用台灣慣用詞彙與標點，"
-                     "不要使用簡體字或中國大陸用語）")
-    elif target_lang == "zh-CN":
-        lang_rule = "简体中文"
-    else:
-        lang_rule = LANGS.get(target_lang, target_lang)
+    lang_rule = target_lang_rule(target_lang)
     if prompt_kind == "chat":
         system = (f"你是直播聊天/彈幕翻譯。請將以下聊天訊息翻譯為{lang_rule}，"
                   "保留口語語氣、表情符號與專有名詞，只輸出譯文，"
@@ -2742,7 +3128,7 @@ def index_translate_system_prompt(target_lang, glossary=None,
         system = (f"你是字幕翻譯。請將以下字幕翻譯為{lang_rule}，"
                   "只輸出譯文，不要解釋。保留專有名詞；若輸入是編號逐行，"
                   "必須逐行對應、保留相同行數、順序與編號，不可合併、"
-                  "省略或新增行。")
+                  "省略或新增行。" + SUBTITLE_PUNCT_RULE)
     if glossary:
         system += " 術語表（必須照用）：" + "；".join(
             f"{x}→{y}" for x, y in glossary.items())
@@ -2808,7 +3194,7 @@ def translate_with_fallback(text, source_lang, target_lang, cfg, context=None, g
     # 依備援順序嘗試（預設本機/既有優先）；第一條失敗退回下一條並明示，不無聲切換、不假裝成功。
     # 回傳 (譯文, via, warning)；via: cloud / existing
     if not text: return "", "", ""
-    target_name = LANGS.get(target_lang, target_lang)
+    target_name = target_lang_rule(target_lang)
     cfg_t = dict(cfg); cfg_t["target_lang"] = target_lang
     if source_lang: cfg_t["source_lang"] = source_lang
     seq = fallback_sequence(cfg)
@@ -2823,17 +3209,27 @@ def translate_with_fallback(text, source_lang, target_lang, cfg, context=None, g
                 if is_index_translate(cfg):
                     system = index_translate_system_prompt(target_lang, glossary, prompt_kind)
                 else:
-                    system = f"你是翻譯。把使用者文字翻成{target_name}，只輸出譯文，不要解釋。保留專有名詞。"
+                    system = (f"你是翻譯。把使用者文字翻成{target_name}，"
+                              "只輸出譯文，不要解釋。保留專有名詞。"
+                              + (SUBTITLE_PUNCT_RULE
+                                 if prompt_kind == "subtitle" else ""))
                     if glossary:
                         system += " 術語表（必須照用）：" + "；".join(
                             f"{a}→{b}" for a, b in glossary.items())
-                messages = [{"role": "system", "content": system}]
-                for src_ctx, dst_ctx in (context or []):
-                    messages += [{"role": "user", "content": src_ctx},
-                                 {"role": "assistant", "content": dst_ctx}]
-                messages.append({"role": "user", "content": text})
-                out = _cloud_chat(messages, cfg, purpose="translate")
-                out = maybe_traditional(out, target_lang)
+                if context:
+                    system += CONTEXT_RULE
+                def _call_cloud(sys_text):
+                    messages = [{"role": "system", "content": sys_text}]
+                    for src_ctx, dst_ctx in (context or []):
+                        messages += [{"role": "user", "content": src_ctx},
+                                     {"role": "assistant", "content": dst_ctx}]
+                    messages.append({"role": "user", "content": text})
+                    return _cloud_chat(messages, cfg, purpose="translate")
+                out = finalize_traditional(
+                    _call_cloud(system), target_lang,
+                    retry_fn=lambda: _call_cloud(
+                        system + "上一版譯文仍含簡體字，必須全部改為"
+                        "繁體中文（台灣）並使用台灣詞彙，嚴禁簡體字。"))
             else:
                 try:
                     out = translate_text(text, cfg_t, context=context, glossary=glossary)
@@ -2937,7 +3333,23 @@ def _numbered_translate(texts, cfg, target_lang, system, prompt_kind="text",
             parts = parse_numbered_translations(joined)
             for n, i in enumerate(idx):
                 if parts.get(n + 1):
-                    out[i] = maybe_traditional(parts[n + 1], target_lang)
+                    out[i] = finalize_traditional(parts[n + 1], target_lang)
+            if target_lang == "zh-TW" and any(
+                    v and simplified_residual(v) for v in out):
+                _s2t_note("detected"); _s2t_note("retries")
+                joined2 = call([{"role": "system", "content": system +
+                                 "上一版譯文仍含簡體字，必須全部改為"
+                                 "繁體中文（台灣）並使用台灣詞彙，嚴禁簡體字。"},
+                                {"role": "user", "content": numbered}])
+                parts2 = parse_numbered_translations(joined2)
+                for n, i in enumerate(idx):
+                    if parts2.get(n + 1):
+                        cand = to_traditional(parts2[n + 1])
+                        if out[i] is None or len(simplified_residual(cand)) < \
+                                len(simplified_residual(out[i] or "")):
+                            out[i] = cand
+                if any(v and simplified_residual(v) for v in out):
+                    _s2t_note("residual")
         except Exception:
             pass  # 批次失敗改逐句，單句失敗不卡整體
     for i in idx:
@@ -2949,7 +3361,15 @@ def _numbered_translate(texts, cfg, target_lang, system, prompt_kind="text",
                 single = re.sub(r"^\s*\d+[.、)]\s*", "",
                                 (single or "").strip())
                 if single:
-                    out[i] = maybe_traditional(single, target_lang)
+                    out[i] = finalize_traditional(
+                        single, target_lang,
+                        retry_fn=lambda: re.sub(
+                            r"^\s*\d+[.、)]\s*", "",
+                            (call([{"role": "system", "content": system +
+                                    "上一版譯文仍含簡體字，必須全部改為"
+                                    "繁體中文（台灣）並使用台灣詞彙，嚴禁簡體字。"},
+                                   {"role": "user", "content": texts[i]}])
+                             or "").strip()))
             except Exception:
                 out[i] = None
     return out
@@ -3259,7 +3679,7 @@ def translate_search_results(results, cfg, target_lang=None, chat_fn=None):
             if lang == target or chat_text_kind(text) != "text":
                 continue
             if lang == "zh-CN" and target == "zh-TW":
-                r[f + "_translated"] = to_traditional(text)
+                r[f + "_translated"] = finalize_traditional(text, target)
                 info["converted_fields"] += 1
                 continue
             wanted.setdefault(text, []).append((i, f))
@@ -3280,7 +3700,7 @@ def translate_search_results(results, cfg, target_lang=None, chat_fn=None):
     if to_send:
         system = (index_translate_system_prompt(target, prompt_kind="text")
                   if is_index_translate(cfg) else
-                  f"你是翻譯。把使用者文字翻成{LANGS.get(target, target)}，"
+                  f"你是翻譯。把使用者文字翻成{target_lang_rule(target)}，"
                   "只輸出譯文，不要解釋。保留專有名詞。")
         system += (" 這是搜尋結果的標題/簡介/頻道名，輸入是編號逐行，"
                    "輸出必須同編號逐行譯文，行數與編號不可增減合併；"
@@ -3359,7 +3779,7 @@ def draft_translate(text, source_lang, target_lang, tone, cfg):
         system = index_translate_system_prompt(target_lang, prompt_kind="chat")
     else:
         system = (f"你是直播聊天發言翻譯。把使用者文字翻成"
-                  f"{LANGS.get(target_lang, target_lang)}，只輸出譯文，"
+                  f"{target_lang_rule(target_lang)}，只輸出譯文，"
                   "不要解釋、不要加引號。保留表情符號與專有名詞。")
     system += f" 語氣要求：{rule}（{CHAT_SEND_TONES[tone]}）。"
     seq = fallback_sequence(cfg)
@@ -3378,7 +3798,7 @@ def draft_translate(text, source_lang, target_lang, tone, cfg):
                 cfg_t = dict(cfg); cfg_t["target_lang"] = target_lang
                 out = translate_text(text, cfg_t, system_override=system)
                 via = "existing"
-            out = maybe_traditional((out or "").strip(), target_lang)
+            out = finalize_traditional((out or "").strip(), target_lang)
             if not out:
                 raise RuntimeError("翻譯供應商回傳空譯文")
             warning = (f"第一條路線失敗（{errors[0]}），已退回{via}"
@@ -3658,6 +4078,7 @@ def feature_status(cfg):
                   "temperature": cfg.get("cloud_temperature"),
                   "stream": bool(cfg.get("cloud_stream")),
                   "note": CLOUD_COST_NOTE},
+        "engines": engine_overview(cfg),
         "provider_templates": PROVIDER_TEMPLATES,
         "stt_engines": STT_ENGINES,
         "local": {"threads": cfg.get("stt_threads") or 0,
@@ -3710,12 +4131,15 @@ class Pipeline:
         self.lock = threading.Lock(); self.diag = Diagnostics()
         self.machine = PipelineStateMachine(); self.last_source_text = ""
         self.cfg = dict(DEFAULTS)
+        self.segmenter = SentenceSegmenter()
     def broadcast(self, event):
         for q in list(self.subscribers):
             try: q.put_nowait(event)
             except Exception: pass
     def diagnostics(self):
+        self.diag.update(**self.segmenter.diagnostics())
         d = self.diag.snapshot(running=self.running, status=self.status)
+        d["segmenter"] = self.segmenter.diagnostics()
         d["pipeline_state"] = self.machine.snapshot()
         d["refine"] = REFINE_SUBTITLE.status(self.cfg)
         return d
@@ -3727,7 +4151,10 @@ class Pipeline:
                     return False
                 if not cue.get("fast_translated"):
                     cue["fast_translated"] = cue.get("translated", "")
-                cue["translated"] = refined
+                    cue["fast_translated_full"] = cue.get(
+                        "translated_full", cue.get("translated", ""))
+                cue["translated_full"] = refined
+                cue["translated"] = strip_terminal_period(refined)
                 cue["refine_status"] = "refined"
                 cue["refine_engine"] = REFINE_ENGINE_LABEL
                 self.broadcast({"type": "cue_update", "cue": cue,
@@ -3784,6 +4211,7 @@ class Pipeline:
             self.session = uuid.uuid4().hex[:12]; self.started = time.time(); self.error = ""
             self.status = "啟動中…"; session = self.session
             self.diag.reset(cfg); TRANSLATOR.reset_context(); self.last_source_text = ""
+            self.segmenter.reset()
             plan = recommend_subtitle_source(url, cfg, official_probe={"available": False, "tracks": [], "reason": ""})
             source_kind = cfg.get("subtitle_source") if cfg.get("subtitle_source") not in (None, "auto") else plan["recommended"]["kind"]
             self.machine.transition("ready", source=source_kind,
@@ -3822,31 +4250,90 @@ class Pipeline:
         try: q.put_nowait(item)
         except queue.Full: diag.add(chunks_dropped=1)
     def _stt_worker(self, cfg, seg, in_q, out_q):
+        item_idx = [0]; last_lang = [""]
         while True:
             item = in_q.get()
             if item is None:
+                for done in self.segmenter.flush():
+                    self._put_drop_oldest(out_q, {
+                        "idx": item_idx[0], "t0": time.time(),
+                        "text": done["text"], "lang": last_lang[0],
+                        "start": done["start"], "end": done["end"],
+                        "segment_reason": done["reason"],
+                        "segment_wait_s": done["wait_seconds"]}, self.diag)
                 out_q.put(None); return
             if not self.running:
                 continue
+            if item.get("silence"):
+                # 靜音塊＝停頓訊號：停頓夠久且非未完句才定稿
+                for done in self.segmenter.note_pause(
+                        seg, end=(item["idx"] + 1) * seg):
+                    self._put_drop_oldest(out_q, {
+                        "idx": item["idx"], "t0": time.time(),
+                        "text": done["text"], "lang": last_lang[0],
+                        "start": done["start"], "end": done["end"],
+                        "segment_reason": done["reason"],
+                        "segment_wait_s": done["wait_seconds"]}, self.diag)
+                self.diag.update(**self.segmenter.diagnostics())
+                self._diag_event(); continue
+            item_idx[0] = item["idx"]
             self.diag.add(chunks_sent=1)
             if cfg.get("mode") == "fast":
                 self.broadcast({"type": "partial", "text": "辨識中…"})
             try:
-                text, lang = stt_watchdog(item["path"], cfg, seg_seconds=seg, diag=self.diag)
+                if cfg.get("stt_provider") in ("faster-whisper", "breeze-asr"):
+                    segs, lang = run_watchdog(
+                        lambda: stt_transcribe_segments(item["path"], cfg,
+                                                        seg_seconds=seg),
+                        max(STT_TIMEOUT, seg * 3), "辨識")
+                    self.diag.update(
+                        last_chars=sum(len(sg["text"]) for sg in segs),
+                        last_segments=len(segs),
+                        stt_status=f"{cfg.get('stt_provider')}（{cfg.get('stt_model') or '-'}）")
+                    self.diag.add(total_chars=sum(len(sg["text"]) for sg in segs))
+                else:
+                    text0, lang = stt_watchdog(item["path"], cfg,
+                                               seg_seconds=seg, diag=self.diag)
+                    text0 = normalize_asr_text(text0)
+                    segs = ([{"text": text0, "start": 0.0, "end": float(seg)}]
+                            if text0 else [])
+                last_lang[0] = lang or last_lang[0]
             except Exception as e:  # 含看門狗逾時：跳句繼續，不卡死
+                if isinstance(e, WatchdogTimeout):
+                    self.diag.add(stt_timeouts=1)
                 self.diag.update(last_error=str(e)); self._diag_event(); continue
             finally:
                 try: Path(item["path"]).unlink()
                 except Exception: pass
-            text = normalize_asr_text(text)
-            if text and text == self.last_source_text:
-                self.diag.add(deduped=1); self._diag_event(); continue
-            if text:
-                self.last_source_text = text
+            base = item["idx"] * seg
+            emitted = []
+            for j, sg in enumerate(segs):
+                pause_after = None
+                if j + 1 < len(segs):
+                    pause_after = max(0.0, segs[j + 1]["start"] - sg["end"])
+                else:
+                    pause_after = max(0.0, seg - sg["end"])
+                emitted += self.segmenter.feed(
+                    sg["text"], start=base + sg["start"],
+                    end=base + sg["end"], pause_after=pause_after)
+            self.diag.update(**self.segmenter.diagnostics())
+            if self.segmenter.buffer:
+                # partial 原文先顯示（不加句點），定稿譯文回來替換
+                self.broadcast({"type": "partial",
+                                "text": self.segmenter.partial,
+                                "segment": self.segmenter.diagnostics(),
+                                "diagnostics": self.diagnostics()})
             self._diag_event()
-            if text:
-                item.update(text=text, lang=lang)
-                self._put_drop_oldest(out_q, item, self.diag)
+            for done in emitted:
+                if done["text"] == self.last_source_text:
+                    self.diag.add(deduped=1); continue
+                self.last_source_text = done["text"]
+                self._put_drop_oldest(out_q, {
+                    "idx": item["idx"], "t0": item["t0"],
+                    "text": done["text"], "lang": last_lang[0],
+                    "start": done["start"], "end": done["end"],
+                    "segment_reason": done["reason"],
+                    "segment_wait_s": done["wait_seconds"]}, self.diag)
     def _translate_worker(self, cfg, seg, in_q):
         while True:
             item = in_q.get()
@@ -3861,10 +4348,14 @@ class Pipeline:
                              capture_latency_ms=int(seg * 1000), display_latency_ms=0,
                              state="running")
             self.machine.transition("running", next_step="翻譯中，字幕會即時顯示；按停止結束。")
-            cue = subtitle_event(len(self.cues), item["idx"] * seg, (item["idx"] + 1) * seg,
+            cue = subtitle_event(len(self.cues),
+                                 item.get("start", item["idx"] * seg),
+                                 item.get("end", (item["idx"] + 1) * seg),
                                  item["text"], translated,
                                  self.machine.snapshot()["source"] or "local",
                                  lang=item.get("lang", ""), latency_ms=int(latency * 1000))
+            cue["segment_reason"] = item.get("segment_reason", "")
+            cue["segment_wait_s"] = item.get("segment_wait_s", 0)
             self.cues.append(cue)
             # 雙軌：快速譯文先顯示（下方廣播），精修背景批次不等待
             self.submit_refine(cue, cfg)
@@ -3900,7 +4391,7 @@ class Pipeline:
             for w in workers: w.start()
             self.machine.transition("running", next_step="翻譯中，字幕會即時顯示；按停止結束。")
             self.diag.update(state="running")
-            self.set_status(f"翻譯中（{cfg.get('stt_provider')} → {cfg.get('translate_provider')}，每 {seg} 秒一塊，擷取/辨識/翻譯平行）")
+            self.set_status(f"翻譯中（{cfg.get('stt_provider')} → {cfg.get('translate_provider')}，擷取每 {seg} 秒一塊只作上限，斷句以停頓 {SEG_PAUSE_SECONDS} 秒/句末標點/最大累積 {SEG_MAX_SECONDS:.0f} 秒為主）")
             processed, idx = set(), 0
             while self.running:
                 files = sorted(Path(tmp).glob("chunk*.wav"))
@@ -3922,6 +4413,8 @@ class Pipeline:
                         self.diag.add(chunks_skipped_silence=1)
                         try: f.unlink()
                         except Exception: pass
+                        self._put_drop_oldest(
+                            stt_q, {"idx": idx, "silence": True}, self.diag)
                         idx += 1; self._diag_event(); continue
                     self.diag.add(speech_seconds=float(seg))
                     self._put_drop_oldest(stt_q, {"idx": idx, "path": str(f), "t0": time.time()}, self.diag)
@@ -4096,7 +4589,7 @@ def chat_translate_decision(text, cfg, emotes=None):
         base["reason"] = f"已是{CHAT_LANG_LABELS.get(target, target)}，只顯示原文"
         return base
     if lang == "zh-CN" and target == "zh-TW":
-        base.update(converted=to_traditional(text), reason="簡體轉繁體")
+        base.update(converted=finalize_traditional(text, "zh-TW"), reason="簡體轉繁體")
         return base
     base.update(translate=True, reason=f"{base['lang_label']}→{CHAT_LANG_LABELS.get(target, target)}")
     return base
@@ -4830,7 +5323,7 @@ class ChatPipeline:
                     line["note"] = "翻譯失敗：" + (err or "供應商回傳空譯文")
                     self.stats["failed"] += 1
                 else:
-                    line["translated"] = maybe_traditional(
+                    line["translated"] = finalize_traditional(
                         restore_chat_text(results[i].strip(), protected[i][1]),
                         cfg.get("target_lang"))
                     line["fast_translated"] = line["translated"]
@@ -5937,7 +6430,7 @@ def bilibili_official_subtitles(info, cfg):
     same_zh = lan.replace("ai-", "").startswith("zh") and target == "zh-TW"
     if _bili_track_matches_target(track["lan"], target) or same_zh:
         for c in cues:
-            c["translated"] = maybe_traditional(c["source"], target)
+            c["translated"] = finalize_traditional(c["source"], target)
         engine = (f"官方字幕軌（{track['lan_doc'] or track['lan']}"
                   + ("，AI 字幕" if track["ai"] else "")
                   + "）" + ("＋簡轉繁" if same_zh else "，已是目標語言"))
@@ -5954,7 +6447,7 @@ def bilibili_official_subtitles(info, cfg):
         for i in range(0, len(texts), _bs):
             translated += TRANSLATOR.translate_batch(texts[i:i + _bs], cfg)
         for i, c in enumerate(cues):
-            c["translated"] = maybe_traditional(
+            c["translated"] = finalize_traditional(
                 translated[i] if i < len(translated) else "", target)
         engine = (f"官方字幕軌（{track['lan_doc'] or track['lan']}"
                   + ("，AI 字幕" if track["ai"] else "")
@@ -6003,11 +6496,16 @@ def bilibili_plan(text, cfg):
                       "音訊辨識＋翻譯（地區/會員/付費取不到會明示）。",
                "next_step": "按「開始翻譯」。"}
     else:
-        rec = {"kind": "upload", "label": "先設定辨識，或上傳字幕檔",
-               "why": probe["reason"] + " 目前沒有可用的辨識供應商。",
-               "next_step": "到設定選推薦模型，或在「其他方式」上傳 "
-                            "SRT/VTT 翻譯。"}
+        rec = {"kind": "choose", "label": "無官方字幕：三選一",
+               "why": probe["reason"] + " 目前沒有可用的辨識供應商；"
+                      "雲端翻譯不需下載模型，要下載的是本地語音辨識模型。",
+               "next_step": "下載本地辨識模型／設定雲端辨識／只看官方字幕與聊天，"
+                            "或在「其他方式」上傳 SRT/VTT 翻譯。"}
+    overview = engine_overview(cfg)
     return {"recommended": rec, "official": probe, "bilibili": info,
+            "engines": overview,
+            "options": overview["no_official_options"]
+                       if rec["kind"] == "choose" else [],
             "alternatives": [
                 {"kind": "official", "label": "官方字幕"},
                 {"kind": "local", "label": "本地辨識"},
@@ -6259,7 +6757,7 @@ label{font-size:13px;color:var(--mut)}.row{display:flex;gap:8px}.row>*{flex:1}
 #playerWrap{position:relative;background:#000;border-radius:14px;overflow:hidden;aspect-ratio:16/9}
 #playerWrap iframe,#playerWrap video{width:100%;height:100%;border:0}
 #subtitle{position:absolute;left:4%;right:4%;text-align:center;pointer-events:none;line-height:1.35}
-#subtitle span{background:rgba(0,0,0,.65);padding:4px 10px;border-radius:8px;display:inline-block}
+#subtitle span{background:rgba(0,0,0,.65);padding:4px 10px;border-radius:8px;display:inline-block;max-width:100%;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 #subtitle .src{display:block;font-size:.72em;color:#cfe3ff}
 .result{display:flex;gap:10px;padding:10px 0;border-bottom:1px solid #2a3752;cursor:pointer}
 .result img{width:120px;aspect-ratio:16/9;object-fit:cover;border-radius:8px;background:#000}
@@ -6668,12 +7166,12 @@ input,select,textarea{scroll-margin-bottom:45vh;font-size:16px}
   <p class="mut">本地版沒有內建 OCR：本機路線需自行安裝 tesseract 與中/日/韓/英語言包（免費、離線、圖片不外送）；雲端路線需設定 OpenAI 相容視覺模型，圖片會送到你設定的服務、可能產生費用。</p>
  </div>
 </section>
-<section id="components" class="hidden"><div class="card"><h3>元件狀態</h3><div id="compList"></div>
+<section id="components" class="hidden"><div class="card"><h3>元件狀態（串流擷取元件／語音辨識模型，不是翻譯模型）</h3><p class="mut">雲端翻譯（含 Index-Translate）不需下載模型、只送文字。要下載的是：本地語音辨識模型（① 語音轉文字）、yt-dlp/ffmpeg 串流擷取元件（抓公開音訊/切塊）、Tesseract OCR 語言包（截圖辨識）。官方字幕/聊天彈幕/搜尋/純文字/圖文不需要辨識模型。</p><div id="compList"></div>
 <p class="mut">一鍵下載只在你按下確認後，從官方來源下載到本程式 tools/ 資料夾，不會打包在安裝包內。ffmpeg 為外部元件（LGPL-3.0-or-later 建置，約 79 MB），本程式以子程序呼叫、不連結其函式庫；下載後授權檔保留在 tools/ffmpeg-LICENSE.txt，原始碼見 <a href="https://ffmpeg.org/download.html" target="_blank" rel="noopener">ffmpeg.org</a> 與建置來源 <a href="https://github.com/FFmpeg-Builds/FFmpeg-Builds" target="_blank" rel="noopener">FFmpeg-Builds</a>。第三方授權總覽見安裝包內 THIRD_PARTY_NOTICES.md。若偵測到舊版 GPL 建置，下方會提示重新下載 LGPL 版，不會自動刪除你的檔案。</p>
-<div class="row"><button onclick="downloadComp('yt-dlp')">下載 yt-dlp</button>
-<button onclick="downloadComp('ffmpeg')">下載 ffmpeg（LGPL）</button></div>
+<div class="row"><button onclick="downloadComp('yt-dlp')">下載 yt-dlp（串流擷取元件）</button>
+<button onclick="downloadComp('ffmpeg')">下載 ffmpeg（串流擷取元件，LGPL）</button></div>
 <div id="dlMsg" class="mut"></div><progress id="dlProg" value="0" max="100" class="hidden"></progress>
-<h3>Breeze-ASR-25（台灣華語，聯發科）</h3>
+<h3>Breeze-ASR-25 語音辨識模型（不是翻譯模型；台灣華語，聯發科，約 1.5 GB）</h3><p class="mut">用途：① 語音轉文字（台灣華語辨識）。雲端翻譯不需下載它；只有無官方字幕影片要用本地辨識時才下載。</p>
 <div id="breezeInfo" class="mut">載入中…</div>
 <div class="row"><button onclick="downloadBreeze()">下載並套用 Breeze-ASR-25</button>
 <button class="ghost" onclick="applyBreeze()">套用已下載模型</button>
@@ -6686,12 +7184,12 @@ input,select,textarea{scroll-margin-bottom:45vh;font-size:16px}
 <div id="computeBox" class="mut">載入運算配置中…</div>
 <details><summary>更新紀錄（v__VERSION__）</summary><div id="changelogBox" class="mut"></div></details>
 </div>
-<div class="card"><h3>模型設定（預設本地，變更自動套用）</h3>
+<div class="card"><h3>模型設定（① 語音轉文字／② 文字翻譯分開看）</h3><div id="engineOverview" class="mut">載入引擎總覽中…</div>
 <p class="mut">改完欄位離開輸入框就會自動儲存並立即套用，不用重開程式；下方狀態會跟著更新。費用與隱私：雲端服務會收到你送出的文字/圖片/音訊，可能依用量收費；本地服務（Ollama/LM Studio/127.0.0.1）不離開電腦、免費。金鑰只存本機 data/config.json、遮罩顯示、匯出/匯入不含，請勿貼到聊天或公開場合。</p>
 <div id="setMsg" class="mut"></div>
-<h3>1. 本機語音辨識（STT）</h3>
+<h3>① 語音轉文字（辨識）— 本機辨識模型需下載，雲端辨識不需下載</h3><p class="mut">這裡下載的是語音辨識模型（不是翻譯模型）：把語音轉成文字。官方字幕/聊天彈幕/搜尋/純文字/圖文不需要它。</p>
 <div id="engineGuide" class="mut">載入引擎說明中…</div>
-<label>模型推薦（依來源語言，只推薦一個、只下載一個）</label>
+<label>語音辨識模型推薦（依來源語言，只推薦一個、只下載一個）</label>
 <select id="source_lang" onchange="loadRecommendation()"></select>
 <div id="recommendBox" class="mut">載入推薦中…</div>
 <div class="row"><button class="ghost" onclick="applyRecommendation()">套用這個推薦</button></div>
@@ -6714,7 +7212,7 @@ input,select,textarea{scroll-margin-bottom:45vh;font-size:16px}
 <label>whisper.cpp 執行檔路徑</label><input id="whisper_cpp_path">
 <label>whisper.cpp 模型檔路徑</label><input id="whisper_model_path">
 </details>
-<h3>模型目錄（只推薦一個完全適用）</h3>
+<h3>語音辨識模型目錄（不是翻譯模型；只推薦一個完全適用）</h3>
 <div id="modelCatalog" class="mut">載入模型目錄中…</div>
 <details><summary>進階：上下文、術語表、硬體分級、GPU 後端</summary>
 <label>上下文感知翻譯（帶前幾句）</label><select id="context_enabled"><option value="1">開啟</option><option value="0">關閉</option></select>
@@ -6724,11 +7222,11 @@ input,select,textarea{scroll-margin-bottom:45vh;font-size:16px}
 <label>GPU 後端（預設 CPU；Vulkan 需自備 whisper.cpp Vulkan 建置）</label><select id="gpu_backend"><option value="cpu">CPU（預設）</option><option value="vulkan">Vulkan（實驗，探測不到退回 CPU）</option></select>
 <div id="vulkanBox" class="mut"></div>
 </details>
-<h3>本地模型容量</h3>
+<h3>本地模型容量（語音辨識模型，不是翻譯模型）</h3>
 <div id="modelInventory" class="mut">載入容量清單中…</div>
 <div class="row"><button class="ghost" onclick="loadInventory()">重新整理容量</button></div>
 </div>
-<div class="card"><h3>2. 翻譯 / 視覺 / 辨識服務（OpenAI 相容，本地或雲端）</h3>
+<div class="card"><h3>② 文字翻譯 / 視覺 / 辨識服務（OpenAI 相容，本地或雲端；雲端翻譯不需下載模型）</h3><p class="mut">雲端翻譯（含 Index-Translate 範本）只送文字、不需下載模型；本地服務（Ollama/LM Studio）才需自行下載模型。</p>
 <p class="mut">先選供應商範本自動填端點（本地 Ollama/LM Studio 免費離線，推薦先試；雲端需金鑰、可能收費）。三個用途可分開模型：翻譯、截圖視覺 OCR（留空＝用翻譯模型）、語音辨識（不假設 chat 模型能辨識語音，Ollama/LM Studio 通常沒有辨識請留空）。模型可按「取得模型清單」挑選，也可直接手填。</p>
 <label>供應商範本</label><select id="cloud_provider" onchange="applyTemplate()">
 <option value="ollama">Ollama（本地，推薦先試）</option>
@@ -6762,7 +7260,7 @@ input,select,textarea{scroll-margin-bottom:45vh;font-size:16px}
 <p class="mut">「本機/既有」指下方既有翻譯供應商；退回時結果會明示，不會無聲切換。</p>
 </details>
 </div>
-<div class="card"><h3>3. 既有翻譯供應商（備援）</h3>
+<div class="card"><h3>② 文字翻譯備援（既有供應商；雲端不需下載，本地服務需自行下載模型）</h3>
 <label>翻譯供應商</label><select id="translate_provider">
 <option value="none">未設定</option><option value="openai">OpenAI 相容 chat 端點（Ollama/LM Studio/雲端）</option>
 <option value="libre">LibreTranslate</option></select>
@@ -7164,6 +7662,9 @@ async function loadPlan(url){const box=document.getElementById('planBox');
  box.textContent='自動檢查官方字幕軌與可用來源中…';
  try{const d=await api('/api/video/plan',{method:'POST',body:JSON.stringify({url})});
   box.innerHTML='<b>'+escapeHtml(d.plain_status)+'</b>'+
+   (d.engines?'<br>'+escapeHtml(d.engines.stt.stage)+'：'+escapeHtml(d.engines.stt.engine)+'（'+escapeHtml(d.engines.stt.download_label)+'）<br>'+escapeHtml(d.engines.translate.stage)+'：'+escapeHtml(d.engines.translate.engine)+'（'+escapeHtml(d.engines.translate.download_label)+'）':'')+
+   (d.options&&d.options.length?'<br>三選一：'+d.options.map(o=>escapeHtml(o.label)+'（'+escapeHtml(o.next_step)+'）').join('；')+
+    '<br><button class="ghost" onclick="show(\'settings\')">下載本地辨識模型／設定雲端辨識</button> <button class="ghost" onclick="show(\'components\')">元件頁下載辨識模型</button> <span>或只看官方字幕與聊天（不啟動音訊辨識）</span>':'')+
    (d.missing&&d.missing.length?'<br><span class="err">還缺：'+escapeHtml(d.missing.join('、'))+'</span>':'')}
  catch(e){box.innerHTML='<span class="err">'+escapeHtml(e.message)+'</span>；下一步：確認連結後重試，或展開其他方式。'}}
 async function uploadSubtitles(){const f=document.getElementById('subFile').files[0];
@@ -7212,7 +7713,7 @@ function connectSSE(){const es=new EventSource('/api/events'+(token?'?token='+to
    if(d.diagnostics.refine)renderRefineStatus(d.diagnostics.refine)}
   if(d.type==='status')document.getElementById('pipeStatus').textContent='狀態：'+d.status;
   if(d.type==='error')document.getElementById('pipeStatus').innerHTML='<span class="err">錯誤：'+escapeHtml(d.error)+'</span>';
-  if(d.type==='partial')document.getElementById('subText').textContent=d.text;
+  if(d.type==='partial'){pendingCue=null;clearTimeout(pendingCueTimer);document.getElementById('subText').textContent=d.text}
   if(d.type==='cue'){document.getElementById('pipeStatus').textContent='狀態：翻譯中 · 延遲約 '+(d.cue.latency||'-')+' 秒';
    const delay=(+document.getElementById('delay').value||0)*1000;
    setTimeout(()=>showCue(d.cue),Math.max(0,delay));addCue(d.cue)}
@@ -7222,17 +7723,23 @@ let currentCueIndex=-1;
 function refineTag(c){return c.refine_status==='refined'
  ?` <span class="langtag">精修</span>`:c.refine_status==='pending'
  ?` <span class="langtag">精修中…</span>`:''}
-function showCue(c){currentCueIndex=c.index;
+let lastCueShownAt=0,pendingCue=null,pendingCueTimer=null;
+function showCue(c){const now=Date.now();const wait=1200-(now-lastCueShownAt);
+ if(wait>0&&lastCueShownAt){pendingCue=c;clearTimeout(pendingCueTimer);
+  pendingCueTimer=setTimeout(()=>{if(pendingCue){const p=pendingCue;pendingCue=null;showCueNow(p)}},wait);return}
+ showCueNow(c)}
+function showCueNow(c){currentCueIndex=c.index;lastCueShownAt=Date.now();
  const bi=document.getElementById('bilingual').value==='1';
- document.getElementById('subText').innerHTML=escapeHtml(c.translated||c.source)+refineTag(c)+
-  (bi&&c.translated&&c.source!==c.translated?`<span class="src">${escapeHtml(c.source)}</span>`:'')}
-function cueHtml(c){const fast=(c.refine_status==='refined'&&c.fast_translated&&c.fast_translated!==c.translated)
-  ?`<div class="mut">快速譯文：${escapeHtml(c.fast_translated)}</div>`:'';
+ const src=c.source_display||c.source||'';
+ document.getElementById('subText').innerHTML=escapeHtml(c.translated||src)+refineTag(c)+
+  (bi&&c.translated&&src!==c.translated?`<span class="src">${escapeHtml(src)}</span>`:'')}
+function cueHtml(c){const fast=(c.refine_status==='refined'&&(c.fast_translated_full||c.fast_translated)&&(c.fast_translated_full||c.fast_translated)!==(c.translated_full||c.translated))
+  ?`<div class="mut">快速譯文：${escapeHtml(c.fast_translated_full||c.fast_translated)}</div>`:'';
  const engine=c.refine_engine?` · ${escapeHtml(c.refine_engine)}`
   :c.refine_status==='pending'?' · 精修中（快速譯文先顯示）'
   :c.refine_status==='kept_fast'?' · 保留快速譯文':'';
- return `<div class="t">${c.start.toFixed(0)}s · 延遲約 ${c.latency||'-'}s${engine}</div>
- <div>${escapeHtml(c.translated||'')}${refineTag(c)}</div>${fast}<div class="mut">原文：${escapeHtml(c.source||'')}</div>`}
+ return `<div class="t">${c.start.toFixed(0)}s · 延遲約 ${c.latency||'-'}s${engine}${c.segment_reason?' · 斷句：'+escapeHtml(c.segment_reason):''}</div>
+ <div>${escapeHtml(c.translated_full||c.translated||'')}${refineTag(c)}</div>${fast}<div class="mut">原文：${escapeHtml(c.source||'')}</div>`}
 function addCue(c){let el=document.getElementById('cue-'+c.index);
  if(!el){el=document.createElement('div');el.className='cue';el.id='cue-'+c.index;
   document.getElementById('transcript').appendChild(el)}
@@ -7253,14 +7760,14 @@ async function loadComponents(){const c=await api('/api/components');
  const row=(n,v,extra='')=>`<div class="cue"><b>${n}</b>：${v.found?'<span class="ok">已就緒</span>':'<span class="err">未安裝</span>'}
   <span class="mut">${escapeHtml(v.version||v.path||'')} ${extra}</span></div>`;
  document.getElementById('compList').innerHTML=
-  row('yt-dlp（搜尋/抓音訊）',c.yt_dlp)+row('ffmpeg（音訊切塊）',c.ffmpeg,escapeHtml((c.ffmpeg&&c.ffmpeg.notice)||''))+
+  row('yt-dlp（串流擷取元件：搜尋/抓公開音訊，不是翻譯模型）',c.yt_dlp)+row('ffmpeg（串流擷取元件：音訊切塊，不是翻譯模型）',c.ffmpeg,escapeHtml((c.ffmpeg&&c.ffmpeg.notice)||''))+
   row('Edge/Chrome（無頭搜尋備援）',c.browser,c.browser.name||'')+
-  row('faster-whisper（本機 STT）',c.faster_whisper)+row('whisper.cpp',c.whisper_cpp)+
-  row('tesseract OCR（截圖辨識，需語言包）',c.tesseract||{found:false},c.tesseract?('語言包：'+c.tesseract.packs_label):'')+
+  row('faster-whisper（① 語音辨識引擎，模型需下載）',c.faster_whisper)+row('whisper.cpp（① 語音辨識引擎）',c.whisper_cpp)+
+  row('tesseract OCR（OCR 語言包：截圖文字辨識，不是翻譯模型）',c.tesseract||{found:false},c.tesseract?('語言包：'+c.tesseract.packs_label):'')+
   `<div class="mut">STT 供應商：${c.stt_provider} · 翻譯供應商：${c.translate_provider} · 自備 CDP：${c.cdp_endpoint||'未設定'}</div>`;
  const b=c.breeze||{};
  document.getElementById('breezeInfo').innerHTML=
-  `狀態：${b.downloaded?'<span class="ok">已下載</span>':'<span class="err">未下載</span>'} · ${escapeHtml(b.model_label||'')}（${escapeHtml(b.size_label||'')}）<br>`+
+  `狀態：${b.downloaded?'<span class="ok">已下載</span>':'<span class="err">未下載</span>'} · ${escapeHtml(b.model_label||'')}（語音辨識模型，不是翻譯模型；${escapeHtml(b.size_label||'')}；用途台灣華語辨識）<br>`+
   `原始模型：${escapeHtml(b.upstream||'')}（聯發科研究院，${escapeHtml(b.license||'')}）· CT2 轉換版來源：Hugging Face ${escapeHtml(b.repo||'')}<br>`+
   `${escapeHtml(b.note||'')}<br>存放：${escapeHtml(b.path||'')}`;
  if(b.download&&(b.download.running||b.download.error||b.download.message)){
@@ -7403,7 +7910,7 @@ function renderFeatureStatus(f){featureStatus=f;
  if(vb&&f.vulkan)vb.textContent='實際後端：'+f.vulkan.actual_backend+'。'+f.vulkan.note;
  const mc=document.getElementById('modelCatalog');
  if(mc&&f.model_catalog)mc.innerHTML=f.model_catalog.map(m=>
-  `<div class="cue"><b>${escapeHtml(m.label)}</b> · ${escapeHtml(m.size_label)} · ${escapeHtml(m.backend)}<br>`+
+  `<div class="cue"><b>${escapeHtml(m.label)}</b>（語音辨識模型，不是翻譯模型） · ${escapeHtml(m.size_label)} · ${escapeHtml(m.backend)}<br>`+
   `<span class="mut">語系：${escapeHtml(m.languages.join('、'))}；授權：${escapeHtml(m.license)}；`+
   `${m.downloaded?'已下載':m.downloaded===false?'未下載':'免下載'}${m.in_use?'；使用中':''}<br>${escapeHtml(m.download)}`+
   (m.next_step?'<br>'+escapeHtml(m.next_step):'')+'</span>'+
@@ -7411,6 +7918,11 @@ function renderFeatureStatus(f){featureStatus=f;
   '</div>').join('');
  const cl=document.getElementById('changelogBox');
  if(cl&&f.changelog)cl.innerHTML=f.changelog.map(c=>`<div class="cue"><b>v${escapeHtml(c.version)}</b> ${escapeHtml(c.date)}<br>${c.items.map(escapeHtml).join('<br>')}</div>`).join('');
+ const eo=document.getElementById('engineOverview');
+ if(eo&&f.engines){const e=f.engines;
+  eo.innerHTML=`<div class="cue"><b>${escapeHtml(e.stt.stage)}</b>：${escapeHtml(e.stt.engine)}<br><span class="mut">${escapeHtml(e.stt.download_label)}</span></div>`
+  +`<div class="cue"><b>${escapeHtml(e.translate.stage)}</b>：${escapeHtml(e.translate.engine)}<br><span class="mut">${escapeHtml(e.translate.download_label)}</span></div>`
+  +e.components.map(c=>`<div class="mut">${escapeHtml(c.name)}：${escapeHtml(c.purpose)}</div>`).join('')}
  const eg=document.getElementById('engineGuide');
  if(eg&&f.stt_engines)eg.innerHTML=f.stt_engines.map(e=>
   `<div class="cue"><b>${escapeHtml(e.label)}</b><br>${escapeHtml(e.why)}</div>`).join('');
@@ -7419,7 +7931,7 @@ function renderFeatureStatus(f){featureStatus=f;
  document.getElementById('featureStatus').textContent=
   `${stt} · ${tr} · OCR 推薦路線：${f.ocr.recommended_route==='cloud'?'雲端視覺模型':'本機 tesseract'}`+
   (f.stt.configured&&f.translate.configured?'':'。未設定項目點進功能會告訴你下一步，不會假裝可用。');
- document.getElementById('entryVideoStatus').textContent=f.stt.configured&&f.translate.configured?'狀態：可開始（還需 yt-dlp/ffmpeg 元件）':'狀態：還缺設定，點進去看下一步';
+ document.getElementById('entryVideoStatus').textContent=f.stt.configured&&f.translate.configured?'狀態：可開始（無官方字幕時還需 yt-dlp/ffmpeg 串流擷取元件）':(f.translate.configured?'狀態：② 文字翻譯已設定（雲端不需下載）；官方字幕/聊天可用，無官方字幕需選本地辨識下載或雲端辨識':'狀態：還缺設定，點進去看下一步');
  document.getElementById('entryDialogStatus').textContent=f.stt.configured?'狀態：錄音與文字都可用':'狀態：文字可用；錄音需先設定 STT';
  document.getElementById('entryVoiceStatus').textContent=f.stt.configured?'狀態：可錄音':'狀態：需先設定 STT';
  document.getElementById('entryScreenStatus').textContent='狀態：貼文字可用；OCR 推薦 '+(f.ocr.recommended_route==='cloud'?'雲端視覺':'本機 tesseract');
@@ -8019,6 +8531,32 @@ def make_handler(app):
                     return self._json({"ok": False, "error": f"語音辨識失敗：{e}",
                                        "diagnostics": EXT_DIAG.snapshot()}, 502)
             ms = int((time.time() - t0) * 1000)
+            # v1.6.8 斷句：插件帶 segment_session 時碎片先合併，partial 先回
+            # 原文（不加句點、不送翻譯），定稿才翻譯；未帶者維持整塊定稿。
+            seg_info = body.get("segment") or {}
+            segmenter = None
+            if seg_info.get("session"):
+                segmenter = ext_segmenter(str(seg_info["session"])[:64])
+                now_s = time.time()
+                emitted = segmenter.feed(
+                    text, start=now_s - float(seg_info.get("duration_s") or 5),
+                    end=now_s,
+                    pause_after=seg_info.get("pause_after_s"),
+                    final=bool(seg_info.get("final")))
+                EXT_DIAG.update(**segmenter.diagnostics())
+                if not emitted:
+                    return self._json({
+                        "ok": True, "partial": True,
+                        "text": segmenter.partial, "partial_text": segmenter.partial,
+                        "translated": "", "translation": "",
+                        "language": lang or "", "target_lang": cfg["target_lang"],
+                        "segment": segmenter.diagnostics(),
+                        "note": "未完句碎片已合併等待下一塊（partial 原文先顯示）",
+                        "diagnostics": EXT_DIAG.snapshot(), "ms": ms})
+                text = " ".join(d["text"] for d in emitted)
+                seg_reason = emitted[-1]["reason"]
+            else:
+                seg_reason = "整塊定稿"
             if not text:
                 return self._json({"ok": True, "text": "", "translated": "", "translation": "",
                                    "language": lang or "", "target_lang": cfg["target_lang"],
@@ -8036,6 +8574,9 @@ def make_handler(app):
                                    "diagnostics": EXT_DIAG.snapshot()}, 502)
             if not translated: return self._json({"error": "翻譯供應商回傳空譯文", "text": text}, 502)
             return self._json({"ok": True, "text": text, "translated": translated,
+                               "translated_display": strip_terminal_period(translated),
+                               "segment_reason": seg_reason,
+                               "segment": segmenter.diagnostics() if segmenter else None,
                                "translation": translated, "language": lang or cfg["source_lang"],
                                "target_lang": cfg["target_lang"], "source_lang": cfg["source_lang"],
                                "stt_provider": cfg.get("stt_provider"),
@@ -8656,11 +9197,15 @@ def make_handler(app):
                     if not valid_url(url) and not extract_bilibili_input(url):
                         return self._json({"error": "連結格式不正確：請貼公開直播連結"}, 400)
                     plan = recommend_subtitle_source(url, cfg)
-                    if plan["recommended"]["kind"] == "official" and \
-                            plan.get("bilibili"):
+                    if plan["recommended"]["kind"] == "official":
+                        # 官方字幕路徑不被本地辨識模型/擷取元件下載提示擋
                         plan["missing"] = [] if translate_available(cfg) \
-                            else ["翻譯供應商（設定頁選擇並填寫；官方字幕"
-                                  "軌已取得，設定後即可翻譯）"]
+                            else ["② 文字翻譯供應商（設定頁選擇並填寫；"
+                                  "雲端翻譯不需下載模型，官方字幕軌已取得，"
+                                  "設定後即可翻譯）"]
+                    elif plan["recommended"]["kind"] == "choose":
+                        plan["missing"] = [m for m in provider_readiness(cfg)
+                                           if "文字翻譯" in m]
                     else:
                         plan["missing"] = provider_readiness(cfg)
                     plan["plain_status"] = (f"推薦來源：{plan['recommended']['label']}。"

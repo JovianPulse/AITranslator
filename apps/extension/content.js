@@ -1,6 +1,7 @@
 // 愛翻譯（AI 翻譯） — content script（YouTube / Twitch / Bilibili）
 // 來源優先序：1) 頁面既有字幕 DOM 文字 → 翻譯；2) 無字幕且模式 auto →
-// video.captureStream() 擷取播放音訊，MediaRecorder 每約 5 秒切塊送後端辨識+翻譯。
+// video.captureStream() 擷取播放音訊，MediaRecorder 以停頓切塊（最短約 2 秒、
+// 靜音約 0.8 秒切、最大約 7 秒）送後端辨識+翻譯；碎片由後端/背景合併定稿。
 // 只處理使用者正在播放的公開影片；不自動化登入、不繞 DRM/付費牆、不讀帳號資料。
 "use strict";
 (function () {
@@ -23,6 +24,19 @@
   let recorder = null, recording = false, chunkTimer = null, translating = false;
   let pendingCaption = "", inFlightChunks = 0, chunkSeq = 0, shownSeq = 0;
   let audioCtx = null, analyser = null, rmsTimer = null, recordStartedAt = 0;
+  let segmentSession = "", chunkStartedAt = 0, lastSpeechAt = 0, chunkHadSpeech = false;
+  let pendingFinal = false, lastShownAt = 0, pendingLines = null, pendingLinesTimer = null;
+  function stripTerminalPeriod(text) {
+    const t = String(text || "").replace(/\s+$/, "");
+    if (!t) return t;
+    if (/[。．]$/.test(t)) return t.slice(0, -1).replace(/\s+$/, "");
+    if (t.endsWith(".") && !t.endsWith("...")) {
+      if (/\d\.\d$/.test(t) || /(?:^|\s)(?:[A-Za-z]\.){2,}$/.test(t) ||
+          /\b[A-Za-z]\.$/.test(t)) return t;
+      return t.slice(0, -1).replace(/\s+$/, "");
+    }
+    return t;
+  }
   // 共用診斷欄位（與 App/本地版同名同文案）
   const diag = {
     capture_rms: 0, capture_rms_max: 0, captured_seconds: 0, speech_seconds: 0,
@@ -30,7 +44,9 @@
     last_chars: 0, total_chars: 0, last_segments: 0,
     stt_status: "未啟動", translate_status: "未啟動", model_status: "未啟動",
     last_error: "", translate_timeouts: 0, stt_timeouts: 0,
-    last_latency_ms: 0, last_latency_s: 0
+    last_latency_ms: 0, last_latency_s: 0,
+    segment_reason: "", segment_wait_s: 0, segments_merged: 0,
+    s2t_detected: 0, s2t_retries: 0, s2t_residual: 0
   };
   function diagSummary() {
     return "診斷｜擷取音量 RMS " + diag.capture_rms + "（最高 " + diag.capture_rms_max + "）" +
@@ -40,13 +56,19 @@
       "｜STT：" + diag.stt_status + "｜翻譯：" + diag.translate_status +
       "｜延遲約 " + diag.last_latency_s + " 秒" +
       "｜翻譯逾時跳句 " + diag.translate_timeouts + " 次｜辨識逾時 " + diag.stt_timeouts + " 次" +
+      (diag.segment_reason ? "｜斷句：" + diag.segment_reason + "（等待約 " + diag.segment_wait_s +
+        " 秒、合併碎片 " + diag.segments_merged + "）" : "") +
+      (diag.s2t_detected ? "｜簡體殘留偵測 " + diag.s2t_detected + "、重試 " + diag.s2t_retries +
+        "、仍殘留 " + diag.s2t_residual : "") +
       "｜最近錯誤：" + (diag.last_error || "無");
   }
   function mergeDiag(d) {
     if (!d) return;
     for (const k of ["chunks_sent","last_chars","total_chars","last_segments",
                      "translate_timeouts","stt_timeouts","last_latency_ms","last_latency_s",
-                     "stt_status","translate_status","model_status"]) {
+                     "stt_status","translate_status","model_status",
+                     "segment_reason","segment_wait_s","segments_merged",
+                     "s2t_detected","s2t_retries","s2t_residual"]) {
       if (d[k] != null) diag[k] = d[k];
     }
     if (d.last_error) diag.last_error = d.last_error;
@@ -169,7 +191,7 @@
           e.refined = res.refined; e.status = res.status || "refined";
           // 只替換對應句：仍是目前顯示句才換字（同元素，不跳動）；已過句只更新歷史
           if (currentEntryId === e.id) {
-            lineTrans.textContent = e.refined;
+            lineTrans.textContent = stripTerminalPeriod(e.refined);
             setStatus("✓精修（Index，經本地版代理）・快速軌引擎 " + e.engine + "｜" + diagSummary());
           }
         } else {
@@ -191,8 +213,23 @@
 
   function setStatus(t) { if (statusEl) statusEl.textContent = t; }
   function showLines(orig, trans) {
-    if (lineOrig) lineOrig.textContent = orig || "";
-    if (lineTrans) lineTrans.textContent = trans || "";
+    // 顯示去強制句尾句點（歷史/逐字稿保留完整標點）；最短停留約 1.2 秒，
+    // 只保留最新一句待顯示，不排隊落後。
+    const now = Date.now(), wait = 1200 - (now - lastShownAt);
+    if (wait > 0 && lastShownAt && trans) {
+      pendingLines = [orig, trans];
+      clearTimeout(pendingLinesTimer);
+      pendingLinesTimer = setTimeout(() => {
+        if (pendingLines) { const p = pendingLines; pendingLines = null; showLinesNow(p[0], p[1]); }
+      }, wait);
+      return;
+    }
+    showLinesNow(orig, trans);
+  }
+  function showLinesNow(orig, trans) {
+    lastShownAt = Date.now();
+    if (lineOrig) lineOrig.textContent = stripTerminalPeriod(orig || "");
+    if (lineTrans) lineTrans.textContent = stripTerminalPeriod(trans || "");
   }
 
   async function translateCaption(text) {
@@ -262,8 +299,9 @@
     });
   }
 
-  async function sendChunk(blob) {
-    if (!blob || blob.size < 2000) { diag.chunks_skipped_silence += 1; return; }
+  async function sendChunk(blob, meta) {
+    meta = meta || {};
+    if (!blob || blob.size < 2000 || meta.silence) { diag.chunks_skipped_silence += 1; return; }
     if (inFlightChunks >= 2) {  // 平行上限 2 塊，落後就丟塊保延遲並計次
       diag.chunks_dropped += 1;
       setStatus("辨識落後已丟棄音訊塊保延遲｜" + diagSummary());
@@ -273,10 +311,17 @@
     inFlightChunks += 1;
     try {
       const b64 = await blobToBase64(blob);
-      const r = await send({ type: "transcribe", audioBase64: b64, mime: blob.type || "audio/webm" });
+      const r = await send({ type: "transcribe", audioBase64: b64, mime: blob.type || "audio/webm",
+        segment: { session: segmentSession, duration_s: meta.duration_s || 5,
+                   pause_after_s: meta.pause_after_s, final: !!meta.final } });
       mergeDiag(r.diagnostics);
       if (r.ok) {
-        if (r.text && seq >= shownSeq) { shownSeq = seq; addEntry(r.text, r.translated, r.backend, "asr"); }
+        if (r.partial && r.text && seq >= shownSeq) {
+          // partial 原文先顯示（不加句點），定稿句回來替換
+          shownSeq = seq; pendingLines = null; clearTimeout(pendingLinesTimer);
+          showLinesNow(r.text, "");
+          setStatus("未完句合併中（partial 原文先顯示，定稿後替換）｜" + diagSummary());
+        } else if (r.text && seq >= shownSeq) { shownSeq = seq; addEntry(r.text, r.translated, r.backend, "asr"); }
         diag.last_latency_ms = r.ms; diag.last_latency_s = Math.round(r.ms / 100) / 10;
         setStatus("音訊辨識翻譯・後端 " + r.backend + "・延遲約 " + diag.last_latency_s + " 秒" +
                   (r.text ? "" : "（本塊回傳 0 字）") + "｜" + diagSummary());
@@ -303,8 +348,8 @@
         diag.capture_rms = rms;
         diag.capture_rms_max = Math.max(diag.capture_rms_max, rms);
         diag.captured_seconds = (Date.now() - recordStartedAt) / 1000;
-        if (rms > 300) diag.speech_seconds += 0.5;
-      }, 500);
+        if (rms > 350) { diag.speech_seconds += 0.25; lastSpeechAt = Date.now(); chunkHadSpeech = true; }
+      }, 250);
     } catch (e) {
       diag.last_error = "音量量測不可用：" + e.message;
     }
@@ -332,26 +377,43 @@
       return;
     }
     recording = true;
+    segmentSession = "ext-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8);
     recordStartedAt = Date.now();
     diag.stt_status = diag.model_status = "擷取音訊辨識中";
     startRmsMeter(audioOnly);
-    setStatus((isBilibili ? "Bilibili 無官方字幕，改擷取播放音訊辨識中" : "無字幕軌，改擷取播放音訊辨識中") + "（每約 5 秒一塊，平行處理）…｜" + diagSummary());
-    recorder.ondataavailable = (ev) => { if (ev.data && ev.data.size) sendChunk(ev.data); };
+    setStatus((isBilibili ? "Bilibili 無官方字幕，改擷取播放音訊辨識中" : "無字幕軌，改擷取播放音訊辨識中") + "（停頓約 0.8 秒切句、最大累積約 7 秒，碎片合併定稿）…｜" + diagSummary());
+    let chunkMeta = null;
+    recorder.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size) sendChunk(ev.data, chunkMeta || {});
+      chunkMeta = null;
+    };
     recorder.onerror = (ev) => setStatus("錄音錯誤：" + (ev.error && ev.error.message || "未知"));
-    // 每 5 秒停一次再重啟，確保每塊是完整可解碼的檔案
+    // 停頓切塊：最短約 2 秒、有語音且靜音約 0.8 秒切、最大約 7 秒上限；
+    // 每塊停錄再重啟，確保是完整可解碼的檔案。
     const cycle = () => {
       if (!recording) return;
+      chunkStartedAt = Date.now(); lastSpeechAt = 0; chunkHadSpeech = false;
       try { recorder.start(); } catch (e) { setStatus("錄音啟動失敗：" + e.message); recording = false; return; }
-      chunkTimer = setTimeout(() => {
+      const check = () => {
         if (!recording) return;
+        const now = Date.now(), dur = now - chunkStartedAt;
+        const silence = lastSpeechAt ? now - lastSpeechAt : dur;
+        const cut = dur >= 7000 || (dur >= 2000 && chunkHadSpeech && silence >= 800);
+        if (!cut) { chunkTimer = setTimeout(check, 250); return; }
+        chunkMeta = { duration_s: Math.round(dur / 100) / 10,
+          pause_after_s: chunkHadSpeech ? Math.round(silence / 100) / 10 : null,
+          silence: !chunkHadSpeech, final: pendingFinal };
+        pendingFinal = false;
         try { recorder.stop(); } catch (e) { /* ignore */ }
         setTimeout(cycle, 50);
-      }, 5000);
+      };
+      chunkTimer = setTimeout(check, 250);
     };
     cycle();
   }
 
   function stopRecording() {
+    pendingFinal = true;  // 最後一塊定稿，合併中的碎片一起送出
     recording = false;
     if (chunkTimer) clearTimeout(chunkTimer);
     if (rmsTimer) { clearInterval(rmsTimer); rmsTimer = null; }

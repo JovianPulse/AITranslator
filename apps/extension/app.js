@@ -29,7 +29,7 @@ const blob=new Blob(chunks,{type:recorder.mimeType||"audio/webm"});recorder=null
 $("voiceStatus").textContent="辨識與翻譯中…";
 const b64=await new Promise((res)=>{const r=new FileReader();r.onload=()=>res(String(r.result).split(",")[1]);r.readAsDataURL(blob);});
 const src=side==="A"?$("langA").value:$("langB").value;const dst=side==="A"?$("langB").value:$("langA").value;
-const r=await send({type:"transcribe",audioBase64:b64,mime:blob.type,sourceLang:src,targetLang:dst});
+const r=await send({type:"transcribe",audioBase64:b64,mime:blob.type,sourceLang:src,targetLang:dst,segment:{session:"voice-"+Date.now(),final:true}});
 const out=$(side==="A"?"outA":"outB");
 if(r&&r.ok){out.textContent=(r.text||"（沒聽清楚）")+"\n→ "+(r.translated||"");$("voiceStatus").textContent="完成（後端 "+r.backend+"，約 "+(r.ms/1000).toFixed(1)+" 秒）。";
 if($("tts").checked&&r.translated&&window.speechSynthesis){const u=new SpeechSynthesisUtterance(r.translated);u.lang=dst;speechSynthesis.speak(u);}}
