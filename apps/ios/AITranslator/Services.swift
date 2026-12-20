@@ -163,10 +163,11 @@ public struct SentenceSegmenter {
     public private(set) var finalized: [String] = []
     public init() {}
     public var partialText: String {
-        Self.join(pending, current)
+        Self.join(pending, current, stripTerminal: true)
     }
     public var displayText: String {
-        Self.join(finalized.joined(separator: " "), partialText)
+        Self.join(finalized.joined(separator: " "), partialText,
+                  stripTerminal: false)
     }
     public var diagnostic: String {
         if partialText.isEmpty { return "斷句：等待語音" }
@@ -178,15 +179,17 @@ public struct SentenceSegmenter {
         }
         return "斷句：未完句顯示中，停頓 \(Self.pauseSeconds) 秒或句末標點定稿"
     }
-    private static func join(_ a: String, _ b: String) -> String {
+    private static func join(_ a: String, _ b: String,
+                             stripTerminal: Bool) -> String {
         let x = a.trimmingCharacters(in: .whitespacesAndNewlines)
         let y = b.trimmingCharacters(in: .whitespacesAndNewlines)
         if x.isEmpty { return y }
         if y.isEmpty { return x }
         let needSpace = x.last.map { $0.isASCII && $0.isLetter } ?? false
             || (y.first.map { $0.isASCII && $0.isLetter } ?? false)
-        return SubtitlePunctuation.stripForcedTerminal(x)
-            + (needSpace ? " " : "") + y
+        let head = stripTerminal
+            ? SubtitlePunctuation.stripForcedTerminal(x) : x
+        return head + (needSpace ? " " : "") + y
     }
     private mutating func emit(_ text: String, reason: String,
                                now: Double) -> SpeechSegment {
@@ -820,25 +823,37 @@ public struct TranslationService {
         if useKey && !settings.apiKey.isEmpty {
             req.setValue("Bearer \(settings.apiKey)", forHTTPHeaderField: "Authorization")
         }
+        var systemPrompt: String
+        if let override = systemPromptOverride {
+            systemPrompt = override
+        } else if indexTemplate {
+            systemPrompt = BilibiliCore.indexPrompt(
+                purpose: purpose,
+                targetLang: target == "zh-TW"
+                    ? "zh-TW" : languageName(target),
+                glossary: settings.translationGlossary)
+        } else {
+            systemPrompt = "你是即時翻譯。把使用者給的文字翻成"
+                + languageName(target)
+                + "，只輸出譯文，不要解釋、不要加引號。"
+                + "表情符號、連結與 @提及保留原文。"
+                + "未完句不要補成完整句、不要加句尾句點（。或 .），"
+                + "保留原語氣與問號／驚嘆。"
+        }
+        if target == "zh-TW" {
+            systemPrompt += "\n" + TraditionalChinese.promptRequirement
+            if isZhRetry {
+                systemPrompt += "上一版仍有簡體字，這次逐字檢查，"
+                    + "全部改用繁體字形與台灣詞彙。"
+            }
+        }
+        systemPrompt += SentenceSegmenter.contextInstruction(
+            context: context)
         var body: [String: Any] = [
             "model": modelOverride ?? settings.model,
             "temperature": indexTemplate ? 0 : 0.2,
             "messages": [
-                ["role": "system",
-                 "content": (systemPromptOverride ?? (indexTemplate
-                     ? BilibiliCore.indexPrompt(
-                         purpose: purpose,
-                         targetLang: target,
-                         glossary: settings.translationGlossary)
-                     : "你是即時翻譯。把使用者給的文字翻成\(languageName(target))，只輸出譯文，不要解釋、不要加引號。表情符號、連結與 @提及保留原文。未完句不要補成完整句、不要加句尾句點（。或 .），保留原語氣與問號／驚嘆。"))
-                     + (target == "zh-TW"
-                         ? "\n" + TraditionalChinese.promptRequirement
-                             + (isZhRetry
-                                 ? "上一版仍有簡體字，這次逐字檢查，全部改用繁體字形與台灣詞彙。"
-                                 : "")
-                         : "")
-                     + SentenceSegmenter.contextInstruction(
-                         context: context)],
+                ["role": "system", "content": systemPrompt],
                 ["role": "user", "content": text],
             ],
         ]
@@ -1007,7 +1022,8 @@ public struct TranslationService {
                     ["role": "system",
                      "content": BilibiliCore.indexPrompt(
                          purpose: .image,
-                         targetLang: target,
+                         targetLang: target == "zh-TW"
+                             ? "zh-TW" : languageName(target),
                          glossary: settings.translationGlossary)
                          + (target == "zh-TW"
                              ? "\n" + TraditionalChinese.promptRequirement
