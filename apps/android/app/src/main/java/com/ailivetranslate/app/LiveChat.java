@@ -44,6 +44,7 @@ public final class LiveChat {
     public static final int KIND_REPLAY = 2;
     public static final int KIND_NONE = 3;
     public static final int KIND_TWITCH = 4;
+    public static final int KIND_BILIBILI = 5; // v1.6.19 Bilibili 直播彈幕唯讀
 
     public static int classify(YtInfo info) {
         if (info == null || !info.hasRenderer || info.continuation == null
@@ -57,6 +58,7 @@ public final class LiveChat {
             case KIND_REPLAY: return "直播存檔・聊天重播";
             case KIND_NONE: return "此影片沒有聊天室";
             case KIND_TWITCH: return "Twitch 直播聊天";
+            case KIND_BILIBILI: return "Bilibili 直播彈幕（唯讀）";
             default: return "聊天狀態確認中";
         }
     }
