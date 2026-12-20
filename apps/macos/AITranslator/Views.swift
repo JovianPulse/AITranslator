@@ -362,6 +362,7 @@ struct VideoView: View {
                 }
                 Text(statusText).font(.footnote)
                     .foregroundColor(.secondary)
+                BoundaryNote(text: PipelineCopy.twoStepNote(settings.backendType) + PipelineCopy.textOnlyPathsNote + "影片沒有官方字幕時，雲端翻譯無法辨識語音：下一步是啟動系統音訊字幕（ScreenCaptureKit 擷取播放聲音 → ① Apple Speech 辨識 → ② 翻譯；需螢幕錄製權限），或改看官方字幕／聊天翻譯。")
                 BoundaryNote(text: "字幕來源：系統音訊擷取（ScreenCaptureKit，需螢幕錄製權限）＋Apple Speech 本機辨識、播放器內官方字幕（CC）、聊天／彈幕翻譯。Bilibili 官方字幕軌匿名多半需主站登入才回傳，App 如實明示、不要求貼 Cookie。會員／地區／付費限制不繞過；播放器全螢幕由系統接管時無法疊加翻譯字幕。macOS 版不能直接連 Muse。")
                 SearchSection(onPick: { url in
                     linkText = url
@@ -818,7 +819,7 @@ struct ConversationView: View {
                 Text("紀錄").font(.headline)
                 List(history, id: \.self) { Text($0) }
             }
-            BoundaryNote(text: "對話翻譯用麥克風＋Apple Speech 本機辨識，譯文由設定中的後端產生；未設定後端時只顯示原文。")
+            BoundaryNote(text: PipelineCopy.twoStepNote(settings.backendType) + "未設定 ② 翻譯後端時只顯示原文。")
             Spacer()
         }
         .padding(18)
@@ -884,7 +885,7 @@ struct VoiceView: View {
             Divider()
             Text(translated.isEmpty ? "（譯文）" : translated)
                 .font(.title2.bold()).textSelection(.enabled)
-            BoundaryNote(text: "語音翻譯用麥克風＋Apple Speech 本機辨識；影片翻譯請用影片頁的系統音訊字幕，不要用麥克風收喇叭聲。")
+            BoundaryNote(text: PipelineCopy.twoStepNote(settings.backendType) + "影片翻譯請用影片頁的系統音訊字幕，不要用麥克風收喇叭聲。")
             Spacer()
         }
         .padding(18)
@@ -914,7 +915,7 @@ struct TextImageView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 Text("畫面・截圖・文字翻譯").font(.title2.bold())
-                BoundaryNote(text: "流程：圖片先以 Apple Vision 本機 OCR 辨識文字，再交翻譯後端；純文字直接翻譯、不跑 OCR。本頁不使用語音模型。")
+                BoundaryNote(text: PipelineCopy.textOnlyPathsNote + PipelineCopy.ocrNote + PipelineCopy.translationDownloadNote(settings.backendType))
                 HStack {
                     Button("選擇圖片…") { pickImage() }
                     Button("擷取全螢幕截圖") { captureScreen() }
@@ -1062,7 +1063,13 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
-            Section("翻譯後端") {
+            Section("① 語音轉文字（辨識）") {
+                BoundaryNote(text: PipelineCopy.recognitionStep)
+                BoundaryNote(text: PipelineCopy.ocrNote)
+                BoundaryNote(text: PipelineCopy.textOnlyPathsNote)
+            }
+            Section("② 文字翻譯（翻譯後端）") {
+                BoundaryNote(text: PipelineCopy.translationDownloadNote(settings.backendType))
                 Picker("後端", selection: $settings.backendType) {
                     ForEach(BackendType.allCases, id: \.self) { type in
                         Text(type.label).tag(type)
@@ -1070,11 +1077,11 @@ struct SettingsView: View {
                 }
                 Button("一鍵套用 Index-Translate 範本（免費公開 API，免申請）") {
                     settings.backendType = .indexTranslate
-                    testResult = "已套用：只設定翻譯端點與模型，不改語音辨識；文字／圖片會送 Bilibili，免費額度與限流無保證，失敗退回既有後端。不是預設，需你主動啟用。"
+                    testResult = "已套用：只設定 ② 文字翻譯的雲端端點與模型名稱，不需下載模型、不改 ① 語音辨識；文字／圖片會送 Bilibili，免費額度與限流無保證，失敗退回既有後端。不是預設，需你主動啟用。"
                 }
                 if settings.backendType == .openAICompatible {
                     TextField("端點（OpenAI 相容）", text: $settings.endpoint)
-                    TextField("模型", text: $settings.model)
+                    TextField("雲端模型名稱（只填名稱、不需下載模型）", text: $settings.model)
                     SecureField("API 金鑰（存 Keychain，遮罩）",
                                 text: $settings.apiKey)
                     Text(maskedSecret(settings.apiKey)).font(.footnote)
@@ -1120,7 +1127,7 @@ struct SettingsView: View {
                 BoundaryNote(text: "登入只用於發言與 Twitch 官方搜尋；配額與身分記在你自己的專案／帳號。Bilibili 登入不實作：官方 OAuth 非主站登入，不能解鎖字幕／會員。")
             }
             Section("關於") {
-                Text("愛翻譯（AI 翻譯）macOS v0.1.1")
+                Text("愛翻譯（AI 翻譯）macOS v0.1.2（修正雲端翻譯下載提示：分清 ① 語音轉文字與 ② 文字翻譯，雲端翻譯不需下載模型）")
                 BoundaryNote(text: "macOS 版不能直接連 Muse。系統音訊字幕需螢幕錄製權限；ad-hoc 簽章未公證，更新後權限可能需重新授權。金鑰只存 Keychain、遮罩顯示、不進匯出。")
             }
         }

@@ -39,7 +39,7 @@ public final class SystemAudioRecognizer: NSObject, ObservableObject {
         }
         recognizer = SFSpeechRecognizer(locale: Locale(identifier: localeCode))
         guard let recognizer, recognizer.isAvailable else {
-            statusText = "此語系的 Apple 語音辨識目前不可用（可能需在系統設定下載語言）。"
+            statusText = PipelineCopy.speechUnavailable
             return
         }
         do {

@@ -921,6 +921,7 @@ struct VideoView: View {
                     biliSection
                 }
                 SystemAudioSection()
+                BoundaryNote(text: PipelineCopy.twoStepNote(settings.backendType) + PipelineCopy.textOnlyPathsNote + "影片沒有官方字幕時，雲端翻譯無法辨識語音：下一步是用下方系統音訊字幕（ReplayKit 骨架擷取播放聲音 → ① Apple Speech 辨識 → ② 翻譯；需簽章真機、未驗證），或改看官方字幕／聊天翻譯。")
                 BoundaryNote(text: "影片字幕來源：下方系統音訊（ReplayKit，需簽章真 iPhone，未驗證）、播放器內官方字幕（CC）、Bilibili 官方字幕軌（匿名可取得時）、聊天翻譯、麥克風語音翻譯，或 Windows 本地版。「字幕：開/關」控制 App 翻譯字幕疊加與系統音訊譯文，隱藏時聊天不受影響；官方字幕 App 無法代切。會員限定／私人聊天讀不到，不繞 DRM、會員、付費或地區限制。WKWebView 系統全螢幕由 iOS 接管、無法疊加翻譯字幕，請用橫向 App 內畫面。")
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if !settings.hasBackend {
@@ -2723,6 +2724,7 @@ struct ConversationView: View {
             .frame(maxWidth: 640)
             .frame(maxWidth: .infinity)
             .navigationTitle("對話翻譯")
+            .safeAreaInset(edge: .bottom) { BoundaryNote(text: PipelineCopy.twoStepNote(settings.backendType)).padding(.horizontal) }
             .onChange(of: speech.transcript) { newValue in
                 if activeSide == 0 { textA = newValue } else { textB = newValue }
             }
@@ -2821,7 +2823,7 @@ struct VoiceView: View {
                         .font(.system(size: 72))
                         .foregroundColor(speech.isRecording ? .red : .accentColor)
                 }
-                Text(speech.isRecording ? "聆聽中…再按一次停止" : "按麥克風開始說話（Apple 語音辨識）")
+                Text(speech.isRecording ? "聆聽中…再按一次停止" : "按麥克風開始說話（① Apple Speech 語音轉文字）")
                     .font(.subheadline).foregroundColor(.secondary)
                 if let err = speech.errorMessage {
                     Text(err).font(.footnote).foregroundColor(.red)
@@ -2848,6 +2850,7 @@ struct VoiceView: View {
             .frame(maxWidth: 640)
             .frame(maxWidth: .infinity)
             .navigationTitle("語音翻譯")
+            .safeAreaInset(edge: .bottom) { BoundaryNote(text: PipelineCopy.twoStepNote(settings.backendType)).padding(.horizontal) }
         }
     }
 
@@ -2885,13 +2888,18 @@ struct TextImageView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("貼文字翻譯") {
+                Section {
+                    BoundaryNote(text: PipelineCopy.textOnlyPathsNote)
+                    BoundaryNote(text: PipelineCopy.ocrNote)
+                    BoundaryNote(text: PipelineCopy.translationDownloadNote(settings.backendType))
+                }
+                Section("貼文字翻譯（直接 ② 文字翻譯）") {
                     TextEditor(text: $inputText)
                         .frame(minHeight: 90)
                     Button("翻譯文字") { translate(inputText) }
                         .disabled(inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
-                Section("選圖 OCR 翻譯（Apple Vision）") {
+                Section("選圖 OCR 翻譯（Apple Vision，免下載）") {
                     PhotosPicker(selection: $pickerItem, matching: .images) {
                         Label("從相簿選截圖／圖片", systemImage: "photo.on.rectangle")
                     }
@@ -3064,7 +3072,13 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("翻譯後端") {
+                Section("① 語音轉文字（辨識）") {
+                    BoundaryNote(text: PipelineCopy.recognitionStep)
+                    BoundaryNote(text: PipelineCopy.ocrNote)
+                    BoundaryNote(text: PipelineCopy.textOnlyPathsNote)
+                }
+                Section("② 文字翻譯（翻譯後端）") {
+                    BoundaryNote(text: PipelineCopy.translationDownloadNote(settings.backendType))
                     Picker("後端", selection: $settings.backendType) {
                         ForEach(BackendType.allCases, id: \.self) { type in
                             Text(type.label).tag(type)
@@ -3076,12 +3090,12 @@ struct SettingsView: View {
                             .autocorrectionDisabled()
                             .textInputAutocapitalization(.never)
                             .keyboardType(.URL)
-                        TextField("模型（例 gpt-4o-mini）", text: $settings.model)
+                        TextField("雲端模型名稱（例 gpt-4o-mini，只填名稱、不需下載模型）", text: $settings.model)
                             .autocorrectionDisabled()
                             .textInputAutocapitalization(.never)
                         SecureField("API 金鑰（\(maskedSecret(settings.apiKey))）",
                                     text: $settings.apiKey)
-                        BoundaryNote(text: "金鑰只存 iPhone Keychain、遮罩顯示，不進 repo。雲端服務會收到要翻譯的文字，可能依用量收費。")
+                        BoundaryNote(text: "金鑰只存裝置 Keychain、遮罩顯示，不進 repo。雲端翻譯只翻文字、不需下載模型；雲端服務會收到要翻譯的文字，可能依用量收費。")
                     }
                     if settings.backendType == .windowsLocal {
                         TextField("Windows 本地版位址（例 http://192.168.1.10:8772）",
@@ -3102,8 +3116,8 @@ struct SettingsView: View {
                     }
                     .disabled(settings.backendType == .indexTranslate)
                     BoundaryNote(text: settings.backendType == .indexTranslate
-                        ? "免金鑰公開端點狀態：已套用。端點 \(BilibiliCore.indexTranslateBaseURL)・模型 \(BilibiliCore.indexTranslateModel)，不需申請、不填金鑰。用途：聊天／彈幕、字幕、OCR 圖文視覺翻譯（文字／圖片送 Bilibili）；不改語音辨識（STT）。"
-                        : "免金鑰公開端點狀態：未套用（不自動預設）。一鍵只設定翻譯端點與模型，不改語音辨識（STT）。")
+                        ? "免金鑰公開端點狀態：已套用。端點 \(BilibiliCore.indexTranslateBaseURL)・雲端模型 \(BilibiliCore.indexTranslateModel)，不需申請、不填金鑰、不需下載模型。用途：聊天／彈幕、字幕、OCR 圖文視覺翻譯（文字／圖片送 Bilibili）；不改 ① 語音辨識（STT）。"
+                        : "免金鑰公開端點狀態：未套用（不自動預設）。一鍵只設定 ② 文字翻譯的雲端端點與模型名稱，不需下載模型、不改 ① 語音辨識（STT）。")
                     if settings.backendType == .indexTranslate {
                         BoundaryNote(text: BilibiliCore.indexTranslateNote)
                         BoundaryNote(text: "退回用的既有後端就是上方 OpenAI 相容端點／模型或 Windows 本地版位址（有填才退回，一鍵套用不會覆寫它們）。")
@@ -3193,7 +3207,7 @@ struct SettingsView: View {
                     BoundaryNote(text: BilibiliCore.loginBoundaryNote)
                 }
                 Section("邊界與版本") {
-                    BoundaryNote(text: "愛翻譯 iOS 原型 v0.4.0（新增 Bilibili 影片／直播／番劇搜尋與官方播放器、彈幕開關、官方字幕軌翻譯同步、可選 Index-Translate 免費公開翻譯範本（非預設）。沿用 v0.3.0 ReplayKit 系統音訊骨架（真機廣播需簽章＋iPhone，未驗證）、v0.2.2 Twitch 搜尋兩層、v0.2.1 字幕開關／頁面順序、v0.2.0 聊天重播三狀態、發言三條路、免金鑰搜尋、聊天疊加）。未簽章版無法直接裝真 iPhone。")
+                    BoundaryNote(text: "愛翻譯 iOS 原型 v0.4.2（修正雲端翻譯下載提示：分清 ① 語音轉文字（Apple Speech，系統語音辨識資產不是翻譯模型）與 ② 文字翻譯（雲端翻譯不需下載模型）；Vision OCR 免下載；官方字幕／聊天／彈幕／搜尋／純文字不被辨識提示擋住。沿用 v0.4.1 雙軌精修／搜尋翻譯／彈幕草稿、v0.4.0 Bilibili／Index-Translate 範本（新增 Bilibili 影片／直播／番劇搜尋與官方播放器、彈幕開關、官方字幕軌翻譯同步、可選 Index-Translate 免費公開翻譯範本（非預設）。沿用 v0.3.0 ReplayKit 系統音訊骨架（真機廣播需簽章＋iPhone，未驗證）、v0.2.2 Twitch 搜尋兩層、v0.2.1 字幕開關／頁面順序、v0.2.0 聊天重播三狀態、發言三條路、免金鑰搜尋、聊天疊加）。未簽章版無法直接裝真 iPhone。")
                     BoundaryNote(text: "會員限定／私人聊天讀不到，不繞 DRM、會員或地區限制。")
                     BoundaryNote(text: "未簽章 IPA 無法直接裝真 iPhone，需 Apple Developer 簽章／TestFlight；本原型未真機實測（開發者沒有 iPhone），僅模擬器建置與單元測試。")
                 }

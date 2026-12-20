@@ -154,7 +154,7 @@ public final class SystemAudioService: ObservableObject {
         recognizer = SFSpeechRecognizer(
             locale: Locale(identifier: localeId(for: sourceLang)))
         guard let recognizer = recognizer, recognizer.isAvailable else {
-            statusText = "此語系的 Apple 語音辨識目前不可用（可能需下載語言）。音訊擷取狀態仍會顯示。"
+            statusText = PipelineCopy.speechUnavailable + "音訊擷取狀態仍會顯示。"
             return
         }
         let req = SFSpeechAudioBufferRecognitionRequest()

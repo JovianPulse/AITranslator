@@ -1,4 +1,6 @@
-# 愛翻譯 macOS 版 v0.1.1
+# 愛翻譯 macOS 版 v0.1.2
+
+v0.1.2 修正雲端翻譯下載提示（與 iOS v0.4.2 同步）：介面分清「① 語音轉文字（辨識）」（Apple Speech 系統服務；缺語系時下載的是系統語音辨識資產，不是翻譯模型）與「② 文字翻譯」（雲端／Index-Translate 只翻文字、不需下載模型，「模型」欄位只是雲端模型名稱）；Apple Vision OCR 免下載；官方字幕、聊天／彈幕、搜尋結果與純文字直接走 ②、不被辨識提示擋住；影片無官方字幕時明示雲端翻譯無法辨識語音、下一步為 ScreenCaptureKit 系統音訊字幕（需螢幕錄製權限）。ad-hoc 簽章、未公證。
 
 原生 SwiftUI macOS app（macOS 13+，universal binary arm64 + x86_64），
 第六版。核心邏輯複製自 `apps/ios`（BilibiliCore／ChatCore／

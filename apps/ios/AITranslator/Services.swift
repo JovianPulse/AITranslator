@@ -96,6 +96,50 @@ public enum BackendType: String, CaseIterable {
     }
 }
 
+
+// ---------- 兩步管線文案（iOS／macOS 同步，改一邊須同步另一邊） ----------
+// ① 語音轉文字（辨識）與 ② 文字翻譯是兩件事：雲端翻譯只翻文字、
+// 不需下載模型；Apple Speech 是系統辨識服務，缺語系時要下載的是
+// 系統語音辨識資產，不是翻譯模型。官方字幕／聊天／彈幕／搜尋結果／
+// 純文字不經語音辨識，不得被辨識資產提示擋住。
+public enum PipelineCopy {
+    public static let recognitionStep =
+        "① 語音轉文字（辨識）：Apple Speech 系統服務（麥克風／系統音訊）。"
+        + "某語系不可用時，系統可能需先下載該語系的系統語音辨識資產"
+        + "——那是系統辨識資產，不是翻譯模型；不影響下方 ② 文字翻譯。"
+    public static let ocrNote =
+        "圖片文字辨識：Apple Vision 本機 OCR，免下載、免模型；"
+        + "辨識出的文字再交 ② 文字翻譯。本頁不使用語音辨識。"
+    public static let textOnlyPathsNote =
+        "官方字幕、聊天／彈幕、搜尋結果與純文字已有文字，直接走"
+        + "② 文字翻譯，不經 ① 語音辨識、不需下載任何模型或辨識資產。"
+    public static let speechUnavailable =
+        "① 語音轉文字（辨識）：此語系的 Apple Speech 目前不可用，"
+        + "可能需由系統下載該語系的系統語音辨識資產（不是翻譯模型），"
+        + "或此裝置不支援。② 文字翻譯不受影響：官方字幕、聊天／彈幕、"
+        + "搜尋結果與純文字仍可直接翻譯。"
+    public static func translationDownloadNote(_ type: BackendType) -> String {
+        switch type {
+        case .none:
+            return "② 文字翻譯：尚未設定。設定雲端翻譯後只翻文字、"
+                + "不需下載模型（模型在雲端，裝置上不下載）。"
+        case .openAICompatible:
+            return "② 文字翻譯：雲端翻譯（OpenAI 相容端點），只翻文字、"
+                + "不需下載模型——「模型」欄位只是填雲端模型名稱，"
+                + "不會下載到裝置。"
+        case .indexTranslate:
+            return "② 文字翻譯：雲端翻譯（Index-Translate 範本），"
+                + "只翻文字、不需下載模型、不填金鑰；不改 ① 語音辨識。"
+        case .windowsLocal:
+            return "② 文字翻譯：Windows 本地版區網端點；本裝置不需"
+                + "下載翻譯模型（辨識／翻譯在電腦端執行）。"
+        }
+    }
+    public static func twoStepNote(_ type: BackendType) -> String {
+        recognitionStep + translationDownloadNote(type)
+    }
+}
+
 public final class SettingsStore: ObservableObject {
     @Published public var backendType: BackendType {
         didSet { UserDefaults.standard.set(backendType.rawValue, forKey: "backendType") }
@@ -275,15 +319,15 @@ public final class SettingsStore: ObservableObject {
         case .none:
             return "尚未設定翻譯後端：目前只顯示原文。請到「設定」填 OpenAI 相容端點／模型／金鑰，或 Windows 本地版區網位址。iOS 版不能直接連 Muse。"
         case .openAICompatible:
-            return hasBackend ? "翻譯後端：OpenAI 相容端點（\(model)）"
+            return hasBackend ? "翻譯後端：OpenAI 相容端點（雲端模型 \(model)，不需下載模型）"
                 : "OpenAI 相容端點尚未填完整（需要端點＋模型）：目前只顯示原文。"
         case .windowsLocal:
-            return hasBackend ? "翻譯後端：Windows 本地版區網端點"
+            return hasBackend ? "翻譯後端：Windows 本地版區網端點（本裝置不需下載翻譯模型）"
                 : "Windows 本地版位址未填：目前只顯示原文。"
         case .indexTranslate:
             return "翻譯後端：Bilibili Index-Translate 免費公開 API"
                 + "（\(BilibiliCore.indexTranslateModel)，免金鑰、非 SLA、"
-                + "文字會送 Bilibili，失敗退回既有後端）。"
+                + "文字會送 Bilibili，失敗退回既有後端；雲端翻譯不需下載模型）。"
         }
     }
 }
@@ -732,7 +776,7 @@ public final class SpeechRecognizer: ObservableObject {
         }
         recognizer = SFSpeechRecognizer(locale: Locale(identifier: localeId))
         guard let recognizer = recognizer, recognizer.isAvailable else {
-            errorMessage = "此語系的 Apple 語音辨識目前不可用（可能需下載語言或裝置不支援）。"
+            errorMessage = PipelineCopy.speechUnavailable
             return
         }
         requestPermissions { [weak self] ok in
