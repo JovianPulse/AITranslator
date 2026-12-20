@@ -94,8 +94,11 @@ final class SubtitlePipeline {
                 current = "";
                 // 定稿段尾完整句（標點結尾且非連接詞）直接定稿；
                 // 否則留待停頓/合併，不強制成句。
+                String stripped = SubtitlePunctuation
+                        .stripForcedTerminal(pending);
                 if (endsWithSentencePunctuation(pending)
-                        && !endsWithContinuation(pending)) {
+                        && !endsWithContinuation(stripped)
+                        && !isShortFragment(stripped)) {
                     while ((split = splitFirstSentence(pending)) != null) {
                         out.add(emit(split[0], "句末標點", now));
                         pending = split[1];
