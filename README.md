@@ -11,9 +11,9 @@
 | Windows 本地版 | `apps/windows/` | v1.6.7 preview：Bilibili 搜尋/官方播放器/官方字幕檢查/本地 ASR＋Index-Translate 一鍵範本＋插件代理＋雙軌精修＋搜尋結果翻譯＋直播彈幕翻譯/發言草稿；v1.6.2：同步 Android v1.6.14（字幕隱藏開關播放器左上＋下方同步、記住偏好、本頁全螢幕可切、聊天不受影響，YouTube iframe 全螢幕無法疊加明講；順序重排連結→播放器首屏→開始/字幕控制→聊天→搜尋預設收合；觸控≥48px/橫向並排/大螢幕限寬）；v1.6.1：同步 Android v1.6.12/v1.6.13（聊天重播三狀態/跟隨 seek、聊天介面改善、發言複製兩路＋登入未內建明講、免金鑰搜尋下一頁、全螢幕聊天疊加）；v1.6.0 YouTube＋Twitch 公開直播聊天室翻譯；v1.5.0 四入口、本地/雲端模型設定、yt-dlp/ffmpeg 抓串流 |
 | 瀏覽器插件 | `apps/extension/` | v0.7.2：Bilibili 頁面字幕 DOM/captureStream＋popup 搜尋＋Index-Translate 範本（經 Windows 本地版代理）＋雙軌精修＋搜尋結果翻譯＋彈幕/發言草稿（XPI 未簽章）；v0.4.0：YouTube＋Twitch 公開直播聊天室翻譯；頁面字幕/captureStream 切塊送後端；本地/雲端模型設定優化（XPI 未簽章） |
 | iOS 原型 | `apps/ios/` | v0.4.1（未簽章）：Bilibili 搜尋/官方播放器/彈幕開關/ReplayKit 字幕路徑＋Index-Translate 一鍵範本＋雙軌精修＋搜尋結果翻譯＋直播彈幕唯讀/發言草稿；v0.2.2（未簽章 IPA＋模擬器包 prerelease，無法直接裝真 iPhone，需 Apple Developer 簽章／TestFlight；未真機實測、無內部音訊）：同步 Android v1.6.15（Twitch 搜尋兩層：未登入免金鑰公開目錄精確頻道/分類＋熱門與中/日/英/韓目錄首頁過濾、非全站明講零結果誠實；官方登入共用 token 走 Helix 完整搜尋，搜尋頁直接給登入引導 5 步）；v0.2.1 同步 Android v1.6.14（字幕開關播放器左上＋控制列同步、記住偏好、聊天不受影響，WKWebView 系統全螢幕無法疊加/切換明講；順序連結→播放器首屏→控制列→聊天→搜尋預設收合；觸控≥44pt/iPad 限寬）；v0.2.0 同步 Android v1.6.12 聊天重播三狀態（直播中／存檔重播跟隨進度 seek／一般影片無聊天室）＋聊天介面改善＋發言三條路（免登入複製貼上為主要方式、自建 Client ID 登入逐步引導，Google 用 iOS 類型用戶端）＋v1.6.13 免金鑰搜尋（YouTube＋Twitch、只看直播預設開、排序／下一頁／歷史）＋橫向聊天疊加（WKWebView 系統全螢幕無法疊加，橫向 App 內畫面替代）；無 Android 內部音訊擷取、無 ReplayKit，字幕靠官方字幕／聊天／麥克風／Windows 本地版；v0.1.0：四入口 SwiftUI 原型（WKWebView 官方嵌入、公開聊天翻譯、Apple Speech、Vision OCR） |
-| Muse 空間版 | `apps/space/` | space-2026.12.21.2（空間內版號）：Bilibili 搜尋（伺服器 WBI 代理）/官方嵌入/官方字幕需登入明示＋Index-Translate 一鍵範本（伺服器代連）＋雙軌精修＋搜尋結果翻譯＋彈幕面板/發言草稿；沙盒無法擷取嵌入播放器音訊 |
-| macOS 版 | `apps/macos/` | v0.1.0（ad-hoc 簽章、未公證，universal arm64+x86_64 DMG＋app.zip，macOS 13+）：原生 SwiftUI 四入口＋側邊欄/選單列、Bilibili/YouTube/Twitch 官方嵌入播放與搜尋、聊天/彈幕翻譯、ScreenCaptureKit 系統音訊字幕、Index-Translate 一鍵範本＋雙軌精修/搜尋結果翻譯/發言草稿、Vision OCR 與全螢幕擷取；CI 建置＋單元測試，未真機實測 |
-| 共用規格 | `shared/` | 待上傳：診斷欄位、字幕格式、簡繁對照 |
+| Muse 空間版 | Muse 空間（原始碼不在 repo） | space-2026.12.21.2（空間內版號）：Bilibili 搜尋（伺服器 WBI 代理）/官方嵌入/官方字幕需登入明示＋Index-Translate 一鍵範本（伺服器代連）＋雙軌精修＋搜尋結果翻譯＋彈幕面板/發言草稿；沙盒無法擷取嵌入播放器音訊 |
+| macOS 版 | `apps/macos/` | v0.1.1（ad-hoc 簽章、未公證，universal arm64+x86_64 DMG＋app.zip，macOS 13+）：原生 SwiftUI 四入口＋側邊欄/選單列、Bilibili/YouTube/Twitch 官方嵌入播放與搜尋、聊天/彈幕翻譯、ScreenCaptureKit 系統音訊字幕、Index-Translate 一鍵範本＋雙軌精修/搜尋結果翻譯/發言草稿、Vision OCR 與全螢幕擷取；CI 建置＋單元測試，未真機實測 |
+| 共用規格 | （尚未建立 `shared/`） | 待上傳：診斷欄位、字幕格式、簡繁對照 |
 
 各版共用規格、原生實作；版本以 tag 前綴區分（如 `android-v1.5.9`）。
 

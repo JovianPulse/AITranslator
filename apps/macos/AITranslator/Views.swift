@@ -5,7 +5,7 @@ import AVFoundation
 import Vision
 import UniformTypeIdentifiers
 
-// 愛翻譯 macOS v0.1.0 介面：四入口（影片 → 對話 → 語音 →
+// 愛翻譯 macOS v0.1.1 介面：四入口（影片 → 對話 → 語音 →
 // 畫面/截圖/文字）＋設定，順序與其他版一致。核心邏輯重用自 iOS 版
 // 複製的 BilibiliCore／ChatCore／SearchAuthCore／BilibiliService／
 // Services；本檔為 macOS 原生介面（側邊欄、NSViewRepresentable 播放器、
@@ -1120,7 +1120,7 @@ struct SettingsView: View {
                 BoundaryNote(text: "登入只用於發言與 Twitch 官方搜尋；配額與身分記在你自己的專案／帳號。Bilibili 登入不實作：官方 OAuth 非主站登入，不能解鎖字幕／會員。")
             }
             Section("關於") {
-                Text("愛翻譯（AI 翻譯）macOS v0.1.0")
+                Text("愛翻譯（AI 翻譯）macOS v0.1.1")
                 BoundaryNote(text: "macOS 版不能直接連 Muse。系統音訊字幕需螢幕錄製權限；ad-hoc 簽章未公證，更新後權限可能需重新授權。金鑰只存 Keychain、遮罩顯示、不進匯出。")
             }
         }

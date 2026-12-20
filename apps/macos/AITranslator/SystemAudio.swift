@@ -54,7 +54,8 @@ public final class SystemAudioRecognizer: NSObject, ObservableObject {
                                          exceptingWindows: [])
             let config = SCStreamConfiguration()
             config.capturesAudio = true
-            config.excludesCurrentProcessAudio = true
+            // 必須擷取本 App 內 WKWebView 播放的聲音，故不排除自己。
+            config.excludesCurrentProcessAudio = false
             config.sampleRate = 16000
             config.channelCount = 1
             // 只要音訊：畫面縮到最小降低負擔（仍需螢幕錄製權限）。

@@ -1,4 +1,4 @@
-# 愛翻譯 macOS 版 v0.1.0
+# 愛翻譯 macOS 版 v0.1.1
 
 原生 SwiftUI macOS app（macOS 13+，universal binary arm64 + x86_64），
 第六版。核心邏輯複製自 `apps/ios`（BilibiliCore／ChatCore／

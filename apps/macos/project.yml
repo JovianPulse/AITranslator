@@ -1,4 +1,4 @@
-# 愛翻譯 macOS v0.1.0 — XcodeGen 專案定義。
+# 愛翻譯 macOS v0.1.1 — XcodeGen 專案定義。
 # CI（macos runner）以 `xcodegen generate` 產生 AITranslator.xcodeproj
 # 後建置 universal binary（arm64 + x86_64）、ad-hoc 簽章、打包
 # .app.zip 與 .dmg；未公證（notarization 需 Apple Developer 帳號，
@@ -35,7 +35,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.ailivetranslate.mac
-        MARKETING_VERSION: "0.1.0"
+        MARKETING_VERSION: "0.1.1"
         CURRENT_PROJECT_VERSION: "1"
         SWIFT_VERSION: "5.0"
         ARCHS: "arm64 x86_64"

@@ -122,7 +122,7 @@ jobs:
             2. 本版為 **ad-hoc 簽章、未經 Apple 公證**（公證需 Apple Developer 帳號）：首次開啟若被 Gatekeeper 攔下，請在 Finder 對 App 按右鍵 →「打開」→ 再按「打開」；或到「系統設定 → 隱私權與安全性」允許開啟。
             3. 系統音訊字幕需「螢幕錄製」權限、語音／對話需麥克風與語音辨識權限；ad-hoc 簽章每次建置身分不同，更新後權限可能需重新授權。
 
-            ## 功能（v0.1.0 首版）
+            ## 功能（v0.1.1，首版 v0.1.0）
             - 影片：YouTube／Twitch／Bilibili 連結播放（WKWebView 官方嵌入，BV／av／b23／多 P／番劇 ep・ss／直播房間，含分享文字）、字幕隱藏開關、播放器優先版面、選單列常駐字幕開關。
             - 系統音訊字幕：ScreenCaptureKit 擷取系統播放音訊 → Apple Speech 本機辨識 → 翻譯疊加（需螢幕錄製權限；DRM 內容可能靜音，不繞過）。
             - 搜尋：YouTube 免金鑰 Innertube、Twitch 公開目錄＋官方登入 Helix、Bilibili WBI（影片／直播／番劇），排序／下一頁／歷史，點結果播放；搜尋結果翻譯＋原文切換、關鍵字翻簡中／日／英。

@@ -1,10 +1,10 @@
 # 愛翻譯（AI 翻譯）六版 Feature 矩陣
 
-更新：2026-12-21（macOS v0.1.0 加入，成為第六版）。
+更新：2026-12-21（macOS v0.1.1 加入，成為第六版）。
 圖例：✅ 已完成（建置／沙盒驗證）｜◐ 部分支援（見註）｜❌ 不支援（見原因）｜
 待實測 = 尚未經使用者裝置／真實帳號確認，不等於已確認可用。
 
-| 功能 | Android v1.6.19 | Space space-2026.12.21.2 | Windows v1.6.7 preview | Extension v0.7.2 | iOS v0.4.1 | macOS v0.1.0 |
+| 功能 | Android v1.6.19 | Space space-2026.12.21.2 | Windows v1.6.7 preview | Extension v0.7.2 | iOS v0.4.1 | macOS v0.1.1 |
 |---|---|---|---|---|---|---|
 | 四入口（影片→對話→語音→畫面/截圖/文字） | ✅ | ✅ | ✅ | ◐ popup 三入口＋頁面疊加 | ✅ | ✅ 側邊欄＋選單列 |
 | YouTube 播放（官方嵌入） | ✅ | ✅ | ✅ | ✅ 頁面內 | ✅ | ✅ |
@@ -28,7 +28,7 @@
 | 雲端/本地模型設定 | ✅ 金鑰遮罩 | ✅ 金鑰存伺服器 | ✅ 本機保存 | ✅ 本機保存 | ✅ Keychain | ✅ Keychain |
 | 直接連 Muse | ❌ 無公開 API | ✅ 內建翻譯（文字） | ❌ | ❌ | ❌ | ❌ |
 | 簽章狀態 | debug 簽章 prerelease | 空間內部署 | preview zip 未簽章 | XPI 未簽章 | unsigned IPA | ad-hoc 簽章、未公證 |
-| 成品位置 | GitHub Release `android-v1.6.19` 分 ABI | Muse 空間 | Release `windows-v1.6.7` | Release `extension-v0.7.2` | Release `ios-v0.4.1` | Release `macos-v0.1.0` DMG＋app.zip |
+| 成品位置 | GitHub Release `android-v1.6.19` 分 ABI | Muse 空間 | Release `windows-v1.6.7` | Release `extension-v0.7.2` | Release `ios-v0.4.1` | Release `macos-v0.1.1` DMG＋app.zip |
 
 ## 共同邊界
 

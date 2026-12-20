@@ -410,7 +410,7 @@ public enum ChatAuthCore {
     public static let googleScope =
         "https://www.googleapis.com/auth/youtube.force-ssl"
     public static let twitchScope = "user:write:chat"
-    public static let bundleId = "com.ailivetranslate.app"
+    public static let bundleId = "com.ailivetranslate.mac"
 
     public static func enc(_ s: String) -> String {
         var allowed = CharacterSet.alphanumerics

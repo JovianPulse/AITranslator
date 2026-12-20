@@ -19,9 +19,9 @@ Repo → Settings → Secrets and variables → Actions → New repository secre
 | `ANDROID_KEY_ALIAS` | 金鑰別名（例如 `aitranslator`） |
 | `ANDROID_KEY_PASSWORD` | 金鑰密碼（可與 keystore 密碼相同） |
 
-tag（`android-v*`）建置若缺這些 secrets 會直接失敗，不會再靜默產出
-debug 簽章冒充 release；一般 push 的 artifact 仍可 fallback debug 簽章，
-log 會警告，僅供測試。
+目前狀態（2026-12-21）：正式 keystore 尚未產生、四個 secrets 未設定，
+tag 建置產出 debug 簽章 prerelease 並在 Release 說明明示（使用者選定
+簽章不急）。設定 secrets 後 tag 建置改用正式簽章。
 
 ## 在 Windows 產生 keystore
 
@@ -50,9 +50,9 @@ keytool -genkeypair -v -keystore aitranslator-release.keystore `
 
 ## 第一次正式簽章安裝
 
-v1.5.13 是第一個正式簽章版。手機上現有的 CI debug 簽章版簽章不同，
-**第一次必須先解除安裝舊版再裝 v1.5.13**，設定與已下載的 Whisper／
-ML Kit 模型可能需重新設定與下載。之後每一版都用同一把 keystore，
+第一次正式簽章版推出時，手機上現有的 CI debug 簽章版簽章不同，
+**第一次必須先解除安裝舊版再裝正式版**，設定與已下載模型可能需
+重新設定與下載。之後每一版都用同一把 keystore，
 即可直接覆蓋安裝、保留資料。
 
 Actions 建置後會用 `apksigner verify --print-certs` 輸出證書 SHA-256

@@ -1,7 +1,7 @@
 import SwiftUI
 import AppKit
 
-// 愛翻譯（AI 翻譯）macOS v0.1.0 — 原生 SwiftUI。
+// 愛翻譯（AI 翻譯）macOS v0.1.1 — 原生 SwiftUI。
 // 四入口：影片 → 對話 → 語音 → 畫面/截圖/文字（順序與其他版一致）。
 // 邊界：macOS 版不能直接連 Muse；翻譯靠使用者自備 OpenAI 相容端點、
 // Windows 本地版區網端點，或選用的 Index-Translate 免費公開 API。

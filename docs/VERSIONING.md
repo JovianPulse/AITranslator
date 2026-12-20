@@ -10,7 +10,7 @@
 | Windows 本地版 | `apps/windows` | 1.6.7 preview | `windows-v1.6.7` | `AITranslator-windows-v1.6.7.zip` |
 | 瀏覽器插件 | `apps/extension` | 0.7.2 | `extension-v0.7.2` | `AITranslator-extension-v0.7.2.zip` / `.xpi`（未簽章） |
 | iOS 原型 | `apps/ios` | 0.4.1（未簽章） | `ios-v0.4.1` | `AITranslator-ios-v0.4.1-unsigned.ipa`＋模擬器 zip |
-| macOS 版 | `apps/macos` | 0.1.0（ad-hoc 簽章、未公證） | `macos-v0.1.0` | `AITranslator-macos-v0.1.0-universal.dmg`＋`.app.zip` |
+| macOS 版 | `apps/macos` | 0.1.1（ad-hoc 簽章、未公證） | `macos-v0.1.1` | `AITranslator-macos-v0.1.1-universal.dmg`＋`.app.zip` |
 | 空間版 | Muse artifact（不在 repo） | space-2026.12.21.2 | 無 tag | 空間內部署，版號顯示於空間內 |
 | 共用規格 | `shared` | spec 1.0（建議） | 不單獨發 Release | 字幕格式、診斷欄位、串流 API 協定 |
 
