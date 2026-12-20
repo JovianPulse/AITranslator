@@ -1,8 +1,16 @@
-# 愛翻譯 iOS 原型 v0.2.1
+# 愛翻譯 iOS 原型 v0.2.2
 
 SwiftUI 原型，bundle id `com.ailivetranslate.app`，繁體中文介面，
 目標語言預設繁體中文。四入口順序：**影片 → 對話 → 語音 → 畫面／截圖／文字**
-（設定為第五分頁）。v0.2.1 同步 Android v1.6.14：翻譯字幕隱藏開關
+（設定為第五分頁）。v0.2.2 同步 Android v1.6.15：Twitch 搜尋兩層
+（未登入免金鑰公開目錄備援——`searchFor` 已被 integrity check 擋下、
+真連線實測，不偽造 integrity／不冒充登入，改精確頻道 `user(login)`＋
+精確分類 `game(name)` 直播＋熱門與中／日／英／韓目錄首頁各 30 筆
+關鍵字過濾，非全站搜尋、來源明講、零結果誠實；完成官方登入後共用
+同一 token 走 Helix `search/channels` 完整搜尋可分頁，scope 只
+`user:write:chat`、搜尋不需額外 scope，token 存 Keychain、登出清除）＋
+搜尋頁直接給「Twitch 官方登入搜尋（逐步引導 5 步）」入口（未設定不用
+去發言框找）。v0.2.1 同步 Android v1.6.14：翻譯字幕隱藏開關
 （播放器左上角「字幕：開/關」＋播放器下方控制列與設定頁同步、偏好
 記住、隱藏時聊天不受影響；控制 App 翻譯字幕疊加，官方字幕在播放器
 內 CC 控制 App 無法代切，WKWebView 系統全螢幕無法疊加/切換、橫向
@@ -19,9 +27,12 @@ Swift 自行實作，不引入 NewPipeExtractor 或任何 GPL 程式碼。
 - **免金鑰搜尋直播**（影片入口，可收合）：YouTube＋Twitch 關鍵字搜尋，
   自寫最小 Innertube search 解析。只看直播預設開（`sp=EgJAAQ==`）、
   排序（相關性／收看觀看人數／最新直播優先）、下一頁、搜尋歷史，
-  點結果直接播放並連聊天（含存檔重播）。Twitch 免金鑰 GraphQL 可能被
-  integrity check 擋下，被擋明講並給平台搜尋／登入官方 Helix 備援，
-  不假裝結果；YouTube 官方 Data API 金鑰選填備援（設定頁，Keychain）。
+  點結果直接播放並連聊天（含存檔重播）。Twitch 兩層（v0.2.2）：
+  未登入免金鑰公開目錄（精確頻道／分類＋熱門與中／日／英／韓目錄
+  首頁過濾，非全站搜尋明講、零結果誠實、不支援下一頁）；搜尋頁有
+  「Twitch 官方登入搜尋（逐步引導 5 步）」入口，完成自建 Client ID＋
+  device code 官方登入後共用 token 走 Helix 完整搜尋（可分頁）。
+  YouTube 官方 Data API 金鑰選填備援（設定頁，Keychain）。
 - **影片翻譯**：貼 YouTube／Twitch 連結（含分享格式），WKWebView 官方
   嵌入播放器播放；下方聊天面板自動連公開聊天室翻譯，三種狀態明示：
   - **直播中聊天**：YouTube 自寫最小 Innertube（雙路徑取得入口後輪詢
@@ -86,6 +97,19 @@ Swift 自行實作，不引入 NewPipeExtractor 或任何 GPL 程式碼。
 - 公開聊天免登入、免金鑰。會員限定／私人／聊天關閉讀不到，面板白話
   說明；不繞 DRM、會員、登入或地區限制，不產生假訊息。
 - 權限文案齊全（Info.plist）：麥克風、語音辨識、相簿、本地網路。
+
+## 驗證狀態（v0.2.2）
+
+- 真連線驗證（2026-12-20 建置沙盒，以程式相同 headers/body）：
+  Twitch 公開目錄 `user(login:"riotgames")` 200 回 Riot Games
+  （當時未開播）；`game(name:"VALORANT")` 直播 28 edges；熱門／
+  ZH／JA／EN／KO 目錄首頁各 29–30 edges；舊 `searchFor` 仍回
+  `IntegrityCheckFailed`（故改目錄備援，不偽造 integrity）；Helix
+  `search/channels` 無 token 回 401 `OAuth token is missing`；
+  device code 端點無效 Client ID 回 400 `invalid client`
+  （登入需使用者自建 Client ID，未冒充登入驗證）。目錄／精確頻道
+  解析以 fixture 單元測試在 CI 模擬器執行；真 iPhone 登入、Helix
+  搜尋與目錄搜尋手感待真機實測（未簽章版不能裝真 iPhone）。
 
 ## 驗證狀態（v0.2.0）
 
