@@ -145,3 +145,31 @@ assertEquals("歌回", merged2.get(0));
 assertEquals(3, merged2.size());
 }
 }
+// v1.6.15 Twitch 公開目錄備援 fixture（2026-12-20 沙盒真連線結構）
+class SearchCoreTwitchDirectoryTest {
+@org.junit.Test public void parseDirectoryAndUser() throws Exception {
+String dir = "{\"data\":{\"streams\":{\"edges\":["
++ "{\"node\":{\"title\":\"新聞直播中\",\"viewersCount\":500,"
++ "\"broadcaster\":{\"login\":\"newschan\",\"displayName\":\"新聞台\"},"
++ "\"game\":{\"displayName\":\"Just Chatting\"}}},"
++ "{\"node\":{\"title\":\"Ranked\",\"viewersCount\":900,"
++ "\"broadcaster\":{\"login\":\"prochan\",\"displayName\":\"Pro\"},"
++ "\"game\":{\"displayName\":\"VALORANT\"}}}]}}}";
+org.junit.Assert.assertEquals(1,
+SearchCore.parseTwitchDirectory(new JSONObject(dir), "新聞").results.size());
+org.junit.Assert.assertEquals(2,
+SearchCore.parseTwitchDirectory(new JSONObject(dir), null).results.size());
+String game = "{\"data\":{\"game\":{\"streams\":{\"edges\":["
++ "{\"node\":{\"title\":\"match\",\"viewersCount\":10,"
++ "\"broadcaster\":{\"login\":\"g1\",\"displayName\":\"G1\"},"
++ "\"game\":{\"displayName\":\"VALORANT\"}}}]}}}}";
+org.junit.Assert.assertEquals("g1",
+SearchCore.parseTwitchDirectory(new JSONObject(game), null).results.get(0).id);
+String user = "{\"data\":{\"user\":{\"login\":\"xqc\",\"displayName\":\"xQc\","
++ "\"stream\":null}}}";
+org.junit.Assert.assertEquals(0,
+SearchCore.parseTwitchUser(new JSONObject(user), true).results.size());
+org.junit.Assert.assertEquals(1,
+SearchCore.parseTwitchUser(new JSONObject(user), false).results.size());
+}
+}
