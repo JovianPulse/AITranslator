@@ -636,7 +636,7 @@ final class ChatCoreTests: XCTestCase {
         // iOS 類型用戶端步驟要給 Bundle ID 一鍵複製
         let bundleCopy = google.flatMap { $0.copies }
             .first { $0.label == "Bundle ID" }
-        XCTAssertEqual("com.ailivetranslate.app", bundleCopy?.value)
+        XCTAssertEqual("com.ailivetranslate.mac", bundleCopy?.value)
         XCTAssertEqual(1, google[5].input)
         XCTAssertEqual(3, google[6].input)
         let twitch = ChatAuthCore.wizardSteps(platform: "twitch")
