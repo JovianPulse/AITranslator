@@ -3628,6 +3628,12 @@ public class MainActivity extends Activity {
         searchStatus.setText("免金鑰搜尋：輸入關鍵字按搜尋，點結果直接播放並連聊天。"
                 + "只看直播預設開。");
         searchBody.addView(searchStatus);
+        Button twitchLoginBtn = btn("Twitch 官方登入搜尋（逐步引導 5 步）");
+        twitchLoginBtn.setOnClickListener(v -> openChatAuthWizard("twitch"));
+        LinearLayout.LayoutParams twLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        twLp.topMargin = dp(8); twitchLoginBtn.setLayoutParams(twLp);
+        searchBody.addView(twitchLoginBtn);
 
         searchResultsList = new LinearLayout(this);
         searchResultsList.setOrientation(LinearLayout.VERTICAL);
@@ -3922,17 +3928,51 @@ public class MainActivity extends Activity {
             }
         }
         if (cursor != null)
-            throw new Exception("免金鑰 Twitch 搜尋不支援下一頁，"
+            throw new Exception("免金鑰 Twitch 目錄搜尋不支援下一頁，"
                     + "完成登入設定後可用官方搜尋分頁");
-        // 免金鑰嘗試：公開 GraphQL searchFor。Client-Id 為 Twitch 網頁
-        // 公開識別（非使用者憑證、只讀搜尋、不用於登入發言）；
-        // 被 integrity check 擋下就明講，不假裝無結果。
-        JSONObject variables = new JSONObject().put("query", kw);
-        JSONObject body = new JSONObject()
-                .put("query", "query Search($query:String!){searchFor(userQuery:$query,"
-                        + "platform:\"web\"){channels{items{id login displayName "
-                        + "stream{id viewersCount title game{displayName}}}}}}")
-                .put("variables", variables);
+        // 免金鑰備援（v1.6.15）：searchFor 已被 integrity check 擋下
+        // （真機+沙盒實測 IntegrityCheckFailed），改公開目錄 GraphQL：
+        // 精確頻道 user(login)＋精確分類 game(name) 直播＋熱門/中文/
+        // 日文/英文/韓文目錄首頁（各 30）關鍵字過濾。非全站搜尋，
+        // 來源說明明講；完整搜尋請完成官方登入（上方引導按鈕）走 Helix。
+        // Client-Id 為 Twitch 網頁公開識別（非使用者憑證、只讀公開目錄）。
+        java.util.LinkedHashMap<String, SearchCore.Result> found =
+                new java.util.LinkedHashMap<>();
+        String loginKw = kw.toLowerCase(java.util.Locale.ROOT);
+        if (loginKw.matches("[a-z0-9_]{3,25}")) {
+            JSONObject resp = twitchGql("query($login:String!){user(login:$login)"
+                    + "{login displayName stream{title viewersCount "
+                    + "game{displayName}}}}",
+                    new JSONObject().put("login", loginKw));
+            for (SearchCore.Result r : SearchCore.parseTwitchUser(resp, liveOnly).results)
+                found.put(r.id, r);
+        }
+        JSONObject gameResp = twitchGql("query($name:String!){game(name:$name)"
+                + "{streams(first:30){edges{node{title viewersCount "
+                + "broadcaster{login displayName} game{displayName}}}}}}",
+                new JSONObject().put("name", kw));
+        for (SearchCore.Result r : SearchCore.parseTwitchDirectory(gameResp, null).results)
+            if (!found.containsKey(r.id)) found.put(r.id, r);
+        String[] dirs = {"", "ZH", "JA", "EN", "KO"};
+        for (String lang : dirs) {
+            String q = "query{streams(first:30"
+                    + (lang.isEmpty() ? "" : ",options:{languages:[" + lang + "]}")
+                    + "){edges{node{title viewersCount "
+                    + "broadcaster{login displayName} game{displayName}}}}}";
+            JSONObject resp = twitchGql(q, null);
+            for (SearchCore.Result r : SearchCore.parseTwitchDirectory(resp, kw).results)
+                if (!found.containsKey(r.id)) found.put(r.id, r);
+        }
+        SearchCore.Page page = new SearchCore.Page();
+        page.results.addAll(found.values());
+        return new Object[]{page,
+                "免金鑰公開目錄（非全站搜尋；完整搜尋請完成 Twitch 官方登入）"};
+    }
+
+    private JSONObject twitchGql(String query, JSONObject variables)
+            throws Exception {
+        JSONObject body = new JSONObject().put("query", query);
+        if (variables != null) body.put("variables", variables);
         HttpURLConnection c = open("https://gql.twitch.tv/gql", "POST", 20000);
         c.setRequestProperty("Client-Id", "kimne78kx3ncx6brgo4mv6wki5h1ko");
         c.setRequestProperty("Content-Type", "application/json");
@@ -3944,11 +3984,8 @@ public class MainActivity extends Activity {
         }
         String[] r = readHttp(c);
         if (!"200".equals(r[0]))
-            throw new Exception("Twitch 免金鑰搜尋 HTTP " + r[0]);
-        JSONObject resp = new JSONObject(r[1]);
-        if (SearchCore.twitchGqlBlocked(resp))
-            throw new Exception("Twitch 擋下免金鑰搜尋（integrity check）");
-        return new Object[]{SearchCore.parseTwitchGql(resp, liveOnly), "免金鑰 GraphQL"};
+            throw new Exception("Twitch 公開目錄 HTTP " + r[0]);
+        return new JSONObject(r[1]);
     }
 
     private void renderSearchResults() {
