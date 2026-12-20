@@ -1,0 +1,190 @@
+# 愛翻譯（AI 翻譯）（本地版）
+
+在你的 Windows 電腦上擷取**公開**直播的音訊，即時語音辨識＋AI 翻譯，字幕疊在播放器上，手機可連區網看字幕。
+Python 3.10+ 標準函式庫核心、零必裝依賴。不繞過 DRM／登入／付費牆，不自動化登入帳號，只處理公開內容。
+
+> 本地版不能直連 Muse 內建模型。即時翻譯需要你自己的本地或雲端模型（見下方供應商設定）；未設定時程式會明講缺什麼，不會產生假字幕。
+
+> v1.5.0（2026-12-19）介面/架構/運算配置優化（接續空間版同等優化，依本地版邊界實作）：影片流程改為「貼連結或搜尋 → 自動檢查官方字幕軌 → 只推薦一個來源（官方字幕／本地辨識／雲端辨識／上傳字幕檔，其他方式收合）→ 按開始翻譯」；狀態白話一句、診斷收合（延遲分段擷取/辨識/翻譯/顯示、實際後端、快取/去重）、錯誤就地顯示＋下一步、設定常用在前進階收合、版本標示與更新紀錄可見。步數對照：改前約 7 步（選功能→搜尋或貼連結→載入播放器→自己判斷字幕來源→選模式/語言→開始→展開診斷找錯誤）；改後 3 步（貼連結或搜尋→看推薦來源→開始翻譯），對話/語音/畫面文字維持免直播連結。架構：字幕來源 adapter 共用字幕事件、翻譯層與顯示層分離、MODEL_CATALOG 集中目錄、單一狀態機（未設定/下載中/就緒/運行中/降載/失敗/已停止）、設定單一真相＋版本遷移（保留金鑰與供應商選擇）、錯誤分類白話＋下一步。運算配置：上下文感知翻譯（前幾句）、術語表、小塊合併批次、重複句快取、ASR 原文標點/重複修正與去重、擷取/辨識/翻譯平行、官方字幕軌預取檢查、延遲分段量測、硬體分級（入門/主流/旗艦）自動降載。模型：新增原生 sherpa-onnx CPU ONNX 引擎，SenseVoice int8（中/英/日/韓/粵，約 239 MB）可一鍵下載（按了才下載、顯示進度）；Moonshine Base JA 與 Streaming Zipformer 八語可辨識已放入 `models/sherpa/<模型>/` 的模型，但一鍵下載來源尚未內建、介面明示缺口，日文目前仍只推薦 faster-whisper small、台灣華語 Breeze-ASR-25、英文 base、多語 small，只推薦一個完全適用模型。Vulkan 評估結論：Windows 原生 Vulkan 真實可用，但官方 whisper.cpp Windows release 未含 Vulkan 建置（需自編 `-DGGML_VULKAN=ON` 或第三方建置），本程式不自動下載第三方建置、不做假加速；僅使用者自備 whisper.cpp 且同目錄有 `ggml-vulkan.dll` 時可選 Vulkan，探測不到明示退回 CPU，預設 CPU 主線。既有 extension/space 串流端點、CORS/PNA、token 行為不變；只打包、未正式發布，Windows 真機待實測。
+>
+> v1.4.2（2026-12-19）ffmpeg 授權修正：元件頁下載改用 FFmpeg-Builds（原 BtbN）Windows x86_64 **LGPL shared** 建置（FFmpeg 9.1、約 79 MB、LGPL-3.0-or-later；無 `--enable-gpl`／`--enable-nonfree`，不含 libx264／libx265），取代舊版 gyan.dev essentials（GPLv3）。下載後除 `ffmpeg.exe`／`ffprobe.exe` 與 shared DLL 外，授權檔保留為 `tools/ffmpeg-LICENSE.txt`、建置資訊記錄在 `tools/ffmpeg-BUILD-INFO.txt`；元件頁會偵測舊 GPL 建置並提示重新下載 LGPL 版覆蓋，不自動刪除使用者檔案。新增 `THIRD_PARTY_NOTICES.md` 第三方授權總覽（ffmpeg、yt-dlp 等外部元件皆不打包在安裝包內、使用者觸發下載或自行安裝）。功能與端點不變；只打包、未正式發布。
+>
+> v1.4.1（2026-12-19）本地/雲端模型設定優化：供應商預設範本（Ollama/LM Studio 本地優先、OpenAI 相容、OpenRouter、自訂，套用只填端點與建議模型、不覆寫已填模型、金鑰自己填）；辨識/翻譯/OCR 視覺三個模型分開（視覺留空＝用翻譯模型，舊版 cloud_model 設定自動遷移）；「取得模型清單」打 /models 供下拉挑選、也可手填；進階選項逾時（5–300 秒）/重試（0–5，只重試暫時性錯誤）/溫度/串流/備援順序（預設本機/既有優先，失敗退回並明示，可改雲端優先或只用一邊）；連線測試分項回報位址/金鑰/逐用途模型。本地設定：STT 引擎推薦理由就地說明（faster-whisper/Breeze/whisper.cpp/OpenAI 相容端點）、執行緒（0＝自動）與裝置（auto/cpu/cuda）、本地服務位址測試、本地模型容量盤點（models/＋faster-whisper HF 快取＋whisper.cpp 模型檔，標示使用中與未使用刪除建議，使用中與自備路徑拒絕代刪）。設定匯出/匯入（不含金鑰、匯入保留本機金鑰、舊版平面匯出可匯入）、恢復預設（需確認、清除金鑰）、變更自動套用（離開欄位自動儲存、狀態即時一致；只設雲端時影片管線/插件就緒判定不再誤判）。四入口與既有端點不變。
+>
+> v1.4.0（2026-12-19）四功能直觀入口：首頁依序「1. 影片即時翻譯 → 2. 對話翻譯 → 3. 語音翻譯 → 4. 畫面/截圖/文字翻譯」，手機/桌機觸控友善、主要按鈕固定在底部、狀態就地提示下一步、進階設定收合。對話翻譯雙區（對方區可旋轉面對面、預設繁體中文 ↔ 日文可交換、各區錄音或打字、原文譯文大字、紀錄複製/清除）；語音翻譯大按鈕錄音→STT→翻譯；畫面/截圖/文字可貼文字翻譯，截圖 OCR 二選一推薦一條（本機 tesseract 需自行安裝＋中/日/韓/英語言包，或雲端視覺模型；**沒有內建 OCR**）。雲端 OpenAI 相容設定整合（端點/模型/金鑰遮罩只存本機、連線測試、失敗退回既有翻譯並明示、費用隱私提示）；模型推薦依來源語言只給一個、只下載一個（日文 faster-whisper small、台灣華語 Breeze-ASR-25、英文 base、多語 small）。既有影片/搜尋/串流/Breeze/空間端點不變。注意：瀏覽器麥克風通常只在 localhost 或 https 可用，區網 http 可能被封鎖，對話/語音錄音請在電腦本機（127.0.0.1）使用或改文字輸入；本地版與 App/空間版的引擎與邊界不同，不假裝相同。
+>
+> v1.3.0（2026-12-18）新增 Breeze-ASR-25（聯發科台灣華語）辨識選項：元件頁一鍵下載約 1.5GB 模型後自動套用，詳見下方「Breeze-ASR-25」。
+>
+> v1.2.0（2026-12-18）本地 Agent 字幕串流：空間版沒有公開 API，本地版不能直接呼叫空間伺服器推字幕；改由空間版頁面（瀏覽器）輪詢本地版串流顯示。協定：`GET /api/extension/stream/subtitles?since=N`（帶 `X-Lan-Token`，session_id 可選）回 `lines[{index,source,translated,latency_ms}]`、`next`、`running`、`reset`、`diagnostics`；`POST /api/extension/stream/start {url,target_lang,source_lang}` 可遠端開始。串流端點允許任意 Origin CORS＋Private Network Access（安全性靠 token，--lan 一律驗、localhost 不豁免）。「配對」頁有串流開關與步驟；配對碼為預留、目前不使用。
+>
+> v1.1.2（2026-12-18）專案改名為「愛翻譯（AI 翻譯）」，功能不變；舊名為 AI 直播自動翻譯平台。
+
+## Windows 雙擊啟動
+
+1. 安裝 Python 3.10 以上（https://www.python.org/downloads/），安裝時勾選 **Add python.exe to PATH**。
+2. 解壓縮本包，雙擊 **`start.bat`**。
+3. 瀏覽器會開啟 `http://127.0.0.1:8772`。黑色視窗不要關，關閉即停止服務。
+4. 第一次使用：到「元件」頁按一鍵下載 **yt-dlp** 與 **ffmpeg（LGPL 建置，約 79 MB）**（外部元件、安裝包不包含，按下確認才從官方來源下載到 `tools/`，ffmpeg 授權檔保留在 `tools/ffmpeg-LICENSE.txt`）；到「設定」頁選 STT 與翻譯供應商並儲存。
+5. 回首頁選功能：影片即時翻譯搜尋直播或貼連結 → 選目標語言（預設繁體中文）→ 按「開始翻譯」；或用對話/語音/畫面截圖文字翻譯（見下）。
+
+## 四個功能（v1.4.0，設定頁 v1.4.1 優化）
+
+首頁四個入口依序排列，每個入口下方就地顯示狀態（已設定/還缺什麼與下一步），不會假裝可用。
+
+1. **影片即時翻譯**：既有流程，搜尋直播或貼連結，電腦抓公開音訊辨識＋翻譯字幕。
+2. **對話翻譯**：上下兩區（上：對方、下：我），對方區可按「旋轉對方區」轉 180 度面對面看；預設繁體中文 ↔ 日文，可交換語言。各區可錄音（瀏覽器麥克風錄下上傳本程式，用你設定的 STT 辨識＋翻譯）或打字輸入，原文與譯文大字顯示；對話紀錄可複製/清除。STT 未設定時就地明示下一步，文字輸入可先用。
+3. **語音翻譯**：選我說的語言與目標語言，按大按鈕開始/停止錄音，辨識後大字顯示原文與譯文，狀態與錯誤白話提示，可複製結果。
+4. **畫面 / 截圖 / 文字翻譯**：貼文字直接翻譯；選截圖/圖片做 OCR 後翻譯，中/日/韓/英自動辨識，辨識文字可編輯修正、複製，譯文可複製。OCR 路線二選一、依現況只推薦一條：
+   - **本機 tesseract**（免費、離線、圖片不離開電腦）：本地版**沒有內建 OCR**，需自行安裝。Windows：到 UB Mannheim 的 Tesseract 官方安裝頁（github.com/UB-Mannheim/tesseract/wiki）下載安裝程式，安裝時勾選語言包繁體中文（chi_tra）、日文（jpn）、韓文（kor）、英文（eng）；安裝後重開本程式，或在設定頁進階區填 `tesseract.exe` 完整路徑。元件頁會偵測並明示已安裝的語言包。
+   - **雲端視覺模型**（OpenAI 相容）：在設定頁雲端區填端點/視覺模型/金鑰。圖片會送到你設定的服務、可能產生費用；不想安裝 tesseract 時用這條。
+   - 自動模式只走推薦的那一條，失敗會明示原因與另一條的設定步驟，不會偷偷換路（費用/隱私不同）。
+
+**麥克風邊界**：對話/語音錄音用瀏覽器麥克風，通常只在 `localhost`（127.0.0.1）或 https 可用；用區網 http（`--lan`）在手機開啟時可能被瀏覽器封鎖，畫面會白話明示，請改在電腦本機使用錄音，或用文字輸入。手機看影片字幕不受影響。
+
+**模型設定（v1.4.1）**：設定頁依序「1. 本機語音辨識 → 2. 翻譯/視覺/辨識服務 → 3. 既有翻譯供應商（備援）」，變更離開欄位自動儲存並立即套用。第 2 區先選供應商範本（Ollama `http://127.0.0.1:11434/v1`、LM Studio `http://127.0.0.1:1234/v1` 本地免費離線推薦先試；OpenAI 相容 `https://api.openai.com/v1`、OpenRouter `https://openrouter.ai/api/v1` 雲端需金鑰、可能收費；或自訂端點），範本只填端點與建議模型、不覆寫你已填的模型。翻譯、視覺 OCR（留空＝用翻譯模型）、語音辨識（例 `whisper-1`，不假設 chat 模型能辨識；Ollama/LM Studio 通常沒有辨識請留空，STT 用本地引擎）三模型分開；填了辨識模型且 STT 未選時自動用該服務辨識。模型可按「取得模型清單」（打 `/models`）下拉挑選，也可手填；「連線測試」分項回報位址/金鑰/逐用途模型是否在清單。進階選項：逾時、重試（只重試 429/5xx/連線等暫時性錯誤）、溫度、串流、備援順序（預設本機/既有優先、失敗退回雲端並明示；可改雲端優先、只用本機、只用雲端）。金鑰只存本機 `data/config.json`、遮罩顯示、匯出/匯入不含。費用與隱私：雲端會收到文字/圖片/音訊，可能依用量收費；本地服務不離開電腦。
+
+**本地設定（v1.4.1）**：STT 引擎就地說明推薦理由（faster-whisper 多語 CPU int8 通用、Breeze-ASR-25 台灣華語最佳但約 1.5GB 且 CPU 可能跟不上、whisper.cpp 免 Python 套件但需自備執行檔/模型、OpenAI 相容音訊端點免本地運算但音訊外送）；執行緒（0＝自動）傳給 faster-whisper/Breeze/whisper.cpp，裝置 auto/cpu/cuda（auto 時 faster-whisper 用 CPU int8 保守預設、Breeze 有 NVIDIA 自動用 GPU）。STT/翻譯本地服務位址可分項測試。「本地模型容量」盤點 `models/`、faster-whisper 的 Hugging Face 快取與你填的 whisper.cpp 模型檔，標示使用中與未使用刪除建議；使用中的模型與自備路徑拒絕代刪，刪除未使用模型需確認。設定可匯出/匯入（不含金鑰、匯入保留本機金鑰、舊版匯出可匯入）與恢復預設（需確認、清除金鑰）。
+
+**模型推薦（只給一個）**：設定頁依來源語言只推薦一個 STT 模型、只下載那一個：日文 → faster-whisper `small`（本地版沒有 App 的 Moonshine 日文引擎）、台灣華語 → Breeze-ASR-25、英文 → faster-whisper `base`、自動/其他語言 → `small`。按「套用這個推薦」即寫入設定，照提示完成下載/安裝即可。
+
+新增端點（本機 UI 用，區網需 token）：`GET /api/features/status`、`GET /api/recommend?source_lang=`、`POST /api/dialog/translate`、`/api/dialog/voice`、`/api/voice/translate`、`/api/text/translate`、`/api/ocr`、`/api/cloud/test`；v1.4.1 另加 `GET /api/cloud/templates`、`GET /api/models/inventory`、`POST /api/cloud/models`（/models 清單）、`/api/local/test`（本地服務分項測試）、`/api/settings/import`、`/api/settings/reset`、`/api/models/delete`。既有插件/App/空間串流端點不變。
+
+## 手機連區網看字幕
+
+1. 在電腦用 `start.bat --lan` 啟動（或在命令提示字元執行 `py -3 app.py --lan`）。
+2. 黑色視窗會顯示含 token 的區網網址，例如 `http://192.168.1.10:8772/?token=xxxx`。
+3. 手機連同一個 Wi-Fi，用瀏覽器開啟該網址。token 請勿外流；區網存取沒有 token 會被拒絕。
+4. 若連不上，請在 Windows 防火牆允許 Python 通過私人網路。
+
+## 瀏覽器插件連接（手機 Firefox／桌面瀏覽器）
+
+插件本身不能直連 Muse 或空間版內建模型；選「本地版」後端時，插件把字幕文字或播放音訊塊送到本程式，由本程式既有的 STT／翻譯供應商處理後回傳譯文。
+
+1. 電腦以區網模式啟動：`start.bat --lan`（或 `py -3 app.py --lan`）。主控台會顯示區網位址與 token，例如 `http://192.168.1.10:8772/?token=xxxx`，並印出插件要填的位址與 token。
+2. 先在本程式「設定」頁選好 STT 與翻譯供應商並儲存（見下方範例）。未設定時插件會收到明確錯誤，不會假裝成功；插件音訊不是 wav 時需要 ffmpeg 轉換，請到「元件」頁下載。
+3. 手機與電腦連同一個 Wi-Fi。開啟插件設定：後端選「本地版（Windows 區網）」，本地版位址填 `http://192.168.1.10:8772`（換成主控台顯示的 IP，不要加 `?token=`），localToken 填主控台顯示的 token，目標語言預設繁體中文，儲存後按連線測試。
+4. 在 YouTube／Twitch 頁面播放公開直播並開啟插件字幕：有字幕軌時插件送文字到 `POST /api/extension/translate`；無字幕軌時擷取播放音訊切塊送 `POST /api/extension/transcribe`（base64 JSON），本程式轉錄＋翻譯後回傳原文與譯文疊在播放器上。
+5. token 錯誤或未填會回 401 並明講；token 每次以 `--lan` 啟動都會重新產生，插件設定要跟著更新，請勿外流。若連不上，檢查同 Wi-Fi、Windows 防火牆允許 Python 私人網路、手機瀏覽器是否允許插件連區網 http 位址。
+
+桌面瀏覽器插件連同一台電腦時，可不用 `--lan`、位址填 `http://127.0.0.1:8772`、token 留空；手機插件必須用 `--lan` 與區網 IP。
+
+## App 本地版串流模式
+
+App 的「本地版串流模式」由**電腦**直接抓公開直播音訊辨識翻譯，App 只負責貼連結與顯示字幕，**不用麥克風**、不用開著喇叭收音，手機也不必擷取播放音訊。
+
+1. 電腦以區網模式啟動：`start.bat --lan`（或 `py -3 app.py --lan`）。主控台會顯示區網位址與 token，並印出 App 要填的位址與 token。
+2. 先在本程式「元件」頁下載 yt-dlp 與 ffmpeg、「設定」頁選好 STT 與翻譯供應商並儲存（見下方範例）。**缺元件或供應商時，App 開始串流會收到明確錯誤並列出缺什麼，不會假裝成功或產生假字幕**，補齊後再開始即可。
+3. 手機與電腦連同一個 Wi-Fi。開啟 App 本地版設定：位址填主控台顯示的 `http://192.168.1.10:8772`（換成你的區網 IP，不要加 `?token=`），token 填主控台顯示的 token，儲存。
+4. 在 App 貼上公開直播連結、選目標語言（預設繁體中文）後開始：電腦以 yt-dlp 取得公開音訊串流、ffmpeg 切塊、STT 辨識、翻譯供應商翻譯，App 輪詢字幕逐行顯示；按停止即結束工作階段，停止後仍可讀完已產生的字幕。
+5. 同一時間只跑一場串流翻譯：已有工作階段進行中（包含本程式網頁介面正在翻譯）時，新的開始會被拒絕並明示，請先停止目前那場。取不到公開音訊串流（會員限定、DRM 或平台限制）時 App 會顯示錯誤原因，本程式不繞過。
+6. token 錯誤或未填會回 401 並明講；token 每次以 `--lan` 啟動都會重新產生，App 設定要跟著更新，請勿外流。若連不上，檢查同 Wi-Fi、Windows 防火牆允許 Python 私人網路。
+
+串流端點（供 App 呼叫）：`POST /api/extension/stream/start`、`GET /api/extension/stream/subtitles?session_id=&since=`、`POST /api/extension/stream/stop`，`--lan` 時一律帶 `X-Lan-Token` header 驗證（localhost 也不豁免）。
+
+## 空間版連本地版 Whisper（v1.1.1，瀏覽器直連）
+
+空間版（https 頁面）可由**瀏覽器直接連**本程式的本地 Whisper／翻譯供應商，不經空間伺服器：空間版把麥克風或分頁音訊切塊送到本程式辨識＋翻譯，再把字幕顯示回空間版。
+
+1. 電腦以區網模式啟動：`start.bat --lan`（或 `py -3 app.py --lan`）。主控台會顯示區網位址與 token，並印出空間版要填的位址與 token。
+2. 先在本程式「設定」頁選好 STT（例如 faster-whisper 或 whisper.cpp，即本地 Whisper）與翻譯供應商並儲存；插件音訊不是 wav 時需要 ffmpeg，請到「元件」頁下載。未設定供應商時空間版會收到明確錯誤，不會假裝成功。
+3. 在空間版的本地版連接設定填：位址 `http://192.168.1.10:8772`（換成主控台顯示的區網 IP，不要加 `?token=`），token 填主控台顯示的 token，儲存後按連線測試（打 `GET /api/status`）。
+4. 之後空間版送音訊塊到 `POST /api/extension/transcribe`（base64 JSON）、送文字到 `POST /api/extension/translate`，都帶 `X-Lan-Token` header。
+5. **CORS／PNA**：這三個端點允許任意 Origin（反射 Origin 回 `Access-Control-Allow-Origin`）、`Access-Control-Allow-Headers` 含 `Content-Type, X-Lan-Token`、OPTIONS preflight 回 204，並回 `Access-Control-Allow-Private-Network: true` 回應 https 頁面連區網／127.0.0.1 的 Private Network Access preflight。安全性靠 token：`--lan` 時一律驗 `X-Lan-Token`、localhost 不豁免，token 錯誤回 401；token 每次啟動重新產生，請勿外流。
+6. 若連不上：檢查電腦與開空間版的裝置同 Wi-Fi、Windows 防火牆允許 Python 私人網路、位址 IP 正確；部分瀏覽器對 https 頁面連 http 區網位址仍可能跳權限詢問或攔截（混合內容／PNA 政策依瀏覽器而異），請允許本地網路存取後重試。
+
+## 搜尋（三層，免金鑰優先）
+
+1. **yt-dlp 搜尋**（已安裝時）：YouTube 關鍵字搜尋。
+2. **無頭瀏覽器備援**：自動偵測系統內建 **Edge／Chrome**，以 headless 模式抓公開搜尋頁解析（YouTube 解析 ytInitialData 含 LIVE 標記；Twitch 用渲染後頁面解析）。免額外下載。
+   - 也可自備 CDP 端點（設定頁填 `ws://127.0.0.1:9222`），例如 Lightpanda（見下）。
+3. **官方 API（可選）**：YouTube Data API 金鑰、Twitch Client ID／Secret，填在設定頁，金鑰只存本機 `data/config.json`、畫面遮罩顯示。
+
+搜尋失敗會顯示每一層的原因與備援（貼連結），不會顯示假結果。「只看直播中」預設開啟。
+
+## 元件一鍵下載
+
+「元件」頁可偵測 yt-dlp、ffmpeg、Edge/Chrome、faster-whisper、whisper.cpp 與供應商狀態。
+一鍵下載來源（按下確認才下載，顯示進度，下載後自動驗證版本）：
+
+- yt-dlp：https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe（官方 GitHub release，Unlicense）
+- ffmpeg：https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-win64-lgpl-shared-9.1.zip（FFmpeg-Builds 的 Windows x86_64 LGPL shared 建置、FFmpeg 9.1、約 79 MB；授權 LGPL-3.0-or-later，建置不含 `--enable-gpl`／`--enable-nonfree` 與 libx264／libx265。解出 `ffmpeg.exe`／`ffprobe.exe` 與 shared DLL 到 `tools/`，授權檔保留為 `tools/ffmpeg-LICENSE.txt`、建置資訊在 `tools/ffmpeg-BUILD-INFO.txt`；原始碼見 https://ffmpeg.org/download.html 與建置來源 https://github.com/FFmpeg-Builds/FFmpeg-Builds）
+
+本安裝包**不包含** yt-dlp／ffmpeg／Lightpanda 執行檔；ffmpeg 為外部元件，本程式以子程序呼叫、不連結其函式庫。v1.4.1 以前下載的 gyan.dev essentials 為 GPLv3 建置，元件頁偵測到會提示重新下載 LGPL 版覆蓋，不會自動刪除你的檔案。第三方授權總覽見 `THIRD_PARTY_NOTICES.md`。
+
+## STT／翻譯供應商設定範例
+
+### Breeze-ASR-25（聯發科，台灣華語，v1.3.0 新增）
+
+[Breeze-ASR-25](https://huggingface.co/MediaTek-Research/Breeze-ASR-25) 是聯發科研究院以 Whisper large-v2 微調的語音辨識模型，專攻**台灣華語（直接輸出繁體）＋英文＋中英混雜**，Apache-2.0 授權。本地版走 faster-whisper／CTranslate2 路線：
+
+1. 先 `pip install faster-whisper`。
+2. 到「元件」頁按「下載並套用 Breeze-ASR-25」，確認後從 Hugging Face 下載約 **1.5 GB** 模型到 `models/`（顯示進度，失敗會明講原因；可刪除重下）。下載完成會自動把 STT 供應商設為 Breeze-ASR-25。
+   - 來源說明：原始模型為官方 `MediaTek-Research/Breeze-ASR-25`；CTranslate2 int8_float16 轉換版為社群 `shdennlin/breeze-asr-25-ct2`（以 ct2-transformers-converter 自官方格式轉換，Apache-2.0）。模型**不打包**在本安裝包內。
+3. 來源語言選「自動」或「繁體中文」（英文亦可）；**日文等其他語言不在 Breeze 優化/驗證範圍**，選了會被明確拒絕並提示切回一般 Whisper 模型，不會產生假字幕。
+4. 設定頁可選運算裝置：`auto`（有 NVIDIA GPU 自動使用，建議）／CPU／CUDA。large 模型在純 CPU 上可能跟不上直播（延遲上升、跳塊），診斷欄會誠實顯示延遲與逾時；建議有獨顯 GPU，或接受較高延遲。
+5. 預設 STT 不變，不會擅自改用 Breeze；你選了才下載、才套用。Breeze 已輸出繁體，目標繁體時的簡→繁轉換不會破壞既有繁體。
+
+### 全本地（免雲端金鑰）
+
+- STT：`pip install faster-whisper` 後，設定頁 STT 選「faster-whisper」，模型填 `base`（較快）或 `small`（較準，首次會下載模型）。
+  - 或下載 whisper.cpp 執行檔與 ggml 模型，設定頁選「whisper.cpp」並填兩個路徑。
+- 翻譯：安裝 Ollama（https://ollama.com），執行 `ollama pull qwen2.5:7b`；設定頁翻譯選「OpenAI 相容」，端點 `http://127.0.0.1:11434/v1`，模型 `qwen2.5:7b`，金鑰留空。
+  - LM Studio 同理：開啟本機伺服器後端點通常是 `http://127.0.0.1:1234/v1`。
+
+### 雲端（OpenAI 相容）
+
+- STT 選「OpenAI 相容」，端點 `https://api.openai.com/v1`，模型 `whisper-1`，填你的金鑰。
+- 翻譯選「OpenAI 相容」，端點同上，模型填你帳號可用的 chat 模型，填金鑰。
+- 其他 OpenAI 相容服務（OpenRouter 等）把端點與模型換成該服務的即可。
+- LibreTranslate：翻譯選「LibreTranslate」，端點填你的 LibreTranslate 伺服器網址。
+
+金鑰只存本機 `data/config.json`，設定匯出不含金鑰。請勿把金鑰貼到聊天或公開場合。
+
+## Lightpanda（可選進階元件）
+
+[Lightpanda](https://github.com/lightpanda-io/browser) 是 AGPL-3.0 授權的無頭瀏覽器，支援 CDP server。
+Windows 官方安裝需透過 **WSL2**（或 Docker），**不是必要條件**——本程式預設用系統 Edge/Chrome headless 即可免金鑰搜尋。
+若你已在 WSL2／Docker 跑 Lightpanda：
+
+1. 啟動時停用 telemetry：`LIGHTPANDA_DISABLE_TELEMETRY=true ./lightpanda serve --host 127.0.0.1 --port 9222`
+2. 本程式設定頁「自備 CDP 端點」填 `ws://127.0.0.1:9222`（WSL2 需確認 Windows 能連到該埠，必要時用 Docker 發布埠）。
+3. 授權聲明：Lightpanda 採 GNU Affero General Public License v3.0；本程式僅透過 CDP 網路介面連接使用者自備的 Lightpanda，不包含其程式碼或執行檔。散布 Lightpanda 本身時請遵守 AGPL-3.0。
+
+實測備註（2026-12-17，Linux 版 v1.0.9）：YouTube 搜尋頁解析可行（含 LIVE 標記）；Twitch 動態頁只渲染外殼。無媒體播放／音訊擷取能力，不作直播翻譯主路徑。
+
+## 與空間版配對
+
+設定頁／配對頁可產生配對碼，本地版提供字幕串流 API：`GET /api/subtitles/stream?token=<區網token>`（SSE）、`GET /api/cues`。
+目前為**預留介面，尚未連上空間伺服器**，介面會誠實標示，不假裝已配對。
+逐字稿可「橋接匯出」JSON，事後翻譯後再「橋接匯入」譯文（不含金鑰）；即時翻譯仍需本地／雲端模型。
+
+## 常見問題
+
+- **按開始翻譯說還缺元件／供應商**：照訊息到「元件」頁下載、到「設定」頁選供應商。這是刻意的誠實提示，不會先給假字幕。
+- **搜尋沒結果**：看搜尋頁列出的每一層原因。平台改版或擋自動化時，改貼直播連結，或填官方 API 金鑰。
+- **取不到音訊串流**：該直播可能是會員限定、DRM 或平台限制，本程式不繞過。換公開直播試。
+- **字幕延遲**：快速模式約每 4 秒一塊、準確模式 6 秒，加上辨識與翻譯時間；本地小模型較快、雲端看網路。可用字幕顯示的「延遲校正」微調。
+- **手機打不開區網網址**：確認同 Wi-Fi、用 `--lan` 啟動、網址含 token、Windows 防火牆允許 Python。
+- **防毒攔截 yt-dlp.exe／ffmpeg.exe**：從「元件」頁重新下載並在防毒軟體允許 `tools/` 資料夾。
+
+## 測試
+
+```
+py -3 -m unittest discover -s tests -v
+```
+
+涵蓋搜尋解析 fixture、SRT 解析／匯出、音訊切塊與 VAD、設定遮罩／匯出、伺服器 smoke test、插件端點、App 串流工作階段端點與平台同步（簡→繁、嵌入 origin、診斷欄位、看門狗逾時、平行 worker；mock 管線／供應商，不需真 yt-dlp），以及 v1.4.0 四功能（首頁入口順序、對話/語音/文字翻譯、雲端優先與失敗退回、連線測試、OCR tesseract/雲端視覺/兩條都沒就緒、單一模型推薦；mock STT/翻譯/雲端與假 tesseract 執行檔）。共 106 項（72 項基準＋v1.5.0 新增 9 項：模型目錄/狀態機、單一來源推薦、上下文/術語/快取/批次/去重、硬體分級/Vulkan 探測退回 CPU、錯誤分類、設定遷移保留金鑰、sherpa 語系門檻、介面流程標記、影片計畫/目錄端點、字幕檔批次翻譯；mock 供應商/字幕軌檢查，不需真金鑰；＋v1.4.2 新增 8 項：ffmpeg 下載來源為 LGPL、建置授權判定、解壓保留授權檔/DLL/建置資訊、缺授權檔拒絕覆蓋、舊 GPL 版提示重新下載、第三方授權說明與介面/README 明示；＋v1.4.1 新增 17 項：範本套用、三模型分開、設定正規化/遷移、匯出匯入恢復預設不含金鑰、備援順序、重試/溫度/逾時、串流解析、連線分項、容量盤點與刪除保護、自動套用狀態一致；mock 供應商/服務，不需真金鑰）。
+
+## 平台同步（v1.1.0 起，與 App 已驗證功能對齊；v1.1.1 補空間版直連 CORS/PNA）
+
+共用規格、各版原生實作（本地版 Python、插件 JS、App Java/C++），功能目標與資料欄位一致，手段依平台：
+
+- **共用診斷欄位與狀態文案**：狀態列與所有端點回應都帶 `diagnostics`（擷取音量 RMS/最高、已擷取/語音秒數、送辨識塊數、丟舊/靜音略過、辨識回傳/累計字數、STT/翻譯狀態、延遲、翻譯/辨識逾時計次、最近錯誤）與中文 `summary`，失敗一律明講原因，不無聲失敗、不產生假字幕。
+- **看門狗逾時跳句**：翻譯超過 10 秒、辨識超過 max(15 秒, 塊長×3) 未回傳就跳過該句繼續下一塊並計次；原生/網路呼叫無法強制中斷，遲到結果直接丟棄。
+- **繁體轉換**：目標選繁體中文時，譯文顯示前做簡→繁轉換（台灣用語優先，如软件→軟體、差异→差異），與 App 同源對照表，零付費依賴；選簡體不轉換。翻譯供應商即使回簡體也會轉成繁體。
+- **流水線平行**：擷取切塊 → STT → 翻譯三段平行（佇列各留 2 塊，落後丟舊塊保延遲並計次），字幕延遲即時顯示。延遲仍取決於塊長（快速 4 秒/準確 6 秒）＋辨識與翻譯模型速度，本地小模型通常比雲端快。
+- **YouTube 嵌入來源識別**：嵌入網址帶實際頁面 `origin` 與官方字幕自動翻譯參數，iframe 以 `referrerpolicy` 讓瀏覽器送出 Referer，盡力符合 YouTube 2025-10 起的嵌入識別規範（錯誤 153）。誠實標示：本地頁面 origin 是 `http://127.0.0.1:8772` 或區網 IP，是否被 YouTube 接受依其政策，不保證；嵌入被拒時請外部開啟觀看，本地版抓公開音訊翻譯不依賴嵌入播放。
+
+既有端點相容不變：`POST /api/extension/translate`、`/api/extension/transcribe`、`/api/extension/stream/start|subtitles|stop`，`--lan` 時一律驗 `X-Lan-Token`（localhost 不豁免），插件跨來源 CORS 照舊，空間版直連三端點（translate／transcribe／status）另開放任意 Origin＋PNA（見上）；回應新增 `diagnostics` 欄位，逾時回 504 並帶 `timeout: true`。
+
+待實測：v1.5.0 Windows 雙擊與四入口第一次使用、貼連結自動檢查與單一來源推薦、SenseVoice 下載/辨識延遲與品質、Moonshine/Zipformer 自備模型辨識、上下文/術語/批次翻譯品質、硬體分級與降載、自備 whisper.cpp Vulkan 建置實際後端與速度；Windows 雙擊啟動與 `--lan`、真實 yt-dlp/ffmpeg 抓直播、真實 STT/翻譯供應商延遲與品質、手機區網看字幕、嵌入播放是否被 YouTube 接受、防火牆與防毒攔截；v1.4.0 另待實測：瀏覽器麥克風錄音（localhost 與區網 http 封鎖行為）、真實 tesseract 安裝與中/日/韓/英語言包 OCR 品質、真實雲端金鑰的翻譯/視覺 OCR/連線測試與費用、手機觸控操作四入口。v1.4.2 另待實測：Windows 實際下載 LGPL 建置（約 79 MB）與解壓結構、`ffmpeg -version` configuration 確認、shared DLL 同目錄可執行、真實直播音訊切塊、舊 GPL 版提示與覆蓋。v1.4.1 另待實測：真實 Ollama/LM Studio/OpenRouter/OpenAI 的 /models 清單與分項測試、串流回傳相容性、執行緒/裝置（尤其 CUDA）實際速度、HF 快取容量盤點與刪除、設定匯入/恢復預設與自動套用的手機操作。以上未在 Windows 真機驗證前不宣稱已修好。

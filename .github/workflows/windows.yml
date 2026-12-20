@@ -1,0 +1,65 @@
+name: Windows local
+
+on:
+  push:
+    branches: ["main"]
+    tags: ["windows-v*"]
+    paths:
+      - "apps/windows/**"
+      - ".github/workflows/windows.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run tests
+        working-directory: apps/windows
+        run: python -m unittest discover -s tests -v
+
+      - name: Package zip
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF}" == refs/tags/windows-v* ]]; then
+            VERSION="${GITHUB_REF_NAME#windows-v}"
+            ZIP_NAME="AILiveTranslate-windows-v${VERSION}.zip"
+          else
+            ZIP_NAME="AILiveTranslate-windows.zip"
+          fi
+          echo "ZIP_NAME=${ZIP_NAME}" >> "$GITHUB_ENV"
+          rm -rf dist
+          mkdir -p dist/AILiveTranslate/tests dist/AILiveTranslate/tools
+          cp apps/windows/app.py apps/windows/README.md apps/windows/THIRD_PARTY_NOTICES.md apps/windows/start.bat apps/windows/start.sh dist/AILiveTranslate/
+          cp apps/windows/tools/README.txt dist/AILiveTranslate/tools/
+          cp apps/windows/tests/test_*.py dist/AILiveTranslate/tests/
+          (cd dist && zip -r "../${ZIP_NAME}" AILiveTranslate)
+          unzip -l "${ZIP_NAME}"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AILiveTranslate-windows
+          path: ${{ env.ZIP_NAME }}
+
+      - name: Create release
+        if: startsWith(github.ref, 'refs/tags/windows-v')
+        uses: softprops/action-gh-release@v2
+        with:
+          prerelease: true
+          files: ${{ env.ZIP_NAME }}
+          body: |
+            愛翻譯（AI 翻譯）Windows 本地版 ${{ github.ref_name }}
+
+            - 只打包、未正式發布；Windows 真機待使用者實測。
+            - ffmpeg（LGPL 建置）與 yt-dlp 不內建在安裝包內，由使用者在元件頁觸發下載。
+            - 解壓後雙擊 start.bat 啟動（需 Python 3.10 以上）。

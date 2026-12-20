@@ -1,0 +1,3949 @@
+#!/usr/bin/env python3
+"""愛翻譯（AI 翻譯）（本地版，原 AI 直播自動翻譯平台）
+Python 3.10+ 標準函式庫核心，零必裝依賴。
+只處理公開內容；不繞過 DRM / 登入 / 付費牆；不自動化登入帳號。
+"""
+import argparse, base64, hashlib, io, json, math, os, queue, re, secrets, shutil
+import socket, sqlite3, struct, subprocess, sys, tempfile, threading, time, urllib.parse
+import urllib.request, uuid, wave, zipfile
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+BASE = Path(__file__).resolve().parent
+DATA = Path(os.environ.get("AILT_DATA_DIR", BASE / "data"))
+TOOLS = BASE / "tools"
+VERSION = "1.5.0"
+SETTINGS_VERSION = 5
+CHANGELOG = [
+    {"version": "1.5.0", "date": "2026-12-19",
+     "items": ["介面流程：貼連結自動檢查、只推薦一個來源、診斷收合、設定常用在前",
+               "架構：來源 adapter、MODEL_CATALOG、單一狀態機、錯誤分類",
+               "運算：上下文翻譯、術語表、快取、批次、去重、延遲分段、硬體分級",
+               "模型：原生 sherpa-onnx SenseVoice 一鍵下載；Moonshine/Zipformer 明示缺口",
+               "Vulkan：僅使用者自備 whisper.cpp Vulkan 建置，探測不到退回 CPU"]},
+    {"version": "1.4.2", "date": "2026-12-19", "items": ["ffmpeg 改 LGPL 建置並保留授權檔"]},
+    {"version": "1.4.1", "date": "2026-12-19", "items": ["本地/雲端模型設定優化"]},
+    {"version": "1.4.0", "date": "2026-12-19", "items": ["四功能直觀入口"]},
+]
+SECRET_KEYS = {"stt_key", "translate_key", "youtube_key", "twitch_secret", "cloud_key"}
+DEFAULTS = {
+    "target_lang": "zh-TW", "source_lang": "auto", "bilingual": True,
+    "font_size": 22, "bg_opacity": 0.65, "position": "bottom", "delay": 0,
+    "mode": "fast", "live_only": True,
+    "stt_provider": "none", "stt_endpoint": "https://api.openai.com/v1",
+    "stt_model": "whisper-1", "stt_key": "", "whisper_cpp_path": "", "whisper_model_path": "",
+    "translate_provider": "none", "translate_endpoint": "http://127.0.0.1:11434/v1",
+    "translate_model": "", "translate_key": "",
+    "youtube_key": "", "twitch_id": "", "twitch_secret": "",
+    "cdp_endpoint": "", "pairing_code": "", "space_stream_enabled": True,
+    "breeze_device": "auto",  # Breeze-ASR：auto（有 NVIDIA GPU 自動用）/ cpu / cuda
+    # v1.4.0 雲端 OpenAI 相容整合；v1.4.1 分開翻譯/視覺/辨識三個模型
+    # （cloud_model 為舊版相容欄位，同步等於 cloud_translate_model；
+    # 視覺模型留空＝用翻譯模型；STT 需另填 cloud_stt_model，不假設 chat 模型能辨識語音）。
+    # 金鑰只存本機、遮罩、匯出不含。預設本地優先：備援順序預設本機/既有供應商先。
+    "cloud_provider": "custom", "cloud_endpoint": "", "cloud_model": "",
+    "cloud_translate_model": "", "cloud_vision_model": "", "cloud_stt_model": "",
+    "cloud_key": "", "cloud_timeout": 60, "cloud_retries": 1,
+    "cloud_temperature": 0.2, "cloud_stream": False,
+    "fallback_order": "local_first",  # local_first/cloud_first/local_only/cloud_only
+    "stt_threads": 0,  # 0=自動（函式庫預設）；>0 傳給 faster-whisper/Breeze/whisper.cpp
+    "stt_device": "auto",  # auto/cpu/cuda；與 breeze_device 同步（舊欄位相容）
+    "ocr_mode": "auto", "tesseract_path": "",
+    "dialog_lang_a": "zh-TW", "dialog_lang_b": "ja",
+    # v1.5.0：設定單一真相＋運算配置。舊設定缺欄位時由 DEFAULTS 補齊，不清除金鑰。
+    "settings_version": SETTINGS_VERSION,
+    "subtitle_source": "auto",  # auto/official/local/cloud/upload；auto 只推薦一個
+    "context_enabled": True, "context_lines": 3,
+    "batch_enabled": True, "glossary_text": "",
+    "hardware_tier": "auto",  # auto/entry/mainstream/flagship
+    "gpu_backend": "cpu",  # cpu 預設；vulkan 僅限使用者自備 whisper.cpp Vulkan 建置
+}
+# v1.4.1 供應商預設範本：套用只填端點與建議模型（模型欄已有值不覆寫），金鑰永遠自己填。
+# 本地範本（Ollama/LM Studio）免費離線、資料不離開電腦；雲端範本會送出文字/圖片/音訊、
+# 可能依用量收費。Ollama/LM Studio 一般沒有語音辨識端點，辨識模型留空、STT 請用本地引擎。
+PROVIDER_TEMPLATES = {
+    "ollama": {"label": "Ollama（本地，推薦先試）", "endpoint": "http://127.0.0.1:11434/v1",
+               "key_required": False, "local": True,
+               "suggest": {"cloud_translate_model": "qwen2.5:7b", "cloud_vision_model": "",
+                           "cloud_stt_model": ""},
+               "note": "本地免費、離線、資料不離開電腦。先安裝 Ollama 並執行 ollama pull qwen2.5:7b，"
+                       "再按「取得模型清單」或手填模型。Ollama 沒有語音辨識，STT 請用下方本地引擎。"},
+    "lmstudio": {"label": "LM Studio（本地）", "endpoint": "http://127.0.0.1:1234/v1",
+                 "key_required": False, "local": True,
+                 "suggest": {"cloud_translate_model": "", "cloud_vision_model": "",
+                             "cloud_stt_model": ""},
+                 "note": "本地免費、離線。在 LM Studio 載入模型並開啟本機伺服器（Local Server）後，"
+                         "按「取得模型清單」選已載入的模型，或手填。沒有語音辨識，STT 請用下方本地引擎。"},
+    "openai": {"label": "OpenAI 相容（雲端）", "endpoint": "https://api.openai.com/v1",
+               "key_required": True, "local": False,
+               "suggest": {"cloud_translate_model": "", "cloud_vision_model": "",
+                           "cloud_stt_model": "whisper-1"},
+               "note": "雲端服務：文字/圖片/音訊會送到該服務，可能依用量收費。翻譯與視覺模型請填你帳號"
+                       "可用的模型（可按「取得模型清單」），辨識模型建議 whisper-1。金鑰只存本機。"},
+    "openrouter": {"label": "OpenRouter（雲端）", "endpoint": "https://openrouter.ai/api/v1",
+                   "key_required": True, "local": False,
+                   "suggest": {"cloud_translate_model": "", "cloud_vision_model": "",
+                               "cloud_stt_model": ""},
+                   "note": "雲端服務：文字/圖片會送到 OpenRouter 與其後端供應商，可能依用量收費。"
+                           "模型名稱格式通常是「供應商/模型」，可按「取得模型清單」挑選或手填；"
+                           "視覺 OCR 要選支援圖片輸入的模型。語音辨識不保證支援，STT 建議用本地引擎。"},
+    "custom": {"label": "自訂 OpenAI 相容端點", "endpoint": "",
+               "key_required": False, "local": False,
+               "suggest": {"cloud_translate_model": "", "cloud_vision_model": "",
+                           "cloud_stt_model": ""},
+               "note": "自己填端點（需支援 /models 與 /chat/completions）。若是雲端服務，"
+                       "文字/圖片/音訊會送出、可能收費；本地服務（如 127.0.0.1）則不離開電腦。"},
+}
+# v1.4.1 本地 STT 引擎推薦理由（設定頁就地說明，不用猜）
+STT_ENGINES = [
+    {"id": "faster-whisper", "label": "faster-whisper（多語通用，預設推薦）",
+     "why": "日文/英文/多語都可，CPU int8 在一般電腦可跑，模型首次使用自動下載（small 約 500MB）。"
+            "需先 pip install faster-whisper。"},
+    {"id": "breeze-asr", "label": "Breeze-ASR-25（台灣華語最佳）",
+     "why": "聯發科台灣華語模型、直接輸出繁體、中英混雜佳；但模型約 1.5GB、large 架構 CPU 可能跟不上直播，"
+            "有 NVIDIA 獨顯較順。日文等其他語言不適用。"},
+    {"id": "whisper-cpp", "label": "whisper.cpp（免 Python 套件）",
+     "why": "自己下載執行檔與 ggml 模型即可，不依賴 pip；執行緒數可調。安裝步驟較多，"
+            "適合不想裝 Python 套件、或想精細控制 CPU 執行緒的人。"},
+    {"id": "sherpa-onnx", "label": "sherpa-onnx（原生 CPU ONNX，SenseVoice 等）",
+     "why": "CPU int8 主線、不依賴 GPU；SenseVoice 中/英/日/韓/粵可一鍵下載，"
+            "Moonshine Base JA 與 Zipformer 八語可辨識已放入的模型（一鍵下載來源尚未內建，明示缺口）。"
+            "需先 pip install sherpa-onnx。"},
+    {"id": "openai", "label": "OpenAI 相容音訊端點（雲端/本地服務）",
+     "why": "免本地運算、免下載模型；但音訊會送到該服務（雲端可能收費、需網路）。"
+            "本地服務位址（如自架 Whisper 服務）則不離開區網。"},
+]
+LANGS = {"zh-TW": "繁體中文", "zh-CN": "簡體中文", "en": "英文", "ja": "日文",
+         "ko": "韓文", "es": "西班牙文", "fr": "法文", "de": "德文",
+         "vi": "越南文", "th": "泰文", "id": "印尼文"}
+
+# ---------- v1.5.0 架構：模型目錄 / 狀態機 / 運算配置 / 字幕管線 ----------
+# 原則：來源 adapter 只產生字幕事件；翻譯層只處理文字；顯示層只消費事件。
+# 新增模型只改 MODEL_CATALOG，新增來源只加 adapter，不改顯示邏輯。
+MODEL_CATALOG = [
+    {"id": "breeze-asr-25", "label": "Breeze-ASR-25（台灣華語）",
+     "provider": "breeze-asr", "model": "Breeze-ASR-25 CT2 int8_float16",
+     "languages": ["zh-TW", "zh-CN", "en"], "size_label": "約 1.5 GB",
+     "approx_bytes": 1_560_000_000, "license": "Apache-2.0",
+     "backend": "faster-whisper/CTranslate2 CPU 或 CUDA",
+     "download": "元件頁一鍵下載（按了才下載）", "functions": ["video", "dialog", "voice"]},
+    {"id": "faster-whisper-small", "label": "faster-whisper small（多語）",
+     "provider": "faster-whisper", "model": "small",
+     "languages": ["auto", "ja", "ko", "es", "fr", "de", "vi", "th", "id", "en", "zh-TW"],
+     "size_label": "約 500 MB", "approx_bytes": 500_000_000,
+     "license": "MIT（模型權重依 OpenAI Whisper）", "backend": "CPU int8（預設）/ CUDA",
+     "download": "首次辨識由 faster-whisper 下載；需先 pip install faster-whisper",
+     "functions": ["video", "dialog", "voice"]},
+    {"id": "faster-whisper-base", "label": "faster-whisper base（英文）",
+     "provider": "faster-whisper", "model": "base", "languages": ["en"],
+     "size_label": "約 150 MB", "approx_bytes": 150_000_000,
+     "license": "MIT（模型權重依 OpenAI Whisper）", "backend": "CPU int8（預設）/ CUDA",
+     "download": "首次辨識由 faster-whisper 下載；需先 pip install faster-whisper",
+     "functions": ["video", "dialog", "voice"]},
+    {"id": "sensevoice-int8", "label": "SenseVoice int8（中/英/日/韓/粵）",
+     "provider": "sherpa-onnx", "model": "sensevoice-int8",
+     "languages": ["auto", "zh-TW", "zh-CN", "en", "ja", "ko"],
+     "size_label": "約 239 MB（解壓後模型檔）", "approx_bytes": 239_233_841,
+     "license": "模型依 FunAudioLLM/SenseVoice 授權；sherpa-onnx Apache-2.0",
+     "backend": "原生 sherpa-onnx CPU ONNX int8",
+     "download": "模型目錄一鍵下載官方 sherpa-onnx asr-models 壓縮檔（按了才下載）",
+     "functions": ["video", "dialog", "voice"],
+     "archive_url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/"
+                    "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2",
+     "archive_dir": "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17",
+     "files": ["model.int8.onnx", "tokens.txt"]},
+    {"id": "moonshine-base-ja", "label": "Moonshine Base JA（僅日文）",
+     "provider": "sherpa-onnx", "model": "moonshine-base-ja", "languages": ["ja"],
+     "size_label": "約 135 MiB", "approx_bytes": 141_313_934,
+     "license": "Moonshine Community License（非 MIT，請保留模型 LICENSE）",
+     "backend": "原生 sherpa-onnx CPU ONNX",
+     "download": "缺口明示：本地版可辨識已放入 models/sherpa/moonshine-base-ja/ 的模型，"
+                 "但尚未內建一鍵下載來源；日文目前只推薦 faster-whisper small，避免假下載。",
+     "functions": ["video", "dialog", "voice"],
+     "files": ["encoder_model.onnx", "decoder_model_merged.onnx", "tokens.txt"]},
+    {"id": "zipformer-8lang", "label": "Streaming Zipformer 八語",
+     "provider": "sherpa-onnx", "model": "zipformer-8lang",
+     "languages": ["ar", "en", "id", "ja", "ru", "th", "vi", "zh-TW", "zh-CN"],
+     "size_label": "約 323 MiB", "approx_bytes": 338_873_347,
+     "license": "依模型包授權；sherpa-onnx Apache-2.0",
+     "backend": "原生 sherpa-onnx CPU ONNX（串流 transducer）",
+     "download": "缺口明示：本地版可辨識已放入 models/sherpa/zipformer-8lang/ 的模型，"
+                 "但尚未內建一鍵下載來源與語言 token 注入；不支援自動語系切換。",
+     "functions": ["video", "dialog", "voice"],
+     "files": ["encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"]},
+    {"id": "cloud-stt", "label": "OpenAI 相容音訊端點（本地服務/雲端）",
+     "provider": "openai", "model": "whisper-1", "languages": ["auto"],
+     "size_label": "免下載", "approx_bytes": 0, "license": "依服務商條款",
+     "backend": "使用者指定的本地服務或雲端", "download": "不下載模型；音訊會送到該服務",
+     "functions": ["video", "dialog", "voice"]},
+]
+
+def catalog_entry(model_id):
+    return next((dict(m) for m in MODEL_CATALOG if m["id"] == model_id), None)
+
+def sherpa_model_dir(model_id):
+    return MODELS / "sherpa" / model_id
+
+def sherpa_model_status(model_id):
+    entry = catalog_entry(model_id) or {}
+    d = sherpa_model_dir(model_id)
+    files = {f: ((d / f).stat().st_size if (d / f).exists() else 0)
+             for f in entry.get("files", [])}
+    try:
+        import sherpa_onnx  # noqa
+        runtime = True
+    except Exception:
+        runtime = False
+    return {"id": model_id, "path": str(d), "files": files,
+            "downloaded": bool(files) and all(v > 0 for v in files.values()),
+            "runtime_installed": runtime,
+            "next_step": "" if runtime else "先執行 pip install sherpa-onnx（CPU 版），再下載或放入模型。"}
+
+def model_catalog_status(cfg=None):
+    cfg = cfg or load_config()
+    out = []
+    for m in MODEL_CATALOG:
+        item = dict(m)
+        if m["id"] == "breeze-asr-25":
+            item["downloaded"] = breeze_status()["downloaded"]
+        elif m["provider"] == "sherpa-onnx":
+            st = sherpa_model_status(m["id"])
+            item.update(downloaded=st["downloaded"], runtime_installed=st["runtime_installed"],
+                        path=st["path"], next_step=st["next_step"])
+        elif m["provider"] == "faster-whisper":
+            item["downloaded"] = any(
+                i.get("kind") == "faster-whisper" and i.get("label", "").endswith(m["model"])
+                for i in models_inventory(cfg)["items"])
+        else:
+            item["downloaded"] = None
+        item["in_use"] = (cfg.get("stt_provider") == m["provider"]
+                          and (cfg.get("stt_model") or "") == m["model"])
+        out.append(item)
+    return out
+
+PIPELINE_STATES = ("unconfigured", "downloading", "ready", "running",
+                   "degraded", "failed", "stopped")
+STATE_LABELS = {"unconfigured": "尚未設定", "downloading": "下載中", "ready": "就緒",
+                "running": "運行中", "degraded": "降載運行", "failed": "失敗",
+                "stopped": "已停止"}
+class PipelineStateMachine:
+    """單一狀態來源：狀態列、按鈕、診斷都讀這裡，避免多處狀態不一致。"""
+    def __init__(self):
+        self.state = "stopped"; self.source = ""; self.error = ""
+        self.next_step = "貼上連結或搜尋直播，按「開始翻譯」。"
+        self.lock = threading.Lock()
+    def transition(self, state, source=None, error="", next_step=None):
+        if state not in PIPELINE_STATES:
+            raise ValueError(f"未知管線狀態：{state}")
+        with self.lock:
+            self.state = state
+            if source is not None: self.source = source
+            self.error = error or ""
+            if next_step is not None: self.next_step = next_step
+            return self.snapshot_locked()
+    def snapshot_locked(self):
+        return {"state": self.state, "state_label": STATE_LABELS[self.state],
+                "source": self.source, "error": self.error,
+                "next_step": self.next_step,
+                "plain_status": (f"{STATE_LABELS[self.state]}：{self.error}。下一步：{self.next_step}"
+                                 if self.state == "failed" and self.error
+                                 else f"{STATE_LABELS[self.state]}。{self.next_step}")}
+    def snapshot(self):
+        with self.lock:
+            return self.snapshot_locked()
+
+def classify_error(message):
+    """錯誤分類：白話原因＋下一步。回傳 {kind,label,next_step}。"""
+    m = str(message or "")
+    low = m.lower()
+    rules = [
+        ("permission", ("權限", "permission", "401", "403", "token"),
+         "權限或 token 問題", "檢查區網 token／金鑰是否正確，必要時重新啟動取得新 token。"),
+        ("network", ("連不上", "connection", "timed out", "逾時", "network", "urlopen"),
+         "網路或服務連線問題", "確認服務已啟動、位址正確、同一 Wi-Fi，防火牆允許 Python 私人網路。"),
+        ("download", ("下載", "download", "模型尚未", "找不到模型", "不存在"),
+         "模型或元件未就緒", "到元件／模型目錄按下載（只下載推薦的一個），完成後再開始。"),
+        ("slow", ("跟不上", "丟舊", "降載", "too slow"),
+         "運算速度跟不上", "改快速模式、較小模型或官方字幕；入門裝置會自動降載保延遲。"),
+        ("language", ("不適用", "不支援", "語言"),
+         "來源語言不支援", "改選支援的來源語言，或切換到推薦模型／本地後端。"),
+        ("unconfigured", ("尚未設定", "還缺", "未設定"),
+         "尚未設定", "照畫面下一步補齊供應商或元件，不會產生假字幕。"),
+    ]
+    for kind, needles, label, nxt in rules:
+        if any(n in low or n in m for n in needles):
+            return {"kind": kind, "label": label, "next_step": nxt}
+    return {"kind": "unknown", "label": "發生錯誤",
+            "next_step": "看診斷的最近錯誤；可停止後重新開始，或換一個來源。"}
+
+def hardware_profile(cfg=None):
+    """保守硬體分級：只用 CPU 核心與記憶體，不假設 GPU。"""
+    cores = os.cpu_count() or 2
+    ram_gb = None
+    try:
+        ram_gb = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") / 1e9
+    except Exception:
+        pass
+    if ram_gb is None and os.name == "nt":
+        try:
+            import ctypes
+            class _MS(ctypes.Structure):
+                _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                            ("ullTotalPhys", ctypes.c_ulonglong),
+                            ("ullAvailPhys", ctypes.c_ulonglong),
+                            ("ullTotalPageFile", ctypes.c_ulonglong),
+                            ("ullAvailPageFile", ctypes.c_ulonglong),
+                            ("ullTotalVirtual", ctypes.c_ulonglong),
+                            ("ullAvailVirtual", ctypes.c_ulonglong),
+                            ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+            ms = _MS(); ms.dwLength = ctypes.sizeof(_MS)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(ms)):
+                ram_gb = ms.ullTotalPhys / 1e9
+        except Exception:
+            pass
+    forced = (cfg or {}).get("hardware_tier") or "auto"
+    if forced in ("entry", "mainstream", "flagship"):
+        tier = forced
+    elif cores <= 4 or (ram_gb is not None and ram_gb < 8):
+        tier = "entry"
+    elif cores >= 12 and (ram_gb is None or ram_gb >= 16):
+        tier = "flagship"
+    else:
+        tier = "mainstream"
+    plan = {"entry": {"chunk_seconds": 5, "queue_size": 1, "threads": max(1, cores // 2),
+                      "label": "入門", "advice": "優先官方字幕或小模型；管線佇列縮小保延遲。"},
+            "mainstream": {"chunk_seconds": 4, "queue_size": 2, "threads": max(2, cores // 2),
+                           "label": "主流", "advice": "CPU int8 主線；可試較大模型。"},
+            "flagship": {"chunk_seconds": 4, "queue_size": 3, "threads": max(4, cores * 2 // 3),
+                         "label": "旗艦", "advice": "可試 Breeze／較大模型；GPU 仍為可選加速。"}}[tier]
+    return {"tier": tier, "cpu_cores": cores,
+            "ram_gb": round(ram_gb, 1) if ram_gb else None, **plan}
+
+def vulkan_probe(cfg=None):
+    """Vulkan 評估結論的實作邊界：官方 whisper.cpp Windows release 未提供 Vulkan
+    建置（需自編 -DGGML_VULKAN=ON 或第三方建置），因此不自動下載不明建置、
+    不做假加速。只有使用者自備 whisper.cpp 且同目錄有 ggml-vulkan.dll 時，
+    才允許選 vulkan；探測不到就明示退回 CPU。"""
+    cfg = cfg or {}
+    exe = (cfg.get("whisper_cpp_path") or "").strip()
+    dll = Path(exe).parent / "ggml-vulkan.dll" if exe else None
+    available = bool(exe and Path(exe).exists() and dll and dll.exists())
+    selected = cfg.get("gpu_backend") or "cpu"
+    actual = "Vulkan（使用者自備 whisper.cpp）" if selected == "vulkan" and available else "CPU"
+    return {"selected": selected, "available": available, "actual_backend": actual,
+            "dll": str(dll) if dll else "",
+            "note": ("偵測到 ggml-vulkan.dll，可選 Vulkan；實際是否用 GPU 以 whisper.cpp "
+                     "stderr 與延遲為準，失敗退回 CPU。" if available else
+                     "未偵測到使用者自備的 whisper.cpp Vulkan 建置（ggml-vulkan.dll），"
+                     "實際後端為 CPU。官方 Windows release 未含 Vulkan 建置，"
+                     "本程式不自動下載第三方建置、不假裝加速。")}
+
+def parse_glossary(text):
+    out = {}
+    for line in (text or "").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        for sep in ("=", "：", ":", "\t"):
+            if sep in line:
+                a, b = line.split(sep, 1)
+                if a.strip() and b.strip():
+                    out[a.strip()] = b.strip()
+                break
+    return out
+
+def normalize_asr_text(text):
+    """ASR 原文輕修正：空白、標點間距、連續重複詞/句去重；不改語意。"""
+    t = re.sub(r"\s+", " ", (text or "")).strip()
+    t = re.sub(r"\s+([，。！？、；：,.!?;:])", r"\1", t)
+    t = re.sub(r"([，。！？、；：])\1+", r"\1", t)
+    # 連續重複短語（幻覺迴圈）只留一次：例如「謝謝 謝謝 謝謝」
+    t = re.sub(r"(\S{2,12})(?:\s+\1){2,}", r"\1", t)
+    t = re.sub(r"(.{4,30}?)(?:\1){2,}", r"\1", t)
+    return t.strip()
+
+class TranslationEngine:
+    """翻譯層：上下文、術語表、重複句快取、小塊合併批次、去重。
+    顯示層不碰這些；來源 adapter 只給原文。"""
+    def __init__(self):
+        self.cache = {}; self.cache_order = []; self.context = []
+        self.lock = threading.Lock()
+    def reset_context(self):
+        with self.lock:
+            self.context = []
+    def clear(self):
+        with self.lock:
+            self.cache = {}; self.cache_order = []; self.context = []
+    def _cache_get(self, key):
+        with self.lock:
+            return self.cache.get(key)
+    def _cache_put(self, key, value):
+        with self.lock:
+            if key not in self.cache:
+                self.cache_order.append(key)
+            self.cache[key] = value
+            while len(self.cache_order) > 300:
+                self.cache.pop(self.cache_order.pop(0), None)
+    def translate(self, text, cfg, diag=None):
+        text = normalize_asr_text(text)
+        if not text:
+            return ""
+        glossary = parse_glossary(cfg.get("glossary_text"))
+        key = (text, cfg.get("source_lang"), cfg.get("target_lang"),
+               cfg.get("translate_provider"), cfg.get("translate_endpoint"),
+               cfg.get("translate_model"), cfg.get("cloud_endpoint"),
+               cfg.get("cloud_translate_model"), cfg.get("fallback_order"),
+               tuple(sorted(glossary.items())))
+        hit = self._cache_get(key)
+        if hit is not None:
+            if diag: diag.add(cache_hits=1)
+            return hit
+        with self.lock:
+            context = list(self.context[-int(cfg.get("context_lines") or 3):]) \
+                if cfg.get("context_enabled", True) else []
+        out, _via, _warn = translate_with_fallback(
+            text, cfg.get("source_lang"), cfg.get("target_lang") or "zh-TW", cfg,
+            context=context, glossary=glossary)
+        for src_term, dst_term in glossary.items():
+            if src_term in text and dst_term not in out:
+                out = out.replace(src_term, dst_term)
+        self._cache_put(key, out)
+        with self.lock:
+            self.context.append((text, out))
+            self.context = self.context[-10:]
+        return out
+    def translate_batch(self, texts, cfg, diag=None):
+        """小塊合併：一次送多行編號翻譯；格式不符時逐句退回，不假裝批次成功。"""
+        cleaned = [normalize_asr_text(t) for t in texts]
+        if not cfg.get("batch_enabled", True) or len(cleaned) < 2:
+            return [self.translate(t, cfg, diag=diag) if t else "" for t in cleaned]
+        numbered = "\n".join(f"{i+1}. {t}" for i, t in enumerate(cleaned) if t)
+        try:
+            joined = self.translate(numbered, cfg, diag=diag)
+            parts = {}
+            for line in joined.splitlines():
+                m = re.match(r"\s*(\d+)[.、)]\s*(.*)", line)
+                if m:
+                    parts[int(m.group(1))] = m.group(2).strip()
+            if len(parts) == len([t for t in cleaned if t]):
+                if diag: diag.add(batch_count=1)
+                return [parts.get(i + 1, "") if t else "" for i, t in enumerate(cleaned)]
+        except Exception:
+            pass
+        return [self.translate(t, cfg, diag=diag) if t else "" for t in cleaned]
+
+TRANSLATOR = TranslationEngine()
+
+def subtitle_event(index, start, end, source, translated, source_kind,
+                   lang="", latency_ms=0):
+    return {"index": index, "start": round(float(start), 2),
+            "end": round(float(end), 2), "source": source,
+            "translated": translated, "source_kind": source_kind,
+            "lang": lang, "latency": round(latency_ms / 1000, 1),
+            "latency_ms": int(latency_ms)}
+
+class OfficialCaptionAdapter:
+    kind = "official"; label = "官方字幕"
+    def probe(self, url):
+        yt = find_tool("yt-dlp")
+        if not yt:
+            return {"available": False, "tracks": [],
+                    "reason": "yt-dlp 未安裝，無法預取檢查官方字幕軌。"}
+        try:
+            r = subprocess.run([yt, "--dump-json", "--no-warnings", "--skip-download", url],
+                               capture_output=True, text=True, timeout=60)
+            d = json.loads((r.stdout or "").strip().splitlines()[0])
+            tracks = sorted(set(list((d.get("subtitles") or {}).keys())
+                                + list((d.get("automatic_captions") or {}).keys())))
+            return {"available": bool(tracks), "tracks": tracks,
+                    "reason": ("此影片有官方字幕軌，優先用官方字幕，不必跑辨識。"
+                               if tracks else "此影片沒有查到官方字幕軌。")}
+        except Exception as e:
+            return {"available": False, "tracks": [],
+                    "reason": f"官方字幕軌檢查失敗：{e}。改用本地辨識或貼字幕檔。"}
+
+class LocalRecognitionAdapter:
+    kind = "local"; label = "本地辨識"
+class CloudRecognitionAdapter:
+    kind = "cloud"; label = "雲端辨識"
+class UploadedSubtitleAdapter:
+    kind = "upload"; label = "上傳字幕檔"
+    def parse(self, text):
+        return parse_srt(text)
+
+def recommend_subtitle_source(url, cfg, official_probe=None):
+    """只推薦一個來源：有官方字幕走官方；否則本地辨識（已設定）；
+    本地未設定但雲端辨識已設定走雲端；都沒有就明示先設定或上傳字幕檔。"""
+    cfg = effective_stt_cfg(cfg)
+    probe = official_probe if official_probe is not None else \
+        (OfficialCaptionAdapter().probe(url) if valid_url(url or "") else
+         {"available": False, "tracks": [], "reason": "尚未貼連結。"})
+    if probe.get("available"):
+        rec = {"kind": "official", "label": "官方字幕",
+               "why": probe["reason"] + " 在播放器開 CC 選目標語言即可。",
+               "next_step": "按「開始翻譯」或直接播放並開啟 CC。"}
+    elif cfg.get("stt_provider") not in (None, "none", ""):
+        cloud = cfg.get("stt_provider") == "openai"
+        rec = {"kind": "cloud" if cloud else "local",
+               "label": "雲端辨識" if cloud else "本地辨識",
+               "why": probe.get("reason", "") + " 已設定辨識供應商，電腦抓公開音訊辨識＋翻譯。",
+               "next_step": "按「開始翻譯」。"}
+    elif cloud_configured(cfg, "stt"):
+        rec = {"kind": "cloud", "label": "雲端辨識",
+               "why": "本地辨識未設定，但雲端辨識模型已填；音訊會送到你設定的服務。",
+               "next_step": "按「開始翻譯」，或到設定改本地辨識。"}
+    else:
+        rec = {"kind": "upload", "label": "先設定辨識，或上傳字幕檔",
+               "why": probe.get("reason", "") + " 目前沒有可用的辨識供應商。",
+               "next_step": "到設定選推薦模型，或在「其他方式」上傳 SRT/VTT 翻譯。"}
+    return {"recommended": rec, "official": probe,
+            "alternatives": [
+                {"kind": "official", "label": "官方字幕"},
+                {"kind": "local", "label": "本地辨識"},
+                {"kind": "cloud", "label": "雲端辨識"},
+                {"kind": "upload", "label": "上傳字幕檔"}],
+            "steps": ["貼連結或搜尋", "自動檢查並只推薦一個來源", "按開始翻譯"]}
+
+
+# ---------- 簡→繁（與 App 共用規格：目標繁體時轉換，台灣用語優先） ----------
+# 對照表與 Android 版 TraditionalChinese.java 同源（常用詞彙＋逐字備援），零付費依賴。
+_S2T_PHRASES = [('软件', '軟體'), ('硬件', '硬體'), ('网络', '網路'), ('互联网', '網際網路'), ('视频', '影片'), ('信息', '資訊'), ('数据', '資料'), ('数据库', '資料庫'), ('质量', '品質'), ('项目', '專案'), ('程序', '程式'), ('默认', '預設'), ('设置', '設定'), ('打印', '列印'), ('鼠标', '滑鼠'), ('屏幕', '螢幕'), ('内存', '記憶體'), ('硬盘', '硬碟'), ('服务器', '伺服器'), ('用户', '使用者'), ('登录', '登入'), ('账号', '帳號'), ('密码', '密碼'), ('差异', '差異'), ('认为', '認為'), ('觉得', '覺得'), ('问题', '問題'), ('时间', '時間'), ('现在', '現在'), ('已经', '已經'), ('这个', '這個'), ('什么', '什麼'), ('我们', '我們'), ('他们', '他們'), ('没有', '沒有'), ('应该', '應該'), ('因为', '因為'), ('然后', '然後'), ('还有', '還有'), ('还是', '還是'), ('手机', '手機'), ('电脑', '電腦'), ('电话', '電話'), ('电视', '電視'), ('新闻', '新聞'), ('直播', '直播'), ('会议', '會議'), ('听证', '聽證'), ('总统', '總統'), ('政府', '政府'), ('国家', '國家'), ('经济', '經濟'), ('市场', '市場'), ('公司', '公司'), ('工作', '工作'), ('学习', '學習'), ('学生', '學生'), ('老师', '老師'), ('朋友', '朋友'), ('家庭', '家庭'), ('孩子', '孩子'), ('生活', '生活'), ('发展', '發展'), ('社会', '社會'), ('历史', '歷史'), ('文化', '文化'), ('教育', '教育'), ('健康', '健康'), ('医院', '醫院'), ('医生', '醫生'), ('法律', '法律'), ('政治', '政治'), ('军事', '軍事'), ('战争', '戰爭'), ('和平', '和平'), ('安全', '安全'), ('环境', '環境'), ('技术', '技術'), ('科学', '科學'), ('研究', '研究'), ('报告', '報告'), ('调查', '調查'), ('决定', '決定'), ('选择', '選擇'), ('机会', '機會'), ('开始', '開始'), ('结束', '結束'), ('继续', '繼續'), ('重要', '重要'), ('主要', '主要'), ('特别', '特別'), ('非常', '非常'), ('可能', '可能'), ('需要', '需要'), ('希望', '希望'), ('知道', '知道'), ('了解', '了解'), ('发现', '發現'), ('出现', '出現'), ('发生', '發生'), ('变化', '變化'), ('关系', '關係'), ('影响', '影響'), ('结果', '結果'), ('原因', '原因'), ('情况', '情況'), ('方式', '方式'), ('方法', '方法'), ('方面', '方面'), ('部分', '部分'), ('全部', '全部'), ('所有', '所有'), ('其他', '其他'), ('自己', '自己'), ('大家', '大家'), ('人们', '人們'), ('世界', '世界'), ('中国', '中國'), ('美国', '美國'), ('日本', '日本'), ('台湾', '台灣'), ('香港', '香港'), ('国际', '國際'), ('国内', '國內'), ('国外', '國外'), ('地区', '地區'), ('城市', '城市'), ('农村', '農村'), ('农业', '農業'), ('工业', '工業'), ('商业', '商業'), ('贸易', '貿易'), ('金融', '金融'), ('银行', '銀行'), ('价格', '價格'), ('产品', '產品'), ('生产', '生產'), ('消费', '消費'), ('投资', '投資'), ('增长', '成長'), ('减少', '減少'), ('增加', '增加'), ('提高', '提高'), ('降低', '降低'), ('支持', '支持'), ('反对', '反對'), ('同意', '同意'), ('不同', '不同'), ('相同', '相同'), ('一样', '一樣'), ('一起', '一起'), ('一直', '一直'), ('一定', '一定'), ('一般', '一般'), ('第一', '第一'), ('最后', '最後'), ('最近', '最近'), ('今天', '今天'), ('明天', '明天'), ('昨天', '昨天'), ('今年', '今年'), ('去年', '去年'), ('以后', '以後'), ('以前', '以前'), ('时候', '時候'), ('小时', '小時'), ('分钟', '分鐘'), ('个月', '個月'), ('个', '個'), ('这', '這'), ('为', '為'), ('认', '認')]
+_S2T_PAIRS = '爱愛碍礙袄襖坝壩罢罷摆擺败敗颁頒办辦帮幫绑綁宝寶报報贝貝备備辈輩笔筆闭閉边邊变變标標别別宾賓并並补補参參残殘蚕蠶仓倉层層产產长長尝嘗肠腸厂廠畅暢车車彻徹尘塵陈陳衬襯称稱惩懲迟遲齿齒冲衝虫蟲宠寵筹籌丑醜础礎处處触觸传傳创創词詞辞辭聪聰从從达達带帶贷貸单單担擔胆膽当當挡擋党黨导導岛島祷禱灯燈邓鄧敌敵递遞点點电電垫墊调調叠疊订訂东東动動冻凍栋棟斗鬥独獨读讀赌賭断斷锻鍛队隊对對兑兌钝鈍夺奪堕墮恶惡饿餓尔爾发發罚罰阀閥范範饭飯访訪飞飛费費纷紛奋奮粪糞丰豐风風锋鋒冯馮凤鳳肤膚妇婦复復负負赋賦赶趕个個给給根根巩鞏贡貢钩鉤构構购購够夠顾顧刮刮挂掛关關观觀馆館广廣归歸规規龟龜国國过過还還韩韓汉漢号號合合后後壶壺护護华華画畫话話怀懷坏壞欢歡环環缓緩换換黄黃汇匯会會毁毀惠惠昏昏获獲祸禍击擊鸡雞积積极極际際继繼纪紀记記际際价價驾駕坚堅间間艰艱监監拣揀简簡见見建建剑劍荐薦鉴鑑将將浆漿奖獎讲講酱醬骄驕胶膠脚腳搅攪轿轎阶階节節洁潔结結届屆借借紧緊仅僅进進经經惊驚竞競净淨径徑纠糾旧舊举舉据據惧懼剧劇绝絕军軍开開凯凱刊刊壳殼颗顆课課恳懇垦墾坑坑空空夸誇块塊宽寬矿礦亏虧困困扩擴阔闊蜡蠟来來赖賴兰蘭拦攔栏欄烂爛劳勞乐樂类類泪淚离離礼禮历歷厉厲丽麗联聯练練炼煉粮糧两兩辆輛疗療辽遼聊聊猎獵临臨邻鄰灵靈龄齡领領刘劉龙龍楼樓录錄陆陸虑慮绿綠乱亂伦倫轮輪罗羅萝蘿逻邏骆駱码碼骂罵买買卖賣迈邁麦麥满滿么麼没沒门門们們梦夢弥彌谜謎绵綿面面庙廟灭滅鸣鳴铭銘谋謀亩畝纳納难難恼惱脑腦内內拟擬鸟鳥聂聶宁寧钮鈕农農浓濃诺諾欧歐盘盤庞龐抛拋赔賠喷噴贫貧频頻苹蘋凭憑评評泼潑颇頗扑撲铺鋪朴樸齐齊骑騎棋棋气氣弃棄牵牽签簽钱錢潜潛浅淺枪槍强強墙牆抢搶桥橋乔喬窃竊亲親轻輕倾傾庆慶穷窮琼瓊秋秋区區驱驅权權劝勸却卻确確让讓扰擾热熱认認荣榮绒絨软軟锐銳润潤洒灑萨薩赛賽伞傘丧喪扫掃涩澀杀殺纱紗筛篩晒曬伤傷赏賞烧燒绍紹设設摄攝审審肾腎渗滲声聲胜勝圣聖师師诗詩湿濕时時识識实實蚀蝕驶駛势勢视視试試饰飾适適释釋寿壽兽獸书書输輸术術树樹竖豎数數帅帥双雙谁誰顺順说說硕碩丝絲饲飼松鬆讼訟诉訴肃肅虽雖随隨岁歲孙孫损損缩縮锁鎖态態摊攤贪貪谈談叹嘆汤湯唐唐烫燙涛濤讨討腾騰体體条條调調贴貼铁鐵听聽厅廳图圖涂塗团團推推颓頹蜕蛻脱脫驮馱湾灣弯彎万萬网網为為围圍违違伟偉伪偽纬緯卫衛温溫闻聞稳穩问問卧臥乌烏无無吴吳务務误誤雾霧牺犧习習袭襲戏戲细細虾蝦峡峽狭狹吓嚇鲜鮮闲閒贤賢显顯险險现現宪憲献獻乡鄉详詳响響项項萧蕭销銷晓曉协協胁脅写寫谢謝兴興绪緒续續轩軒悬懸选選学學寻尋讯訊压壓亚亞严嚴岩巖盐鹽颜顏厌厭验驗扬揚阳陽养養样樣瑶瑤药藥爷爺业業叶葉页頁医醫仪儀遗遺艺藝忆憶议議异異译譯阴陰银銀隐隱应應营營赢贏影影拥擁优優邮郵犹猶游遊诱誘于於鱼魚渔漁与與语語狱獄预預远遠愿願约約跃躍云雲运運杂雜灾災载載暂暫赞贊脏髒则則择擇泽澤责責贼賊赠贈扎紮闸閘诈詐斋齋债債战戰张張涨漲账賬赵趙这這针針诊診阵陣争爭征徵证證郑鄭织織职職执執直直纸紙质質滞滯钟鐘种種众眾昼晝皱皺猪豬诸諸术術烛燭嘱囑著著注注筑築专專砖磚转轉赚賺桩樁装裝壮壯状狀坠墜准準资資踪蹤总總纵縱组組钻鑽嘴嘴边邊际際应應当當国國时時过過进進远遠运運还還这這么麼为為么麼们們个個来來对對开開关關门門问問间間闻聞阅閱队隊阳陽阴陰阵陣阶階际際陆陸陈陳随隨隐隱难難双雙难難称稱种種积積称稱秘祕称稱称稱称稱称稱称稱称稱称稱称稱称稱称稱称稱称稱称稱称稱称稱'
+_S2T_CHAR = {_S2T_PAIRS[i]: _S2T_PAIRS[i+1] for i in range(0, len(_S2T_PAIRS)-1, 2)}
+def to_traditional(text):
+    if not text: return text
+    out = text
+    for a, b in sorted(_S2T_PHRASES, key=lambda x: -len(x[0])):
+        if a in out: out = out.replace(a, b)
+    return "".join(_S2T_CHAR.get(c, c) for c in out)
+def maybe_traditional(text, target_lang):
+    return to_traditional(text) if target_lang == "zh-TW" else text
+
+# ---------- 共用診斷欄位（與 App/插件同名同文案，不無聲失敗） ----------
+DIAG_FIELDS = ("capture_rms","capture_rms_max","captured_seconds","speech_seconds",
+    "chunks_sent","chunks_dropped","chunks_skipped_silence","last_chars","total_chars",
+    "last_segments","stt_status","translate_status","model_status","last_error",
+    "translate_timeouts","stt_timeouts","last_latency_ms","last_latency_s",
+    "state","source","actual_backend","capture_latency_ms","stt_latency_ms",
+    "translate_latency_ms","display_latency_ms","cache_hits","deduped",
+    "batch_count","hardware_tier")
+class Diagnostics:
+    def __init__(self):
+        self.lock = threading.Lock(); self.reset()
+    def reset(self, cfg=None):
+        with self.lock:
+            self.d = {k: 0 for k in DIAG_FIELDS}
+            self.d.update(capture_rms=0, capture_rms_max=0, captured_seconds=0.0,
+                          speech_seconds=0.0, stt_status="未啟動", translate_status="未啟動",
+                          model_status="未啟動", last_error="", last_latency_ms=0,
+                          last_latency_s=0.0, state="stopped", source="",
+                          actual_backend="CPU", capture_latency_ms=0,
+                          stt_latency_ms=0, translate_latency_ms=0,
+                          display_latency_ms=0, cache_hits=0, deduped=0,
+                          batch_count=0, hardware_tier="")
+            if cfg:
+                self.d["stt_status"] = self.d["model_status"] = \
+                    f"{cfg.get('stt_provider') or '未設定'}（{cfg.get('stt_model') or '-'}）"
+                self.d["translate_status"] = \
+                    f"{cfg.get('translate_provider') or '未設定'}（{cfg.get('translate_model') or '-'}）" + \
+                    ("→繁體轉換" if cfg.get("target_lang") == "zh-TW" else "")
+    def begin(self, cfg=None):
+        # 一次性端點：保留累計計數，只更新供應商狀態
+        if cfg:
+            self.update(stt_status=f"{cfg.get('stt_provider') or '未設定'}（{cfg.get('stt_model') or '-'}）",
+                        translate_status=f"{cfg.get('translate_provider') or '未設定'}（{cfg.get('translate_model') or '-'}）"
+                        + ("→繁體轉換" if cfg.get("target_lang") == "zh-TW" else ""))
+    def update(self, **kw):
+        with self.lock:
+            for k, v in kw.items():
+                if k in self.d: self.d[k] = v
+            if "stt_status" in kw: self.d["model_status"] = kw["stt_status"]
+    def add(self, **kw):
+        with self.lock:
+            for k, v in kw.items():
+                if k in self.d and isinstance(self.d[k], (int, float)):
+                    self.d[k] = round(self.d[k] + v, 2) if isinstance(v, float) else self.d[k] + v
+    def snapshot(self, running=False, status=""):
+        with self.lock: d = dict(self.d)
+        d["running"] = running; d["status"] = status
+        d["summary"] = (
+            f"診斷｜擷取音量 RMS {d['capture_rms']}（最高 {d['capture_rms_max']}）"
+            f"｜已擷取 {d['captured_seconds']:.0f} 秒（語音 {d['speech_seconds']:.0f} 秒）"
+            f"｜送辨識 {d['chunks_sent']} 塊（丟舊 {d['chunks_dropped']}、靜音略過 {d['chunks_skipped_silence']}）"
+            f"｜辨識回傳 {d['last_chars']} 字（累計 {d['total_chars']} 字）"
+            f"｜STT：{d['stt_status']}｜翻譯：{d['translate_status']}"
+            f"｜延遲約 {d['last_latency_s']} 秒"
+            f"（擷取 {d.get('capture_latency_ms',0)}ms／辨識 {d.get('stt_latency_ms',0)}ms"
+            f"／翻譯 {d.get('translate_latency_ms',0)}ms／顯示 {d.get('display_latency_ms',0)}ms）"
+            f"｜狀態 {d.get('state','')}｜來源 {d.get('source','') or '-'}"
+            f"｜實際後端 {d.get('actual_backend','CPU')}｜快取命中 {d.get('cache_hits',0)}"
+            f"｜去重 {d.get('deduped',0)}"
+            f"｜翻譯逾時跳句 {d['translate_timeouts']} 次｜辨識逾時 {d['stt_timeouts']} 次"
+            f"｜最近錯誤：{d['last_error'] or '無'}")
+        return d
+EXT_DIAG = Diagnostics()  # 插件/App 一次性端點的診斷計數
+
+# ---------- 看門狗（逾時跳句，不讓單塊卡死整條管線） ----------
+TRANSLATE_TIMEOUT = 10.0   # 秒，與 App 一致
+STT_TIMEOUT = 15.0         # 秒基準；管線依塊長取 max(15, 塊長*3)
+class WatchdogTimeout(TimeoutError):
+    pass
+def run_watchdog(fn, timeout, label):
+    ex = ThreadPoolExecutor(max_workers=1)
+    fut = ex.submit(fn)
+    try:
+        return fut.result(timeout=timeout)
+    except FutureTimeout:
+        raise WatchdogTimeout(f"{label}逾時（{timeout:.0f} 秒）已跳過該句，繼續下一塊")
+    finally:
+        ex.shutdown(wait=False)  # 原生/網路呼叫無法強制中斷，遲到結果直接丟棄
+def translate_watchdog(text, cfg, diag=None):
+    diag = diag or EXT_DIAG
+    t0 = time.time()
+    try:
+        out = run_watchdog(lambda: translate_any(text, cfg), TRANSLATE_TIMEOUT, "翻譯")
+    except WatchdogTimeout as e:
+        diag.add(translate_timeouts=1); diag.update(last_error=str(e)); raise
+    out = maybe_traditional(out, cfg.get("target_lang"))
+    diag.update(last_latency_ms=int((time.time()-t0)*1000),
+                translate_latency_ms=int((time.time()-t0)*1000),
+                last_latency_s=round(time.time()-t0, 1),
+                translate_status=f"{cfg.get('translate_provider')}（{cfg.get('translate_model') or '-'}）"
+                                 + ("→繁體轉換" if cfg.get("target_lang") == "zh-TW" else ""))
+    return out
+def stt_watchdog(path, cfg, seg_seconds=5.0, diag=None):
+    diag = diag or EXT_DIAG
+    timeout = max(STT_TIMEOUT, seg_seconds * 3)
+    t0 = time.time()
+    try:
+        text, lang = run_watchdog(lambda: stt_transcribe(path, cfg), timeout, "辨識")
+    except WatchdogTimeout as e:
+        diag.add(stt_timeouts=1); diag.update(last_error=str(e)); raise
+    diag.update(last_chars=len(text or ""), last_segments=1 if text else 0,
+                stt_latency_ms=int((time.time()-t0)*1000),
+                actual_backend=(vulkan_probe(cfg)["actual_backend"]
+                                if cfg.get("stt_provider") == "whisper-cpp" else
+                                "CPU ONNX int8" if cfg.get("stt_provider") == "sherpa-onnx" else
+                                "CUDA" if cfg.get("stt_device") == "cuda" else "CPU"),
+                stt_status=f"{cfg.get('stt_provider')}（{cfg.get('stt_model') or '-'}）")
+    diag.add(total_chars=len(text or ""))
+    return text, lang
+
+# ---------- 設定 ----------
+def _clamp_num(v, lo, hi, default, cast=float):
+    try:
+        return max(lo, min(hi, cast(v)))
+    except (TypeError, ValueError):
+        return default
+
+def normalize_config(cfg):
+    """設定狀態一致：夾住數值範圍、枚舉退回預設、同步相容欄位。
+    cloud_model 同步等於翻譯模型（舊版欄位）；breeze_device 同步等於 stt_device。"""
+    cfg = {**DEFAULTS, **{k: v for k, v in (cfg or {}).items() if k in DEFAULTS}}
+    if cfg.get("cloud_provider") not in PROVIDER_TEMPLATES:
+        cfg["cloud_provider"] = "custom"
+    if cfg.get("fallback_order") not in ("local_first", "cloud_first", "local_only", "cloud_only"):
+        cfg["fallback_order"] = "local_first"
+    if cfg.get("stt_device") not in ("auto", "cpu", "cuda"):
+        cfg["stt_device"] = "auto"
+    cfg["breeze_device"] = cfg["stt_device"]
+    cfg["cloud_timeout"] = _clamp_num(cfg.get("cloud_timeout"), 5, 300, 60, float)
+    if float(cfg["cloud_timeout"]).is_integer():
+        cfg["cloud_timeout"] = int(cfg["cloud_timeout"])
+    cfg["cloud_retries"] = int(_clamp_num(cfg.get("cloud_retries"), 0, 5, 1, float))
+    cfg["cloud_temperature"] = _clamp_num(cfg.get("cloud_temperature"), 0, 2, 0.2, float)
+    cfg["stt_threads"] = int(_clamp_num(cfg.get("stt_threads"), 0, 64, 0, float))
+    cfg["cloud_stream"] = bool(cfg.get("cloud_stream"))
+    cfg["settings_version"] = SETTINGS_VERSION
+    if cfg.get("subtitle_source") not in ("auto", "official", "local", "cloud", "upload"):
+        cfg["subtitle_source"] = "auto"
+    if cfg.get("hardware_tier") not in ("auto", "entry", "mainstream", "flagship"):
+        cfg["hardware_tier"] = "auto"
+    if cfg.get("gpu_backend") not in ("cpu", "vulkan"):
+        cfg["gpu_backend"] = "cpu"
+    cfg["context_enabled"] = bool(cfg.get("context_enabled", True))
+    cfg["batch_enabled"] = bool(cfg.get("batch_enabled", True))
+    cfg["context_lines"] = int(_clamp_num(cfg.get("context_lines"), 0, 10, 3, float))
+    cfg["glossary_text"] = cfg.get("glossary_text") if isinstance(cfg.get("glossary_text"), str) else ""
+    for k in ("cloud_endpoint", "cloud_translate_model", "cloud_vision_model", "cloud_stt_model"):
+        cfg[k] = (cfg.get(k) or "").strip() if isinstance(cfg.get(k), str) else cfg.get(k) or ""
+    if cfg["cloud_translate_model"]:
+        cfg["cloud_model"] = cfg["cloud_translate_model"]
+    elif not cfg.get("cloud_model"):
+        cfg["cloud_model"] = ""
+    # cloud_translate_model 空但 cloud_model 有值＝舊版設定，cloud_model_for 會退回使用；
+    # UI 儲存時會同時送出兩欄，不會把已清除的模型 resurrect 回來。
+    return cfg
+
+def _migrate_legacy(raw):
+    """舊版（v1.4.0 以前）設定遷移：cloud_model 同時是翻譯+視覺模型、breeze_device 是裝置。"""
+    raw = dict(raw or {})
+    if "cloud_translate_model" not in raw and (raw.get("cloud_model") or "").strip():
+        raw["cloud_translate_model"] = raw["cloud_model"].strip()
+    if "stt_device" not in raw and raw.get("breeze_device") in ("auto", "cpu", "cuda"):
+        raw["stt_device"] = raw["breeze_device"]
+    # v1.5.0 設定版本遷移：只補新欄位預設，不清除金鑰、不改既有供應商選擇。
+    raw.setdefault("settings_version", SETTINGS_VERSION)
+    return raw
+
+def load_config():
+    DATA.mkdir(parents=True, exist_ok=True)
+    p = DATA / "config.json"
+    raw = {}
+    if p.exists():
+        try:
+            raw = json.loads(p.read_text(encoding="utf-8"))
+        except Exception:
+            raw = {}
+    return normalize_config(_migrate_legacy(raw))
+
+def save_config(cfg):
+    DATA.mkdir(parents=True, exist_ok=True)
+    (DATA / "config.json").write_text(
+        json.dumps(normalize_config(cfg), ensure_ascii=False, indent=2), encoding="utf-8")
+
+def mask_config(cfg):
+    out = dict(cfg)
+    for k in SECRET_KEYS:
+        v = out.get(k) or ""
+        out[k] = ("••••" + v[-4:]) if v else ""
+        out[k + "_set"] = bool(v)
+    return out
+
+def export_config(cfg):
+    # 匯出永遠不含金鑰；平面格式相容舊版，帶格式標記方便匯入辨識
+    out = {"kind": "ailt-settings-v1", "export_version": VERSION}
+    out.update({k: v for k, v in normalize_config(cfg).items() if k not in SECRET_KEYS})
+    return out
+
+def import_config(old, data):
+    """匯入設定：接受新版包裝或舊版平面 dict。金鑰一律不匯入（保留本機現有金鑰），
+    未知欄位忽略、數值夾範圍。回傳 (新設定, 已套用欄位數)。"""
+    if not isinstance(data, dict):
+        raise ValueError("匯入內容不是 JSON 物件")
+    inner = data.get("config") if isinstance(data.get("config"), dict) else data
+    inner = {k: v for k, v in inner.items() if k in DEFAULTS and k not in SECRET_KEYS}
+    if not inner:
+        raise ValueError("匯入檔裡沒有可辨識的設定欄位（金鑰不會匯入，請確認檔案是本程式匯出的設定）")
+    return merge_config(old, _migrate_legacy(inner)), len(inner)
+
+def reset_config():
+    """恢復預設（含清除金鑰）：回傳預設設定，呼叫端負責儲存。"""
+    return normalize_config(dict(DEFAULTS))
+
+def merge_config(old, new):
+    cfg = dict(old)
+    new = dict(new or {})
+    # 舊欄位相容：只送 cloud_model 時視為翻譯模型；只送 breeze_device 時視為裝置
+    if "cloud_model" in new and "cloud_translate_model" not in new:
+        new["cloud_translate_model"] = new["cloud_model"]
+    if "breeze_device" in new and "stt_device" not in new:
+        new["stt_device"] = new["breeze_device"]
+    for k, v in new.items():
+        if k not in DEFAULTS:
+            continue
+        if k in SECRET_KEYS and isinstance(v, str) and "•" in v:
+            continue  # 遮罩值不覆寫真金鑰
+        cfg[k] = v
+    if "cloud_translate_model" in new:
+        cfg["cloud_model"] = (new["cloud_translate_model"] or "").strip() \
+            if isinstance(new["cloud_translate_model"], str) else ""
+    return normalize_config(cfg)
+
+def apply_provider_template(cfg, template_id):
+    """套用供應商範本：填端點；建議模型只填空欄，不覆寫使用者已填的模型；金鑰不動。"""
+    tpl = PROVIDER_TEMPLATES.get(template_id)
+    if not tpl:
+        raise ValueError(f"未知供應商範本：{template_id}")
+    cfg = dict(cfg)
+    cfg["cloud_provider"] = template_id
+    if tpl["endpoint"]:
+        cfg["cloud_endpoint"] = tpl["endpoint"]
+    for k, v in tpl["suggest"].items():
+        if v and not (cfg.get(k) or "").strip():
+            cfg[k] = v
+    return normalize_config(cfg)
+
+# ---------- 資料庫 ----------
+def db():
+    DATA.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(DATA / "app.db")
+    con.row_factory = sqlite3.Row
+    con.execute("CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY, ts REAL, kind TEXT, query TEXT, url TEXT, title TEXT)")
+    con.execute("CREATE TABLE IF NOT EXISTS cues(id INTEGER PRIMARY KEY, session TEXT, start REAL, end REAL, source TEXT, translated TEXT)")
+    con.commit()
+    return con
+
+def add_history(kind, query="", url="", title=""):
+    con = db(); con.execute("INSERT INTO history(ts,kind,query,url,title) VALUES(?,?,?,?,?)",
+                             (time.time(), kind, query, url, title)); con.commit(); con.close()
+
+# ---------- URL / 平台 ----------
+def valid_url(u):
+    try:
+        p = urllib.parse.urlparse(u)
+        return p.scheme in ("http", "https") and bool(p.netloc)
+    except Exception:
+        return False
+
+def detect_platform(u):
+    host = urllib.parse.urlparse(u).netloc.lower()
+    if "youtube.com" in host or "youtu.be" in host: return "youtube"
+    if "twitch.tv" in host: return "twitch"
+    if u.lower().split("?")[0].endswith(".m3u8"): return "hls"
+    return "other"
+
+def youtube_id(u):
+    p = urllib.parse.urlparse(u)
+    if "youtu.be" in p.netloc:
+        return p.path.strip("/").split("/")[0] or None
+    q = urllib.parse.parse_qs(p.query)
+    if q.get("v"): return q["v"][0]
+    m = re.search(r"/(?:live|embed|shorts)/([A-Za-z0-9_-]{6,})", p.path)
+    return m.group(1) if m else None
+
+def embed_url(u, parent_host="localhost", parent_origin=None, target_lang="zh-TW"):
+    plat = detect_platform(u)
+    if plat == "youtube":
+        vid = youtube_id(u)
+        if not vid: return None
+        # YouTube 2025-10 起嵌入強制以 HTTP Referer 識別嵌入方（錯誤 153）。
+        # 本地網頁由瀏覽器送出 Referer（iframe 設 referrerpolicy），origin 參數
+        # 帶實際頁面 origin（http://127.0.0.1:8772 或區網 IP）盡力符合規範；
+        # localhost/區網 origin 是否被 YouTube 接受依其政策，不保證，介面會誠實標示。
+        origin = parent_origin or f"http://{parent_host}"
+        cc = "zh-TW" if target_lang == "zh-TW" else (target_lang or "zh-TW")
+        q = urllib.parse.urlencode({"autoplay": 1, "rel": 0, "playsinline": 1,
+                                    "origin": origin, "enablejsapi": 1,
+                                    "cc_load_policy": 1, "hl": cc, "cc_lang_pref": cc})
+        return f"https://www.youtube.com/embed/{vid}?{q}"
+    if plat == "twitch":
+        ch = urllib.parse.urlparse(u).path.strip("/").split("/")[0]
+        return f"https://player.twitch.tv/?channel={urllib.parse.quote(ch)}&parent={parent_host}&autoplay=true" if ch else None
+    return None
+
+# ---------- 字幕格式 ----------
+def _ts_to_sec(s):
+    s = s.strip().replace(",", ".")
+    parts = s.split(":")
+    try:
+        if len(parts) == 3: return int(parts[0]) * 3600 + int(parts[1]) * 60 + float(parts[2])
+        if len(parts) == 2: return int(parts[0]) * 60 + float(parts[1])
+    except ValueError:
+        return 0.0
+    return 0.0
+
+def _sec_to_ts(sec, comma=True):
+    sec = max(0.0, float(sec)); h = int(sec // 3600); m = int(sec % 3600 // 60); s = sec % 60
+    sep = "," if comma else "."
+    return f"{h:02d}:{m:02d}:{s:06.3f}".replace(".", sep)
+
+def parse_srt(text):
+    cues = []
+    blocks = re.split(r"\n\s*\n", (text or "").replace("\r\n", "\n").strip())
+    for b in blocks:
+        lines = [l for l in b.split("\n") if l.strip()]
+        if not lines: continue
+        if lines[0].strip().isdigit(): lines = lines[1:]
+        if lines and lines[0].strip().upper() == "WEBVTT": lines = lines[1:]
+        if not lines or "-->" not in lines[0]: continue
+        a, _, bb = lines[0].partition("-->")
+        cues.append({"start": _ts_to_sec(a), "end": _ts_to_sec(bb.split()[0]),
+                     "source": "\n".join(lines[1:]).strip(), "translated": ""})
+    return cues
+
+def format_srt(cues, bilingual=True):
+    out = []
+    for i, c in enumerate(cues, 1):
+        text = c.get("translated") or c.get("source", "")
+        if bilingual and c.get("translated") and c.get("source") and c["translated"] != c["source"]:
+            text = c["translated"] + "\n" + c["source"]
+        out.append(f"{i}\n{_sec_to_ts(c['start'])} --> {_sec_to_ts(c['end'])}\n{text}\n")
+    return "\n".join(out)
+
+def format_vtt(cues, bilingual=True):
+    body = format_srt(cues, bilingual).replace(",", ".")
+    # 移除序號行
+    lines = [l for l in body.split("\n") if not l.strip().isdigit()]
+    return "WEBVTT\n\n" + "\n".join(lines)
+
+# ---------- 音訊切塊 / VAD ----------
+def wav_rms(data):
+    try:
+        with wave.open(io.BytesIO(data)) as w:
+            frames = w.readframes(w.getnframes()); width = w.getsampwidth()
+    except Exception:
+        return 0.0
+    if not frames: return 0.0
+    if width == 2:
+        n = len(frames) // 2
+        vals = struct.unpack("<" + "h" * n, frames[: n * 2])
+        return math.sqrt(sum(v * v for v in vals) / max(1, n)) / 32768.0
+    return 0.0
+
+def should_transcribe(data, threshold=0.008):
+    return wav_rms(data) >= threshold
+
+def chunk_plan(duration, chunk=5.0, overlap=0.5):
+    """回傳 (start,end) 切塊計畫；含重疊避免切斷句子。"""
+    plan, t = [], 0.0
+    step = max(0.5, chunk - overlap)
+    while t < duration:
+        plan.append((round(t, 3), round(min(duration, t + chunk), 3)))
+        t += step
+    return plan
+
+# ---------- 搜尋解析 ----------
+def _runs_text(obj):
+    if isinstance(obj, dict):
+        if "runs" in obj: return "".join(r.get("text", "") for r in obj["runs"])
+        if "simpleText" in obj: return obj["simpleText"]
+    return ""
+
+def parse_youtube_html(html):
+    m = re.search(r"var ytInitialData = (\{.*?\});</script>", html or "", re.S)
+    if not m:
+        m = re.search(r'ytInitialData"\s*:\s*(\{.*?\})\s*,\s*"', html or "", re.S)
+    if not m: return []
+    try:
+        data = json.loads(m.group(1))
+    except Exception:
+        return []
+    results, seen = [], set()
+    def walk(o):
+        if isinstance(o, dict):
+            v = o.get("videoRenderer")
+            if isinstance(v, dict) and v.get("videoId") and v["videoId"] not in seen:
+                seen.add(v["videoId"])
+                badges = [b.get("metadataBadgeRenderer", {}).get("label", "") for b in v.get("badges", [])]
+                live = any("LIVE" in (b or "").upper() for b in badges) or \
+                    bool(v.get("thumbnailOverlays") and "LIVE" in json.dumps(v["thumbnailOverlays"]).upper())
+                thumbs = v.get("thumbnail", {}).get("thumbnails", [])
+                results.append({
+                    "platform": "youtube", "id": v["videoId"],
+                    "title": _runs_text(v.get("title", {})),
+                    "channel": _runs_text(v.get("ownerText", {})) or _runs_text(v.get("longBylineText", {})),
+                    "live": live,
+                    "viewers": _runs_text(v.get("viewCountText", {})),
+                    "thumbnail": thumbs[-1]["url"] if thumbs else "",
+                    "url": f"https://www.youtube.com/watch?v={v['videoId']}",
+                })
+            for x in o.values(): walk(x)
+        elif isinstance(o, list):
+            for x in o: walk(x)
+    walk(data)
+    return results
+
+def parse_twitch_html(html):
+    results, seen = [], set()
+    # 渲染後 DOM：頻道連結 + 鄰近標題文字（盡力解析，解析不到就回空，不假造）
+    for m in re.finditer(r'href="/([A-Za-z0-9_]{3,25})"[^>]*>(.*?)</a>', html or "", re.S):
+        ch, inner = m.group(1), re.sub(r"<[^>]+>", " ", m.group(2))
+        inner = re.sub(r"\s+", " ", inner).strip()
+        if ch.lower() in ("directory", "videos", "search", "settings", "login", "signup", "p", "turbo", "jobs") or ch in seen:
+            continue
+        if not inner: continue
+        seen.add(ch)
+        results.append({"platform": "twitch", "id": ch, "title": inner[:120], "channel": ch,
+                        "live": True, "viewers": "", "thumbnail": "",
+                        "url": f"https://www.twitch.tv/{ch}"})
+        if len(results) >= 30: break
+    return results
+
+# ---------- 元件偵測 ----------
+def find_tool(name):
+    local = TOOLS / (name + (".exe" if os.name == "nt" else ""))
+    if local.exists(): return str(local)
+    return shutil.which(name)
+
+def find_browser():
+    cands = []
+    if os.name == "nt":
+        for root in [os.environ.get("ProgramFiles", r"C:\Program Files"),
+                     os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
+                     os.environ.get("LOCALAPPDATA", "")]:
+            if root:
+                cands += [Path(root) / "Microsoft/Edge/Application/msedge.exe",
+                          Path(root) / "Google/Chrome/Application/chrome.exe"]
+    else:
+        for n in ("microsoft-edge", "google-chrome", "chromium", "chromium-browser"):
+            p = shutil.which(n)
+            if p: cands.append(Path(p))
+    for c in cands:
+        if c and Path(c).exists(): return str(c)
+    return None
+
+def tool_version(path, args=("--version",)):
+    if not path: return None
+    try:
+        r = subprocess.run([path, *args], capture_output=True, text=True, timeout=10)
+        line = (r.stdout or r.stderr or "").strip().split("\n")[0]
+        return line[:120] or None
+    except Exception:
+        return None
+
+def components_status(cfg=None):
+    cfg = cfg or load_config()
+    yt, ff, br = find_tool("yt-dlp"), find_tool("ffmpeg"), find_browser()
+    try:
+        import faster_whisper  # noqa
+        fw = True
+    except Exception:
+        fw = False
+    return {
+        "yt_dlp": {"found": bool(yt), "path": yt, "version": tool_version(yt)},
+        "ffmpeg": ffmpeg_status(ff),
+        "browser": {"found": bool(br), "path": br,
+                    "name": "Edge" if br and "edge" in br.lower() else ("Chrome/Chromium" if br else None)},
+        "faster_whisper": {"found": fw},
+        "whisper_cpp": {"found": bool(cfg.get("whisper_cpp_path") and Path(cfg["whisper_cpp_path"]).exists())},
+        "stt_provider": cfg.get("stt_provider"), "translate_provider": cfg.get("translate_provider"),
+        "cdp_endpoint": cfg.get("cdp_endpoint") or "", "breeze": breeze_status(),
+        "sherpa_onnx": {"found": sherpa_model_status("sensevoice-int8")["runtime_installed"],
+                        "models": {m["id"]: sherpa_model_status(m["id"])
+                                   for m in MODEL_CATALOG if m["provider"] == "sherpa-onnx"}},
+        "model_catalog": model_catalog_status(cfg),
+        "hardware": hardware_profile(cfg), "vulkan": vulkan_probe(cfg),
+        "tesseract": tesseract_status(cfg),
+        "cloud": {"configured": cloud_configured(cfg),
+                  "provider": cfg.get("cloud_provider") or "custom",
+                  "endpoint": cfg.get("cloud_endpoint") or "",
+                  "model": cloud_model_for(cfg, "translate"),
+                  "translate_model": cloud_model_for(cfg, "translate"),
+                  "vision_model": cloud_model_for(cfg, "vision"),
+                  "stt_model": cloud_model_for(cfg, "stt")},
+        "local_models": models_inventory(cfg),
+        "platform": sys.platform,
+    }
+
+# v1.4.2：ffmpeg 改用 LGPL 建置（舊版 gyan.dev essentials 為 GPLv3）。
+# FFmpeg-Builds（原 BtbN）win64-lgpl-shared：--enable-version3 --enable-shared，
+# 無 --enable-gpl / --enable-nonfree，libx264/libx265/libfdk-aac 皆 disable，
+# 授權 LGPL-3.0-or-later；含 HLS/HTTPS、AAC/Opus/MP3/Vorbis 解碼、segment/wav。
+# ffmpeg 是外部元件：安裝包不包含，使用者按下才下載，本程式以子程序呼叫、不連結。
+FFMPEG_BUILD = {
+    "url": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/"
+           "ffmpeg-n9.1-latest-win64-lgpl-shared-9.1.zip",
+    "archive": "ffmpeg-n9.1-latest-win64-lgpl-shared-9.1.zip",
+    "variant": "Windows x86_64 LGPL shared（FFmpeg 9.1）",
+    "license": "LGPL-3.0-or-later",
+    "approx_label": "約 79 MB",
+    "source_url": "https://ffmpeg.org/download.html",
+    "build_source_url": "https://github.com/FFmpeg-Builds/FFmpeg-Builds",
+    "license_file": "ffmpeg-LICENSE.txt",
+    "build_info_file": "ffmpeg-BUILD-INFO.txt",
+}
+DOWNLOADS = {
+    "yt-dlp": {"url": "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe",
+               "file": "yt-dlp.exe", "label": "yt-dlp（官方 GitHub release，Unlicense）"},
+    "ffmpeg": {"url": FFMPEG_BUILD["url"], "file": "ffmpeg.zip",
+               "label": "ffmpeg LGPL 建置（FFmpeg-Builds，LGPL-3.0-or-later）"},
+}
+
+def classify_ffmpeg_version_output(text):
+    """由 `ffmpeg -version` 全文判斷建置授權：lgpl / gpl / nonfree / unknown。"""
+    t = text or ""
+    if "--enable-nonfree" in t:
+        return "nonfree"
+    if "--enable-gpl" in t or "essentials_build" in t or "gyan.dev" in t:
+        return "gpl"
+    if "configuration:" in t:
+        return "lgpl"
+    return "unknown"
+
+def ffmpeg_status(path=None):
+    """ffmpeg 元件狀態＋授權判定；舊 GPL 版只提示重新下載，不自動刪檔。"""
+    path = path if path is not None else find_tool("ffmpeg")
+    lic = TOOLS / FFMPEG_BUILD["license_file"]
+    info = TOOLS / FFMPEG_BUILD["build_info_file"]
+    out = {"found": bool(path), "path": path, "version": None,
+           "license_kind": "missing" if not path else "unknown",
+           "license_file": str(lic), "license_file_exists": lic.exists(),
+           "build_info_exists": info.exists(),
+           "needs_redownload": False, "notice": ""}
+    if not path:
+        out["notice"] = ("尚未下載。ffmpeg 是外部元件、安裝包不包含；按下載後才會從 "
+                         "FFmpeg-Builds 下載 LGPL 建置（" + FFMPEG_BUILD["approx_label"] +
+                         "），授權檔保留在 tools/" + FFMPEG_BUILD["license_file"] + "。")
+        return out
+    full = ""
+    try:
+        r = subprocess.run([path, "-version"], capture_output=True, text=True, timeout=10)
+        full = (r.stdout or "") + (r.stderr or "")
+    except Exception:
+        pass
+    out["version"] = (full.strip().split("\n")[0][:120] or None) if full.strip() else None
+    kind = classify_ffmpeg_version_output(full)
+    out["license_kind"] = kind
+    if kind in ("gpl", "nonfree"):
+        out["needs_redownload"] = True
+        label = "GPL" if kind == "gpl" else "nonfree（不可再散布）"
+        out["notice"] = (f"偵測到目前 ffmpeg 是 {label} 建置（舊版下載來源）。"
+                         "請按「下載 ffmpeg（LGPL）」重新下載 LGPL 版覆蓋；"
+                         "本程式不會自動刪除你的檔案，舊檔在你按下載前保持原樣。")
+    elif kind == "lgpl" and lic.exists():
+        out["notice"] = ("LGPL 建置，授權檔保留在 tools/" + FFMPEG_BUILD["license_file"] +
+                         "；原始碼見 ffmpeg.org 與 FFmpeg-Builds 建置來源。")
+    elif kind == "lgpl":
+        out["notice"] = ("configuration 未含 --enable-gpl/--enable-nonfree（LGPL 方向）；"
+                         "若為自備版本，請自行保留該建置的授權檔，"
+                         "或按下載取得 LGPL 版與授權檔。")
+    else:
+        out["notice"] = ("無法由版本輸出判定授權建置；建議按「下載 ffmpeg（LGPL）」"
+                         "取得 LGPL 版與授權檔（不會自動刪除現有檔案）。")
+    return out
+
+def extract_ffmpeg_archive(zip_path, tools_dir=None):
+    """解出 LGPL shared 建置的 bin 執行檔/DLL，並保留 LICENSE 與建置資訊。
+
+    只取 bin/ 下的 .exe/.dll（shared 版需要 DLL 與 exe 同目錄）與根目錄
+    LICENSE.txt（存為 tools/ffmpeg-LICENSE.txt）；不解壓 doc/include/lib。
+    缺 ffmpeg.exe 或 LICENSE 時直接報錯、不寫入半成品。
+    """
+    tools_dir = Path(tools_dir) if tools_dir else TOOLS
+    tools_dir.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(zip_path) as z:
+        names = z.namelist()
+        bin_files = [n for n in names
+                     if "/bin/" in n.replace("\\", "/")
+                     and Path(n).suffix.lower() in (".exe", ".dll")
+                     and Path(n).name.lower() != "ffplay.exe"]
+        lic_names = [n for n in names if Path(n).name.upper() in ("LICENSE.TXT", "LICENSE")]
+        if not any(Path(n).name.lower() == "ffmpeg.exe" for n in bin_files):
+            raise RuntimeError("下載的壓縮檔裡找不到 bin/ffmpeg.exe，已停止，未覆蓋現有檔案")
+        if not lic_names:
+            raise RuntimeError("下載的壓縮檔裡找不到 LICENSE，已停止，未覆蓋現有檔案")
+        extracted = []
+        for name in bin_files:
+            out = tools_dir / Path(name).name
+            out.write_bytes(z.read(name))
+            extracted.append(out.name)
+        lic_out = tools_dir / FFMPEG_BUILD["license_file"]
+        lic_out.write_bytes(z.read(lic_names[0]))
+    info_out = tools_dir / FFMPEG_BUILD["build_info_file"]
+    info_out.write_text(
+        "ffmpeg 外部元件建置資訊（愛翻譯本地版下載時記錄）\n"
+        f"建置：{FFMPEG_BUILD['variant']}\n"
+        f"壓縮檔：{FFMPEG_BUILD['archive']}\n"
+        f"下載來源：{FFMPEG_BUILD['url']}\n"
+        f"授權：{FFMPEG_BUILD['license']}（授權全文見同目錄 {FFMPEG_BUILD['license_file']}）\n"
+        f"FFmpeg 原始碼：{FFMPEG_BUILD['source_url']}\n"
+        f"建置腳本來源：{FFMPEG_BUILD['build_source_url']}\n"
+        "說明：ffmpeg 不包含在本安裝包內，由使用者在元件頁觸發下載；"
+        "本程式以子程序呼叫 ffmpeg.exe，不連結其函式庫。\n"
+        f"解出檔案：{', '.join(sorted(extracted))}\n",
+        encoding="utf-8")
+    return {"extracted": sorted(extracted), "license_file": str(lic_out),
+            "build_info_file": str(info_out)}
+_dl_state = {"running": False, "tool": None, "progress": 0, "message": "", "error": ""}
+
+# ---------- Breeze-ASR-25（聯發科，台灣華語）----------
+# 原始模型：MediaTek-Research/Breeze-ASR-25（Whisper large-v2 微調，Apache-2.0，
+# 台灣華語輸出繁體＋英文＋中英混雜；日文等其他語言不在優化/驗證範圍）。
+# 本地版用 faster-whisper/CTranslate2 路線：CT2 轉換版為社群 shdennlin 製作
+# （ct2-transformers-converter 自官方 transformers 格式轉換，來源與授權在 UI 明示），
+# int8_float16 約 1.5GB，GPU/CPU 皆可（compute_type=default 由 CT2 依裝置選）。
+# whisper.cpp ggml 版（q5_k 約 1.1GB）亦存在，但需使用者自備 whisper.cpp 執行檔，
+# 整合不如 faster-whisper 乾淨，故預設選項採 CT2 路線。
+BREEZE = {
+    "name": "Breeze-ASR-25（台灣華語，聯發科）",
+    "model_label": "Breeze-ASR-25 CT2 int8_float16",
+    "repo": "shdennlin/breeze-asr-25-ct2",
+    "upstream": "MediaTek-Research/Breeze-ASR-25",
+    "license": "Apache-2.0",
+    "approx_bytes": 1_560_000_000,
+    "size_label": "約 1.5 GB",
+    "files": ["model.bin", "config.json", "vocabulary.json",
+              "tokenizer.json", "preprocessor_config.json"],
+    "subdir": "int8_float16",
+    "note": "台灣華語＋英文最佳、輸出繁體；日文等其他語言不建議，請切回一般 Whisper 模型。"
+            "large 模型 CPU 可能跟不上直播，建議有 NVIDIA 獨顯 GPU，或接受較高延遲/跳塊。",
+}
+MODELS = BASE / "models"
+def breeze_dir():
+    return MODELS / "breeze-asr-25-ct2-int8_float16"
+def breeze_file_url(fname):
+    return (f"https://huggingface.co/{BREEZE['repo']}/resolve/main/"
+            f"{BREEZE['subdir']}/{fname}")
+def breeze_status():
+    d = breeze_dir()
+    files = {}
+    total = 0
+    for f in BREEZE["files"]:
+        fp = d / f
+        sz = fp.stat().st_size if fp.exists() else 0
+        files[f] = sz; total += sz
+    # model.bin 完整約 1.55GB；門檻 500MB 排除下載中斷的半成品被誤判就緒
+    downloaded = all(files[f] > 0 for f in BREEZE["files"]) and files["model.bin"] > 500_000_000
+    return {"downloaded": downloaded, "path": str(d), "bytes": total,
+            "files": files, "name": BREEZE["name"], "model_label": BREEZE["model_label"],
+            "repo": BREEZE["repo"], "upstream": BREEZE["upstream"],
+            "license": BREEZE["license"], "size_label": BREEZE["size_label"],
+            "approx_bytes": BREEZE["approx_bytes"], "note": BREEZE["note"],
+            "download": dict(_breeze_dl_state)}
+_breeze_dl_state = {"running": False, "progress": 0, "message": "", "error": ""}
+def apply_breeze_config():
+    cfg = load_config()
+    cfg["stt_provider"] = "breeze-asr"
+    cfg["stt_model"] = BREEZE["model_label"]
+    save_config(cfg)
+    return cfg
+def download_breeze():
+    if _breeze_dl_state["running"]:
+        return False
+    def run():
+        _breeze_dl_state.update(running=True, progress=0, message="下載 Breeze-ASR-25 模型中…", error="")
+        try:
+            d = breeze_dir(); d.mkdir(parents=True, exist_ok=True)
+            done_total = 0
+            for fname in BREEZE["files"]:
+                dest = d / fname
+                if dest.exists() and dest.stat().st_size > 0 and fname != "model.bin":
+                    done_total += dest.stat().st_size; continue
+                if fname == "model.bin" and dest.exists() and dest.stat().st_size > 500_000_000:
+                    done_total += dest.stat().st_size; continue
+                part = d / (fname + ".part")
+                req = urllib.request.Request(breeze_file_url(fname),
+                        headers={"User-Agent": "AILiveTranslate/" + VERSION})
+                with urllib.request.urlopen(req, timeout=300) as r, open(part, "wb") as f:
+                    total = int(r.headers.get("Content-Length") or 0); done = 0
+                    while True:
+                        chunk = r.read(262144)
+                        if not chunk: break
+                        f.write(chunk); done += len(chunk)
+                        est = done_total + done
+                        _breeze_dl_state["progress"] = min(99, int(est * 100 / BREEZE["approx_bytes"]))
+                        _breeze_dl_state["message"] = (f"下載 {fname}：{est/1e9:.2f} / "
+                                                       f"{BREEZE['approx_bytes']/1e9:.2f} GB")
+                if total and done < total:
+                    raise RuntimeError(f"{fname} 下載不完整（{done}/{total} bytes），請重新下載")
+                part.replace(dest)
+                done_total += dest.stat().st_size
+            if not breeze_status()["downloaded"]:
+                raise RuntimeError("下載完成但模型檔不完整，請刪除後重新下載")
+            apply_breeze_config()
+            _breeze_dl_state.update(progress=100,
+                message="完成：Breeze-ASR-25 已下載並自動設為 STT 供應商（來源語言建議選繁體中文或自動）")
+        except Exception as e:
+            _breeze_dl_state["error"] = f"Breeze-ASR 下載失敗：{e}"
+        finally:
+            _breeze_dl_state["running"] = False
+    threading.Thread(target=run, daemon=True).start()
+    return True
+def delete_breeze():
+    if _breeze_dl_state["running"]:
+        return False
+    d = breeze_dir()
+    if d.exists():
+        shutil.rmtree(d)
+    for k in [k for k in _fw_model if k.startswith("breeze-asr")]:
+        del _fw_model[k]
+    return True
+def breeze_language_ok(source_lang):
+    return source_lang in ("auto", "", None, "zh-TW", "zh-CN", "zh", "en")
+
+# ---------- v1.4.1 本地模型容量管理 ----------
+def size_label(n):
+    n = float(n or 0)
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return f"{n:.0f} {unit}" if unit in ("B", "KB") else f"{n:.1f} {unit}"
+        n /= 1024
+
+def _dir_bytes(p):
+    total = 0
+    try:
+        for root, _dirs, files in os.walk(p):
+            for f in files:
+                try: total += (Path(root) / f).stat().st_size
+                except OSError: pass
+    except OSError:
+        pass
+    return total
+
+def _hf_hub_cache():
+    env = os.environ.get("HUGGINGFACE_HUB_CACHE")
+    if env: return Path(env)
+    home = os.environ.get("HF_HOME")
+    if home: return Path(home) / "hub"
+    return Path.home() / ".cache" / "huggingface" / "hub"
+
+def models_inventory(cfg=None):
+    """盤點本地模型佔用：Breeze（models/）、faster-whisper（HF 快取）、
+    models/ 其他資料夾、whisper.cpp 模型檔。標示使用中與未使用刪除建議，不自動刪除。"""
+    cfg = cfg or load_config()
+    items = []
+    provider, model = cfg.get("stt_provider"), (cfg.get("stt_model") or "")
+    def add(mid, label, path, nbytes, in_use, deletable, kind):
+        items.append({"id": mid, "label": label, "path": str(path), "bytes": int(nbytes),
+                      "size_label": size_label(nbytes), "in_use": bool(in_use),
+                      "deletable": bool(deletable), "kind": kind,
+                      "suggestion": ("目前使用中，保留。" if in_use else
+                                     f"目前未使用，可刪除釋放 {size_label(nbytes)}（需要時再重新下載）。"
+                                     if deletable else
+                                     "目前未使用；這是你自備的路徑，請自行確認後手動刪除。")})
+    if MODELS.exists():
+        for d in sorted(p for p in MODELS.iterdir() if p.is_dir()):
+            if d == breeze_dir():
+                add("breeze", BREEZE["model_label"], d, _dir_bytes(d),
+                    provider == "breeze-asr", True, "breeze")
+            else:
+                add("models:" + d.name, d.name, d, _dir_bytes(d),
+                    provider == "faster-whisper" and model == str(d), True, "local-dir")
+    hub = _hf_hub_cache()
+    if hub.exists():
+        for d in sorted(hub.glob("models--*faster-whisper*")):
+            if not d.is_dir(): continue
+            name = d.name.split("faster-whisper-")[-1] if "faster-whisper-" in d.name else d.name
+            add("hf:" + d.name, f"faster-whisper {name}", d, _dir_bytes(d),
+                provider == "faster-whisper" and model == name, True, "faster-whisper")
+    wpath = (cfg.get("whisper_model_path") or "").strip()
+    if wpath and Path(wpath).exists():
+        add("whisper-cpp-model", "whisper.cpp 模型檔（" + Path(wpath).name + "）", wpath,
+            Path(wpath).stat().st_size, provider == "whisper-cpp",
+            Path(wpath).resolve().is_relative_to(MODELS.resolve()) if MODELS.exists() else False,
+            "whisper-cpp")
+    total = sum(i["bytes"] for i in items)
+    unused = sum(i["bytes"] for i in items if not i["in_use"] and i["deletable"])
+    try:
+        free = shutil.disk_usage(BASE).free
+    except OSError:
+        free = None
+    return {"items": items, "total_bytes": total, "total_label": size_label(total),
+            "unused_deletable_bytes": unused, "unused_deletable_label": size_label(unused),
+            "disk_free_bytes": free, "disk_free_label": size_label(free) if free is not None else "",
+            "note": "只盤點本程式 models/、faster-whisper 的 Hugging Face 快取與你填的 whisper.cpp 模型檔；"
+                    "刪除前請確認未使用，需要時可重新下載。"}
+
+def delete_local_model(model_id, cfg=None):
+    """刪除未使用的本地模型。只允許 models/ 與 HF 快取內的 faster-whisper 資料夾，
+    使用中的模型拒絕刪除；任意路徑一律不接受（防誤刪）。"""
+    cfg = cfg or load_config()
+    inv = {i["id"]: i for i in models_inventory(cfg)["items"]}
+    item = inv.get(model_id)
+    if not item:
+        raise ValueError("找不到這個模型（可能已刪除），請重新整理容量清單")
+    if item["in_use"]:
+        raise ValueError(f"「{item['label']}」目前使用中，不能刪除；請先在設定切換 STT 供應商/模型再刪")
+    if not item["deletable"]:
+        raise ValueError(f"「{item['label']}」是你自備的路徑，本程式不代刪，請自行確認後手動刪除：{item['path']}")
+    target = Path(item["path"]).resolve()
+    roots = [MODELS.resolve(), _hf_hub_cache().resolve()]
+    if not any(target.is_relative_to(r) and target != r for r in roots):
+        raise ValueError("模型路徑不在可管理範圍內，拒絕刪除")
+    if model_id == "breeze":
+        if not delete_breeze():
+            raise ValueError("模型下載進行中，無法刪除")
+    elif target.is_dir():
+        shutil.rmtree(target)
+    elif target.exists():
+        target.unlink()
+    for k in [k for k in _fw_model if item["label"].split()[-1] in k or k.startswith("breeze-asr")]:
+        del _fw_model[k]
+    return {"deleted": item["label"], "freed_label": item["size_label"],
+            "note": f"已刪除「{item['label']}」，釋放約 {item['size_label']}。需要時可重新下載。"}
+
+def download_component(tool):
+    if tool not in DOWNLOADS or _dl_state["running"]:
+        return False
+    def run():
+        _dl_state.update(running=True, tool=tool, progress=0, message="下載中…", error="")
+        try:
+            TOOLS.mkdir(parents=True, exist_ok=True)
+            info = DOWNLOADS[tool]; dest = TOOLS / info["file"]
+            req = urllib.request.Request(info["url"], headers={"User-Agent": "AILiveTranslate/" + VERSION})
+            with urllib.request.urlopen(req, timeout=120) as r, open(dest, "wb") as f:
+                total = int(r.headers.get("Content-Length") or 0); done = 0
+                while True:
+                    chunk = r.read(65536)
+                    if not chunk: break
+                    f.write(chunk); done += len(chunk)
+                    _dl_state["progress"] = int(done * 100 / total) if total else 0
+            if tool == "ffmpeg":
+                _dl_state["message"] = "解壓縮 ffmpeg（LGPL，保留授權檔）…"
+                extract_ffmpeg_archive(dest, TOOLS)
+                dest.unlink(missing_ok=True)
+            exe = TOOLS / (tool + ".exe")
+            ver = tool_version(str(exe), ("-version",) if tool == "ffmpeg" else ("--version",))
+            if not ver:
+                raise RuntimeError("下載完成但無法執行驗證，請確認防毒軟體未攔截")
+            if tool == "ffmpeg":
+                st = ffmpeg_status(str(exe))
+                if st["license_kind"] != "lgpl" or not st["license_file_exists"]:
+                    raise RuntimeError(
+                        "下載的 ffmpeg 授權驗證未通過（判定：" + st["license_kind"] +
+                        "），未當作完成；請勿使用此檔，稍後重試或回報")
+                _dl_state.update(progress=100, message=(
+                    f"完成：{ver}（LGPL 建置，授權檔保留在 tools/"
+                    + FFMPEG_BUILD["license_file"] + "）"))
+            else:
+                _dl_state.update(progress=100, message=f"完成：{ver}")
+        except Exception as e:
+            _dl_state["error"] = f"下載失敗：{e}"
+        finally:
+            _dl_state["running"] = False
+    threading.Thread(target=run, daemon=True).start()
+    return True
+
+# ---------- 無頭瀏覽器（Edge/Chrome dump-dom + 自備 CDP） ----------
+def headless_dump_dom(url, wait_ms=9000):
+    browser = find_browser()
+    if not browser:
+        raise RuntimeError("找不到 Edge/Chrome，請安裝 Edge（Windows 內建）或在設定填自備 CDP 端點")
+    with tempfile.TemporaryDirectory() as td:
+        cmd = [browser, "--headless=new", "--disable-gpu", "--no-first-run",
+               "--disable-extensions", f"--user-data-dir={td}",
+               f"--virtual-time-budget={wait_ms}", "--dump-dom", url]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    if not r.stdout:
+        raise RuntimeError("無頭瀏覽器沒有回傳頁面內容：" + (r.stderr or "")[:200])
+    return r.stdout
+
+class _WS:
+    """最小 WebSocket client（CDP 用，ws:// 明文）。"""
+    def __init__(self, url, timeout=20):
+        p = urllib.parse.urlparse(url)
+        if p.scheme not in ("ws", ""):
+            raise RuntimeError("CDP 端點只支援 ws://（本機/區網）")
+        self.sock = socket.create_connection((p.hostname or "127.0.0.1", p.port or 9222), timeout=timeout)
+        key = base64.b64encode(os.urandom(16)).decode()
+        path = p.path or "/"
+        self.sock.sendall((f"GET {path} HTTP/1.1\r\nHost: {p.netloc}\r\nUpgrade: websocket\r\n"
+                           f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
+        buf = b""
+        while b"\r\n\r\n" not in buf:
+            buf += self.sock.recv(4096)
+        if b"101" not in buf.split(b"\r\n")[0]:
+            raise RuntimeError("CDP WebSocket 握手失敗")
+        self.buf = buf.split(b"\r\n\r\n", 1)[1]
+        self._id = 0
+    def _send(self, text):
+        data = text.encode(); mask = os.urandom(4)
+        head = bytearray([0x81])
+        n = len(data)
+        if n < 126: head.append(0x80 | n)
+        elif n < 65536: head.append(0x80 | 126); head += struct.pack(">H", n)
+        else: head.append(0x80 | 127); head += struct.pack(">Q", n)
+        masked = bytes(b ^ mask[i % 4] for i, b in enumerate(data))
+        self.sock.sendall(bytes(head) + mask + masked)
+    def _recv_exact(self, n):
+        while len(self.buf) < n:
+            chunk = self.sock.recv(65536)
+            if not chunk: raise RuntimeError("CDP 連線中斷")
+            self.buf += chunk
+        out, self.buf = self.buf[:n], self.buf[n:]
+        return out
+    def _recv_msg(self):
+        payload = b""
+        while True:
+            h = self._recv_exact(2); fin, op = h[0] & 0x80, h[0] & 0x0F
+            ln = h[1] & 0x7F
+            if ln == 126: ln = struct.unpack(">H", self._recv_exact(2))[0]
+            elif ln == 127: ln = struct.unpack(">Q", self._recv_exact(8))[0]
+            data = self._recv_exact(ln) if ln else b""
+            if op == 9: continue
+            payload += data
+            if fin: return payload.decode("utf-8", "ignore")
+    def call(self, method, params=None, session=None):
+        self._id += 1; mid = self._id
+        msg = {"id": mid, "method": method, "params": params or {}}
+        if session: msg["sessionId"] = session
+        self._send(json.dumps(msg))
+        while True:
+            resp = json.loads(self._recv_msg())
+            if resp.get("id") == mid:
+                if "error" in resp: raise RuntimeError(str(resp["error"])[:200])
+                return resp.get("result", {})
+
+def cdp_fetch_html(endpoint, url, wait_s=8):
+    ws = _WS(endpoint)
+    try:
+        target = ws.call("Target.createTarget", {"url": "about:blank"})
+        tid = target["targetId"]
+        sess = ws.call("Target.attachToTarget", {"targetId": tid, "flatten": True})["sessionId"]
+        ws.call("Page.enable", session=sess)
+        ws.call("Page.navigate", {"url": url}, session=sess)
+        time.sleep(wait_s)
+        r = ws.call("Runtime.evaluate",
+                    {"expression": "document.documentElement.outerHTML", "returnByValue": True}, session=sess)
+        return r.get("result", {}).get("value", "") or ""
+    finally:
+        try: ws.sock.close()
+        except Exception: pass
+
+# ---------- 搜尋三層 ----------
+def search_ytdlp(query, platform, live_only, sort):
+    yt = find_tool("yt-dlp")
+    if not yt: raise RuntimeError("yt-dlp 未安裝")
+    if platform == "twitch":
+        raise RuntimeError("yt-dlp 不支援 Twitch 關鍵字搜尋")
+    q = query + (" live" if live_only else "")
+    cmd = [yt, "--dump-json", "--flat-playlist", "--no-warnings", f"ytsearch20:{q}"]
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    results = []
+    for line in r.stdout.splitlines():
+        try: v = json.loads(line)
+        except Exception: continue
+        live = bool(v.get("is_live") or v.get("live_status") == "is_live")
+        if live_only and not live and v.get("live_status"):
+            continue
+        results.append({"platform": "youtube", "id": v.get("id", ""), "title": v.get("title", ""),
+                        "channel": v.get("channel") or v.get("uploader", ""), "live": live,
+                        "viewers": str(v.get("concurrent_view_count") or v.get("view_count") or ""),
+                        "thumbnail": (v.get("thumbnails") or [{}])[-1].get("url", "") if v.get("thumbnails") else "",
+                        "url": v.get("url") or f"https://www.youtube.com/watch?v={v.get('id','')}"})
+    if not results:
+        raise RuntimeError("yt-dlp 沒有回傳結果：" + (r.stderr or "")[:200])
+    return results
+
+def search_headless(query, platform, live_only, sort, cfg):
+    if platform == "youtube":
+        sp = "&sp=EgJAAQ%253D%253D" if live_only else ""
+        url = "https://www.youtube.com/results?search_query=" + urllib.parse.quote(query) + sp
+    else:
+        url = "https://www.twitch.tv/search?term=" + urllib.parse.quote(query)
+    if cfg.get("cdp_endpoint"):
+        html = cdp_fetch_html(cfg["cdp_endpoint"], url)
+        engine = "自備 CDP 端點"
+    else:
+        html = headless_dump_dom(url)
+        engine = "Edge/Chrome headless"
+    results = parse_youtube_html(html) if platform == "youtube" else parse_twitch_html(html)
+    if live_only and platform == "youtube":
+        live = [r for r in results if r["live"]]
+        if live: results = live
+    if not results:
+        raise RuntimeError(f"{engine} 已載入頁面但解析不到結果（平台可能改版或擋自動化），請改貼連結或用官方 API")
+    return results, engine
+
+def _http_json(url, data=None, headers=None, timeout=30):
+    body = json.dumps(data).encode() if data is not None else None
+    req = urllib.request.Request(url, data=body, method="POST" if body else "GET",
+                                 headers={"Content-Type": "application/json", **(headers or {})})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8", "ignore"))
+
+def search_official(query, platform, live_only, sort, cfg):
+    if platform == "youtube":
+        if not cfg.get("youtube_key"): raise RuntimeError("未設定 YouTube Data API 金鑰")
+        params = {"part": "snippet", "type": "video", "maxResults": "20", "q": query,
+                  "key": cfg["youtube_key"], "order": {"relevance": "relevance", "date": "date", "views": "viewCount"}.get(sort, "relevance")}
+        if live_only: params["eventType"] = "live"
+        d = _http_json("https://www.googleapis.com/youtube/v3/search?" + urllib.parse.urlencode(params))
+        return [{"platform": "youtube", "id": i["id"]["videoId"], "title": i["snippet"]["title"],
+                 "channel": i["snippet"]["channelTitle"],
+                 "live": i["snippet"].get("liveBroadcastContent") == "live", "viewers": "",
+                 "thumbnail": i["snippet"]["thumbnails"]["medium"]["url"],
+                 "url": f"https://www.youtube.com/watch?v={i['id']['videoId']}"} for i in d.get("items", [])]
+    if not (cfg.get("twitch_id") and cfg.get("twitch_secret")):
+        raise RuntimeError("未設定 Twitch Client ID/Secret")
+    tok = _http_json("https://id.twitch.tv/oauth2/token", data=None, headers={}) if False else None
+    body = urllib.parse.urlencode({"client_id": cfg["twitch_id"], "client_secret": cfg["twitch_secret"],
+                                   "grant_type": "client_credentials"}).encode()
+    req = urllib.request.Request("https://id.twitch.tv/oauth2/token", data=body)
+    with urllib.request.urlopen(req, timeout=30) as r:
+        token = json.loads(r.read())["access_token"]
+    d = _http_json("https://api.twitch.tv/helix/search/channels?live_only=" + ("true" if live_only else "false") +
+                   "&query=" + urllib.parse.quote(query),
+                   headers={"Client-Id": cfg["twitch_id"], "Authorization": "Bearer " + token})
+    return [{"platform": "twitch", "id": i["broadcaster_login"], "title": i.get("title", ""),
+             "channel": i.get("display_name", ""), "live": bool(i.get("is_live")), "viewers": "",
+             "thumbnail": i.get("thumbnail_url", ""), "url": f"https://www.twitch.tv/{i['broadcaster_login']}"}
+            for i in d.get("data", [])]
+
+def do_search(query, platform, live_only, sort, cfg):
+    attempts = []
+    for name, fn in [("yt-dlp", lambda: (search_ytdlp(query, platform, live_only, sort), "yt-dlp")),
+                     ("無頭瀏覽器", lambda: search_headless(query, platform, live_only, sort, cfg)),
+                     ("官方 API", lambda: (search_official(query, platform, live_only, sort, cfg), "官方 API"))]:
+        try:
+            results, engine = fn()
+            if results:
+                return {"results": results, "engine": engine, "attempts": attempts}
+            attempts.append(f"{name}：無結果")
+        except Exception as e:
+            attempts.append(f"{name}：{e}")
+    return {"results": [], "engine": None, "attempts": attempts,
+            "error": "三層搜尋都沒有結果。請看下方原因，或直接貼直播連結。"}
+
+# ---------- STT / 翻譯供應商 ----------
+_fw_model = {}
+# ---------- sherpa-onnx 原生 CPU 模型（v1.5.0） ----------
+_sherpa_recognizer = {}
+_sherpa_dl_state = {"running": False, "model": None, "progress": 0, "message": "", "error": ""}
+
+def _read_wav_samples(path):
+    with wave.open(path) as w:
+        rate, width, channels = w.getframerate(), w.getsampwidth(), w.getnchannels()
+        frames = w.readframes(w.getnframes())
+    if width != 2:
+        raise RuntimeError("sherpa-onnx 需要 16-bit PCM wav（管線已轉 16kHz 單聲道）")
+    vals = struct.unpack("<" + "h" * (len(frames) // 2), frames)
+    if channels > 1:
+        vals = [sum(vals[i:i + channels]) / channels
+                for i in range(0, len(vals) - channels + 1, channels)]
+    return rate, [v / 32768.0 for v in vals]
+
+def sherpa_transcribe(wav_path, cfg):
+    model_id = cfg.get("stt_model") or "sensevoice-int8"
+    entry = catalog_entry(model_id)
+    if not entry or entry.get("provider") != "sherpa-onnx":
+        raise RuntimeError(f"未知 sherpa-onnx 模型：{model_id}。請在模型目錄選 SenseVoice／"
+                           "Moonshine Base JA／Zipformer 八語。")
+    src = (cfg.get("source_lang") or "auto")
+    if src != "auto" and src not in entry["languages"] and src.split("-")[0] not in entry["languages"]:
+        raise RuntimeError(f"{entry['label']} 不支援來源語言 {src}；支援："
+                           + "、".join(entry["languages"]) + "。請改語言或換推薦模型。")
+    st = sherpa_model_status(model_id)
+    if not st["runtime_installed"]:
+        raise RuntimeError("尚未安裝 sherpa-onnx：" + st["next_step"])
+    if not st["downloaded"]:
+        raise RuntimeError(f"{entry['label']} 模型尚未下載/放入（{entry['size_label']}，"
+                           f"{entry['download']}）存放位置：{st['path']}")
+    import sherpa_onnx
+    threads = int(cfg.get("stt_threads") or 0) or hardware_profile(cfg)["threads"]
+    key = f"{model_id}:{threads}:{src}"
+    d = sherpa_model_dir(model_id)
+    if key not in _sherpa_recognizer:
+        if model_id == "sensevoice-int8":
+            lang = {"zh-TW": "zh", "zh-CN": "zh"}.get(src, src if src in ("en", "ja", "ko") else "auto")
+            rec = sherpa_onnx.OfflineRecognizer.from_sense_voice(
+                model=str(d / "model.int8.onnx"), tokens=str(d / "tokens.txt"),
+                num_threads=threads, use_itn=True, language=lang, provider="cpu")
+        elif model_id == "moonshine-base-ja":
+            rec = sherpa_onnx.OfflineRecognizer.from_moonshine(
+                preprocessor=str(d / "preprocess.onnx") if (d / "preprocess.onnx").exists() else "",
+                encoder=str(d / "encoder_model.onnx"),
+                uncached_decoder=str(d / "uncached_decoder_model.onnx")
+                if (d / "uncached_decoder_model.onnx").exists() else str(d / "decoder_model_merged.onnx"),
+                cached_decoder=str(d / "cached_decoder_model.onnx")
+                if (d / "cached_decoder_model.onnx").exists() else str(d / "decoder_model_merged.onnx"),
+                tokens=str(d / "tokens.txt"), num_threads=threads, provider="cpu")
+        else:  # zipformer-8lang：串流 transducer，整塊餵入後取結果
+            rec = sherpa_onnx.OnlineRecognizer.from_transducer(
+                encoder=str(d / "encoder.int8.onnx"), decoder=str(d / "decoder.int8.onnx"),
+                joiner=str(d / "joiner.int8.onnx"), tokens=str(d / "tokens.txt"),
+                num_threads=threads, provider="cpu")
+        _sherpa_recognizer[key] = rec
+    rec = _sherpa_recognizer[key]
+    rate, samples = _read_wav_samples(wav_path)
+    stream = rec.create_stream()
+    stream.accept_waveform(rate, samples)
+    if model_id == "zipformer-8lang":
+        stream.input_finished()
+        while rec.is_ready(stream):
+            rec.decode_stream(stream)
+        return normalize_asr_text(rec.get_result(stream).text), src
+    rec.decode_stream(stream)
+    return normalize_asr_text(stream.result.text), src
+
+def download_sherpa_model(model_id):
+    """只下載目錄中有官方 archive_url 的模型（目前 SenseVoice）；按了才下載。"""
+    entry = catalog_entry(model_id)
+    if not entry or not entry.get("archive_url"):
+        raise ValueError((entry or {}).get("download") or "此模型沒有一鍵下載來源")
+    if _sherpa_dl_state["running"]:
+        return False
+    def run():
+        _sherpa_dl_state.update(running=True, model=model_id, progress=0,
+                                message=f"下載 {entry['label']}（{entry['size_label']}）…", error="")
+        try:
+            import tarfile
+            dest_dir = sherpa_model_dir(model_id)
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            archive = dest_dir / "model.tar.bz2.part"
+            req = urllib.request.Request(entry["archive_url"],
+                                         headers={"User-Agent": "AILiveTranslate/" + VERSION})
+            with urllib.request.urlopen(req, timeout=300) as r, open(archive, "wb") as f:
+                total = int(r.headers.get("Content-Length") or 0); done = 0
+                while True:
+                    chunk = r.read(262144)
+                    if not chunk: break
+                    f.write(chunk); done += len(chunk)
+                    _sherpa_dl_state["progress"] = int(done * 90 / total) if total else 0
+                    _sherpa_dl_state["message"] = f"下載 {entry['label']}：{size_label(done)}"
+            with tarfile.open(archive, "r:bz2") as tar:
+                for member in tar.getmembers():
+                    name = Path(member.name).name
+                    if name in entry["files"] and member.isfile():
+                        src = tar.extractfile(member)
+                        if src:
+                            (dest_dir / name).write_bytes(src.read())
+            archive.unlink(missing_ok=True)
+            if not sherpa_model_status(model_id)["downloaded"]:
+                raise RuntimeError("下載完成但模型檔不完整，請刪除後重新下載")
+            cfg = load_config(); cfg["stt_provider"] = "sherpa-onnx"; cfg["stt_model"] = model_id
+            save_config(cfg)
+            _sherpa_dl_state.update(progress=100,
+                message=f"完成：{entry['label']} 已下載並設為 STT（CPU ONNX int8）。"
+                        + sherpa_model_status(model_id)["next_step"])
+        except Exception as e:
+            _sherpa_dl_state["error"] = f"模型下載失敗：{e}"
+        finally:
+            _sherpa_dl_state["running"] = False
+    threading.Thread(target=run, daemon=True).start()
+    return True
+
+def stt_transcribe(wav_path, cfg):
+    provider = cfg.get("stt_provider", "none")
+    if provider == "faster-whisper":
+        from faster_whisper import WhisperModel
+        name = cfg.get("stt_model") or "base"
+        # 裝置：auto＝CPU int8 保守預設（大部分裝置可跑）；cuda 需 NVIDIA 驅動與 CUDA 函式庫
+        device = cfg.get("stt_device") or "auto"
+        device = "cpu" if device == "auto" else device
+        threads = int(cfg.get("stt_threads") or 0)
+        key = f"fw:{name}:{device}:{threads}"
+        if key not in _fw_model:
+            kw = {"device": device,
+                  "compute_type": "int8" if device == "cpu" else "default"}
+            if threads > 0: kw["cpu_threads"] = threads
+            _fw_model[key] = WhisperModel(name, **kw)
+        _fw_model[name] = _fw_model[key]  # 相容舊快取鍵
+        lang = None if cfg.get("source_lang") in ("auto", "", None) else cfg["source_lang"].split("-")[0]
+        segments, info = _fw_model[name].transcribe(wav_path, language=lang, vad_filter=True)
+        return " ".join(s.text.strip() for s in segments).strip(), getattr(info, "language", lang or "")
+    if provider == "breeze-asr":
+        if not breeze_language_ok(cfg.get("source_lang")):
+            raise RuntimeError("Breeze-ASR-25 只優化台灣華語＋英文，來源語言 "
+                               f"{cfg.get('source_lang')} 不適用：請把來源改自動/繁體中文，"
+                               "或把 STT 切回一般 Whisper 模型")
+        st = breeze_status()
+        if not st["downloaded"]:
+            raise RuntimeError("Breeze-ASR-25 模型尚未下載：請到元件頁按「下載 Breeze-ASR-25」"
+                               f"（{BREEZE['size_label']}，來源 Hugging Face {BREEZE['repo']}）")
+        try:
+            from faster_whisper import WhisperModel
+        except Exception:
+            raise RuntimeError("尚未安裝 faster-whisper：請先 pip install faster-whisper 再用 Breeze-ASR")
+        device = cfg.get("stt_device") or cfg.get("breeze_device") or "auto"
+        threads = int(cfg.get("stt_threads") or 0)
+        key = f"breeze-asr:{device}:{threads}"
+        if key not in _fw_model:
+            kw = {"device": device, "compute_type": "default"}
+            if threads > 0: kw["cpu_threads"] = threads
+            _fw_model[key] = WhisperModel(str(breeze_dir()), **kw)
+        src = cfg.get("source_lang")
+        lang = "zh" if src in ("zh-TW", "zh-CN", "zh") else ("en" if src == "en" else None)
+        segments, info = _fw_model[key].transcribe(wav_path, language=lang, vad_filter=True)
+        return " ".join(s.text.strip() for s in segments).strip(), getattr(info, "language", lang or "")
+    if provider == "whisper-cpp":
+        exe, model = cfg.get("whisper_cpp_path"), cfg.get("whisper_model_path")
+        if not (exe and Path(exe).exists() and model and Path(model).exists()):
+            raise RuntimeError("whisper.cpp 執行檔或模型檔不存在，請在設定填正確路徑")
+        out = wav_path + ".txt"
+        cmd = [exe, "-m", model, "-f", wav_path, "-otxt", "-of", wav_path, "-nt"]
+        threads = int(cfg.get("stt_threads") or 0)
+        if threads > 0: cmd += ["-t", str(threads)]
+        probe = vulkan_probe(cfg)
+        if probe["actual_backend"] == "CPU":
+            cmd.append("-ng")  # 明確 CPU；選 Vulkan 但探測不到 DLL 也退回 CPU，不假裝加速
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+        if not Path(out).exists():
+            raise RuntimeError("whisper.cpp 沒有輸出：" + (r.stderr or "")[:200])
+        return Path(out).read_text(encoding="utf-8", errors="ignore").strip(), ""
+    if provider == "sherpa-onnx":
+        return sherpa_transcribe(wav_path, cfg)
+    if provider == "openai":
+        endpoint = (cfg.get("stt_endpoint") or "").rstrip("/")
+        if not endpoint: raise RuntimeError("未設定 STT 端點")
+        boundary = "----ailt" + uuid.uuid4().hex
+        audio = Path(wav_path).read_bytes()
+        parts = []
+        def field(name, value):
+            return (f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").encode()
+        parts.append(field("model", cfg.get("stt_model") or "whisper-1"))
+        if cfg.get("source_lang") not in ("auto", "", None):
+            parts.append(field("language", cfg["source_lang"].split("-")[0]))
+        suffix = Path(wav_path).suffix.lower() or ".wav"
+        mime = {".wav": "audio/wav", ".webm": "audio/webm", ".ogg": "audio/ogg",
+                ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".mp4": "audio/mp4"}.get(suffix, "application/octet-stream")
+        parts.append((f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"chunk{suffix}\"\r\n"
+                      f"Content-Type: {mime}\r\n\r\n").encode() + audio + b"\r\n")
+        parts.append(f"--{boundary}--\r\n".encode())
+        headers = {"Content-Type": f"multipart/form-data; boundary={boundary}"}
+        if cfg.get("stt_key"): headers["Authorization"] = "Bearer " + cfg["stt_key"]
+        req = urllib.request.Request(endpoint + "/audio/transcriptions", data=b"".join(parts), headers=headers)
+        with urllib.request.urlopen(req, timeout=120) as r:
+            d = json.loads(r.read().decode("utf-8", "ignore"))
+        return (d.get("text") or "").strip(), d.get("language", "")
+    raise RuntimeError("尚未設定 STT 供應商：請到設定選 Breeze-ASR-25 / faster-whisper / sherpa-onnx / whisper.cpp / OpenAI 相容端點")
+
+def _translate_raw(text, cfg, context=None, glossary=None):
+    if not text: return ""
+    provider = cfg.get("translate_provider", "none")
+    target = LANGS.get(cfg.get("target_lang"), cfg.get("target_lang"))
+    if provider == "libre":
+        endpoint = (cfg.get("translate_endpoint") or "").rstrip("/")
+        d = _http_json(endpoint + "/translate",
+                       {"q": text, "source": "auto", "target": (cfg.get("target_lang") or "zh").split("-")[0],
+                        "format": "text"}, timeout=60)
+        return d.get("translatedText", "")
+    if provider == "openai":
+        endpoint = (cfg.get("translate_endpoint") or "").rstrip("/")
+        model = cfg.get("translate_model")
+        if not endpoint or not model:
+            raise RuntimeError("翻譯供應商未設定完整：需要端點與模型名稱（例如 Ollama 的 qwen2.5:7b）")
+        headers = {}
+        if cfg.get("translate_key"): headers["Authorization"] = "Bearer " + cfg["translate_key"]
+        system = f"你是即時字幕翻譯。把使用者文字翻成{target}，只輸出譯文，不要解釋。保留專有名詞。"
+        if glossary:
+            system += " 術語表（必須照用）：" + "；".join(f"{a}→{b}" for a, b in glossary.items())
+        messages = [{"role": "system", "content": system}]
+        for src_ctx, dst_ctx in (context or []):
+            messages += [{"role": "user", "content": src_ctx},
+                         {"role": "assistant", "content": dst_ctx}]
+        messages.append({"role": "user", "content": text})
+        d = _http_json(endpoint + "/chat/completions", {
+            "model": model, "temperature": _clamp_num(cfg.get("cloud_temperature"), 0, 2, 0.2),
+            "messages": messages}, headers=headers, timeout=90)
+        return d["choices"][0]["message"]["content"].strip()
+    raise RuntimeError("尚未設定翻譯供應商：請到設定選 OpenAI 相容端點（含 Ollama/LM Studio）或 LibreTranslate")
+
+def translate_text(text, cfg, context=None, glossary=None):
+    return maybe_traditional(_translate_raw(text, cfg, context=context, glossary=glossary),
+                             cfg.get("target_lang"))
+
+def provider_readiness(cfg):
+    # 狀態與實際一致：雲端辨識模型已填時 STT 算就緒；翻譯依備援順序判定
+    # （只用雲端時只有本地供應商不算就緒，反之亦然）。
+    cfg = effective_stt_cfg(cfg)
+    missing = []
+    if cfg.get("stt_provider") in (None, "none", ""):
+        missing.append("STT 語音辨識供應商（設定頁選擇並填寫）")
+    if cfg.get("stt_provider") == "breeze-asr":
+        if not breeze_status()["downloaded"]:
+            missing.append(f"Breeze-ASR-25 模型（元件頁一鍵下載，{BREEZE['size_label']}）")
+        if not breeze_language_ok(cfg.get("source_lang")):
+            missing.append("Breeze-ASR-25 不適用目前來源語言（只優化台灣華語＋英文，"
+                           "請改自動/繁體中文或切回一般 Whisper）")
+        try:
+            import faster_whisper  # noqa
+        except Exception:
+            missing.append("faster-whisper（pip install faster-whisper，Breeze-ASR 需要）")
+    if not translate_available(cfg):
+        missing.append("翻譯供應商（設定頁選擇並填寫；備援順序目前為"
+                       + FALLBACK_LABELS.get(cfg.get("fallback_order") or "local_first", "") + "）")
+    if not find_tool("yt-dlp"): missing.append("yt-dlp（元件頁一鍵下載）")
+    if not find_tool("ffmpeg"): missing.append("ffmpeg（元件頁一鍵下載）")
+    return missing
+
+
+# ---------- v1.4.0 四功能：對話 / 語音 / 畫面截圖文字 / 雲端整合 ----------
+# 邊界：本地版沒有內建 OCR、沒有內建模型。OCR 二選一：本機 tesseract（需自行安裝＋
+# 語言包）或雲端視覺模型（OpenAI 相容，需自備端點/模型/金鑰）；依現況只推薦一條。
+# 語音/對話錄音由瀏覽器麥克風錄下上傳本程式，再用既有 STT 供應商辨識＋翻譯；
+# 瀏覽器麥克風通常只在 localhost 或 https 可用，區網 http 可能被瀏覽器封鎖（UI 明示）。
+OCR_LANG_PACKS = {"chi_tra": "繁體中文", "jpn": "日文", "kor": "韓文", "eng": "英文"}
+TESSERACT_INSTALL_HINT = ("安裝步驟（Windows）：1) 到 UB Mannheim 的 Tesseract 官方安裝頁"
+    "（github.com/UB-Mannheim/tesseract/wiki）下載安裝程式；2) 安裝時在語言包勾選"
+    "繁體中文（chi_tra）、日文（jpn）、韓文（kor）、英文（eng）；"
+    "3) 安裝後重開本程式，或在設定頁填 tesseract.exe 完整路徑。")
+CLOUD_SETUP_HINT = ("設定步驟：到「設定」頁「雲端（OpenAI 相容）」填端點（例 https://api.openai.com/v1）、"
+    "模型名稱與你的金鑰，按儲存後再按連線測試。金鑰只存本機 data/config.json、遮罩顯示。")
+STT_SETUP_HINT = ("下一步：到「設定」頁選一個 STT 供應商——台灣華語推薦 Breeze-ASR-25"
+    "（元件頁下載模型）、日文等其他語言推薦 faster-whisper（pip install faster-whisper），"
+    "或填雲端 OpenAI 相容端點＋STT 模型；儲存後回來再錄音。")
+TRANSLATE_SETUP_HINT = ("下一步：到「設定」頁設定翻譯——填雲端 OpenAI 相容端點/模型/金鑰，"
+    "或選既有翻譯供應商（Ollama/LM Studio 的 OpenAI 相容端點、LibreTranslate）；儲存後再試。")
+
+def _recommend_stt_model(source_lang):
+    # 依來源語言只推薦一個模型、只下載那一個，不列一排讓使用者猜。
+    lang = (source_lang or "auto").split("-")[0]
+    if lang == "zh":
+        return {"id": "breeze-asr", "provider": "breeze-asr", "model": BREEZE["model_label"],
+                "label": "Breeze-ASR-25（台灣華語，聯發科）",
+                "why": "台灣華語＋英文最佳、直接輸出繁體；只下載這一個模型（約 1.5 GB，元件頁一鍵下載）。",
+                "next_step": "先 pip install faster-whisper，再到元件頁按「下載並套用 Breeze-ASR-25」。"}
+    if lang == "ja":
+        return {"id": "faster-whisper-small", "provider": "faster-whisper", "model": "small",
+                "label": "faster-whisper small（日文推薦）",
+                "why": "日文辨識準確度優先；本地版沒有 App 的 Moonshine 日文引擎，"
+                       "small 是本地版日文只下載一個的推薦（CPU int8 可跑，首次使用自動下載模型）。",
+                "next_step": "pip install faster-whisper 後，在設定頁套用推薦即可，首次辨識會下載 small。"}
+    if lang == "en":
+        return {"id": "faster-whisper-base", "provider": "faster-whisper", "model": "base",
+                "label": "faster-whisper base（英文推薦）",
+                "why": "英文用 base 已足夠且快；只下載這一個模型。",
+                "next_step": "pip install faster-whisper 後，在設定頁套用推薦即可，首次辨識會下載 base。"}
+    return {"id": "faster-whisper-small", "provider": "faster-whisper", "model": "small",
+            "label": "faster-whisper small（多語推薦）",
+            "why": "來源語言未定或為其他語言時，small 多語準確度較穩；只下載這一個模型。",
+            "next_step": "pip install faster-whisper 後，在設定頁套用推薦即可，首次辨識會下載 small。"}
+
+def recommend_stt_model(source_lang):
+    rec = _recommend_stt_model(source_lang)
+    engine = next((e for e in STT_ENGINES if e["id"] == rec["provider"]), None)
+    rec["engine_label"] = engine["label"] if engine else rec["provider"]
+    rec["engine_reason"] = engine["why"] if engine else ""
+    rec["engines"] = STT_ENGINES
+    return rec
+
+FALLBACK_LABELS = {"local_first": "本機/既有優先，失敗退回雲端",
+                   "cloud_first": "雲端優先，失敗退回本機/既有",
+                   "local_only": "只用本機/既有供應商",
+                   "cloud_only": "只用雲端"}
+CLOUD_COST_NOTE = ("費用與隱私：雲端服務會收到你送出的文字/圖片/音訊，可能依用量收費；"
+                   "本地服務（Ollama/LM Studio/127.0.0.1）不離開電腦、免費。"
+                   "金鑰只存本機 data/config.json、遮罩顯示、匯出/匯入不含，請勿貼到聊天或公開場合。")
+
+def cloud_model_for(cfg, purpose="translate"):
+    """三用途分開模型：翻譯 / 視覺 OCR / 語音辨識。視覺留空用翻譯模型；
+    翻譯留空時退回舊版 cloud_model（相容 v1.4.0 設定）。"""
+    cfg = cfg or {}
+    if purpose == "stt":
+        return (cfg.get("cloud_stt_model") or "").strip()
+    if purpose == "vision":
+        return (cfg.get("cloud_vision_model") or "").strip() or cloud_model_for(cfg, "translate")
+    return (cfg.get("cloud_translate_model") or "").strip() or (cfg.get("cloud_model") or "").strip()
+
+def cloud_configured(cfg, purpose="translate"):
+    return bool((cfg.get("cloud_endpoint") or "").strip() and cloud_model_for(cfg, purpose))
+
+def effective_stt_cfg(cfg):
+    # STT 未選但雲端填了 STT 模型時，用雲端端點/金鑰當 OpenAI 相容 STT（不假設 chat 模型可辨識）
+    cfg = dict(cfg)
+    if cfg.get("stt_provider") in (None, "none", "") and (cfg.get("cloud_endpoint") or "").strip() \
+            and (cfg.get("cloud_stt_model") or "").strip():
+        cfg["stt_provider"] = "openai"
+        cfg["stt_endpoint"] = cfg["cloud_endpoint"]
+        cfg["stt_model"] = cfg["cloud_stt_model"]
+        if cfg.get("cloud_key"): cfg["stt_key"] = cfg["cloud_key"]
+    return cfg
+
+def fallback_sequence(cfg):
+    """依備援順序回傳要嘗試的路線清單（只含已設定的）：cloud / existing。
+    預設 local_first（預設本地、省費用）；cloud_only/local_only 不退回另一邊。"""
+    order = cfg.get("fallback_order") or "local_first"
+    cloud = cloud_configured(cfg, "translate")
+    existing = cfg.get("translate_provider") not in (None, "none", "")
+    seq = {"cloud_first": ["cloud", "existing"], "local_first": ["existing", "cloud"],
+           "cloud_only": ["cloud"], "local_only": ["existing"]}.get(order, ["existing", "cloud"])
+    return [r for r in seq if (cloud if r == "cloud" else existing)]
+
+def translate_available(cfg):
+    return bool(fallback_sequence(cfg))
+
+def _retryable(e):
+    code = getattr(e, "code", None)
+    if code is None:
+        m = re.search(r"\b(401|403|400|404|429|5\d\d)\b", str(e))
+        code = int(m.group(1)) if m else None
+    if code is not None:
+        return code == 429 or code >= 500
+    return isinstance(e, (urllib.error.URLError, TimeoutError, ConnectionError, OSError)) \
+        or "connection" in str(e).lower() or "timed out" in str(e).lower()
+
+def parse_sse_chat(lines):
+    """解析 OpenAI 相容串流（SSE）回傳，組出完整文字。"""
+    parts = []
+    for raw in lines:
+        line = raw.decode("utf-8", "ignore") if isinstance(raw, bytes) else str(raw)
+        line = line.strip()
+        if not line.startswith("data:"):
+            continue
+        payload = line[5:].strip()
+        if payload == "[DONE]":
+            break
+        try:
+            d = json.loads(payload)
+            delta = d["choices"][0].get("delta") or d["choices"][0].get("message") or {}
+            if delta.get("content"):
+                parts.append(delta["content"])
+        except Exception:
+            continue
+    return "".join(parts).strip()
+
+def _http_sse_lines(url, data, headers=None, timeout=60):
+    req = urllib.request.Request(url, data=json.dumps(data).encode(), method="POST",
+                                 headers={"Content-Type": "application/json", **(headers or {})})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read().decode("utf-8", "ignore").splitlines()
+
+def _cloud_chat(messages, cfg, timeout=None, purpose="translate"):
+    endpoint = (cfg.get("cloud_endpoint") or "").strip().rstrip("/")
+    model = cloud_model_for(cfg, purpose)
+    if not endpoint or not model:
+        label = {"translate": "翻譯", "vision": "視覺 OCR", "stt": "語音辨識"}.get(purpose, purpose)
+        raise RuntimeError(f"尚未設定雲端端點/{label}模型。" + CLOUD_SETUP_HINT)
+    headers = {}
+    if cfg.get("cloud_key"): headers["Authorization"] = "Bearer " + cfg["cloud_key"]
+    eff_timeout = timeout if timeout else _clamp_num(cfg.get("cloud_timeout"), 5, 300, 60)
+    retries = int(_clamp_num(cfg.get("cloud_retries"), 0, 5, 1))
+    payload = {"model": model,
+               "temperature": _clamp_num(cfg.get("cloud_temperature"), 0, 2, 0.2),
+               "messages": messages}
+    last_err = None
+    for attempt in range(retries + 1):
+        try:
+            if cfg.get("cloud_stream"):
+                out = parse_sse_chat(_http_sse_lines(
+                    endpoint + "/chat/completions", {**payload, "stream": True},
+                    headers=headers, timeout=eff_timeout))
+                if not out:
+                    raise RuntimeError("雲端串流回傳空內容，請確認模型支援串流，或在設定關閉串流")
+                return out
+            d = _http_json(endpoint + "/chat/completions", payload,
+                           headers=headers, timeout=eff_timeout)
+            try:
+                return d["choices"][0]["message"]["content"].strip()
+            except Exception:
+                raise RuntimeError("雲端服務回傳格式不符 OpenAI 相容 chat/completions，請確認端點與模型名稱")
+        except Exception as e:
+            last_err = e
+            if attempt < retries and _retryable(e):
+                time.sleep(min(0.3 * (2 ** attempt), 2.0))
+                continue
+            raise
+    raise last_err  # pragma: no cover
+
+def translate_with_fallback(text, source_lang, target_lang, cfg, context=None, glossary=None):
+    # 依備援順序嘗試（預設本機/既有優先）；第一條失敗退回下一條並明示，不無聲切換、不假裝成功。
+    # 回傳 (譯文, via, warning)；via: cloud / existing
+    if not text: return "", "", ""
+    target_name = LANGS.get(target_lang, target_lang)
+    cfg_t = dict(cfg); cfg_t["target_lang"] = target_lang
+    if source_lang: cfg_t["source_lang"] = source_lang
+    seq = fallback_sequence(cfg)
+    if not seq:
+        raise RuntimeError("尚未設定翻譯供應商（備援順序目前為"
+                           + FALLBACK_LABELS.get(cfg.get("fallback_order") or "local_first", "")
+                           + "）。" + TRANSLATE_SETUP_HINT)
+    errors = []
+    for route in seq:
+        try:
+            if route == "cloud":
+                system = f"你是翻譯。把使用者文字翻成{target_name}，只輸出譯文，不要解釋。保留專有名詞。"
+                if glossary:
+                    system += " 術語表（必須照用）：" + "；".join(
+                        f"{a}→{b}" for a, b in glossary.items())
+                messages = [{"role": "system", "content": system}]
+                for src_ctx, dst_ctx in (context or []):
+                    messages += [{"role": "user", "content": src_ctx},
+                                 {"role": "assistant", "content": dst_ctx}]
+                messages.append({"role": "user", "content": text})
+                out = _cloud_chat(messages, cfg, purpose="translate")
+                out = maybe_traditional(out, target_lang)
+            else:
+                try:
+                    out = translate_text(text, cfg_t, context=context, glossary=glossary)
+                except TypeError:
+                    out = translate_text(text, cfg_t)  # 相容舊簽名/測試替身
+            warning = ""
+            if errors:
+                failed = "雲端" if seq[0] == "cloud" else "本機/既有供應商"
+                used = "雲端" if route == "cloud" else f"既有翻譯供應商（{cfg.get('translate_provider')}）"
+                warning = f"{failed}翻譯失敗（{errors[0]}），已退回{used}"
+            return out, route, warning
+        except Exception as e:
+            errors.append(str(e))
+    if len(seq) == 1 and seq[0] == "cloud":
+        raise RuntimeError(f"雲端翻譯失敗：{errors[0]}。備援順序目前為只用雲端，"
+                           "請檢查雲端端點/模型/金鑰（設定頁可連線測試），或改備援順序並設定既有翻譯供應商。")
+    raise RuntimeError("翻譯失敗：" + "；".join(errors)
+                       + "。請到設定頁連線測試檢查端點/金鑰/模型。")
+
+def translate_any(text, cfg):
+    """管線/插件共用：依備援順序翻譯（雲端或既有供應商）。
+    兩邊都未設定時交給 translate_text 拋出明確的未設定錯誤。"""
+    if not fallback_sequence(cfg):
+        return translate_text(text, cfg)
+    return TRANSLATOR.translate(text, cfg)
+
+class ServiceTestError(RuntimeError):
+    def __init__(self, message, checks):
+        super().__init__(message)
+        self.checks = checks
+
+def service_test(endpoint, key="", wanted=None, timeout=20, key_required=False, label="服務"):
+    """連線測試分項：位址 / 金鑰 / 模型（逐用途）。打 GET /models。
+    回傳 {ok, endpoint, checks, models, models_count, note}；位址或金鑰明確失敗時
+    仍回傳分項結果（ok=False），由呼叫端決定是否拋錯。"""
+    endpoint = (endpoint or "").strip().rstrip("/")
+    wanted = {k: v for k, v in (wanted or {}).items() if (v or "").strip()}
+    checks = {"endpoint": {"ok": False, "detail": ""},
+              "key": {"ok": None, "detail": ""},
+              "models": {k: {"model": v, "found": None, "detail": ""} for k, v in wanted.items()}}
+    parsed = urllib.parse.urlparse(endpoint)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        checks["endpoint"]["detail"] = "位址格式不正確：請填完整端點，例 https://api.openai.com/v1 或 http://127.0.0.1:11434/v1"
+        checks["key"]["detail"] = "位址不正確，無法驗證金鑰"
+        for m in checks["models"].values():
+            m["detail"] = "位址不正確，無法確認模型"
+        return {"ok": False, "endpoint": endpoint, "checks": checks, "models": [],
+                "models_count": 0, "note": checks["endpoint"]["detail"]}
+    if key_required and not key:
+        checks["key"] = {"ok": False, "detail": "尚未填金鑰（此供應商需要金鑰；金鑰只存本機、遮罩顯示）"}
+    headers = {}
+    if key: headers["Authorization"] = "Bearer " + key
+    try:
+        d = _http_json(endpoint + "/models", headers=headers, timeout=timeout)
+    except Exception as e:
+        code = getattr(e, "code", None)
+        if code is None:
+            m = re.search(r"\b(401|403)\b", str(e))
+            code = int(m.group(1)) if m else None
+        if code in (401, 403):
+            checks["endpoint"] = {"ok": True, "detail": f"位址可連通（{endpoint}）"}
+            checks["key"] = {"ok": False,
+                             "detail": f"金鑰被拒絕（HTTP {code}）：請確認金鑰正確、未過期，且屬於這個端點的帳號"}
+        else:
+            checks["endpoint"] = {"ok": False,
+                                  "detail": f"連不上 {endpoint}：{e}。請確認位址、服務是否已啟動（本地服務）、網路與防火牆"}
+            if checks["key"]["ok"] is None:
+                checks["key"]["detail"] = "位址連不上，無法驗證金鑰"
+        for m in checks["models"].values():
+            m["detail"] = "無法取得模型清單，不能確認（仍可手填模型名稱）"
+        return {"ok": False, "endpoint": endpoint, "checks": checks, "models": [],
+                "models_count": 0,
+                "note": checks["key"]["detail"] if code in (401, 403) else checks["endpoint"]["detail"]}
+    ids = [m.get("id") for m in (d.get("data") or []) if isinstance(m, dict) and m.get("id")]
+    checks["endpoint"] = {"ok": True, "detail": f"位址可連通（{endpoint}）"}
+    if checks["key"]["ok"] is None:
+        checks["key"] = {"ok": True,
+                         "detail": "金鑰可用" if key else "此服務未要求金鑰（本地服務通常免金鑰）"}
+    labels = {"translate": "翻譯", "vision": "視覺 OCR", "stt": "語音辨識", "model": "模型"}
+    for purpose, m in checks["models"].items():
+        if not ids:
+            m["detail"] = "服務未回傳模型清單，無法確認；請手填正確模型名稱"
+        elif m["model"] in ids:
+            m["found"] = True
+            m["detail"] = f"{labels.get(purpose, purpose)}模型「{m['model']}」在清單中"
+        else:
+            m["found"] = False
+            m["detail"] = (f"{labels.get(purpose, purpose)}模型「{m['model']}」不在服務清單中"
+                           "（部分服務不列全部模型），請確認名稱，或按「取得模型清單」挑選")
+    missing = [m["detail"] for m in checks["models"].values() if m["found"] is False]
+    note = "連線成功。" + ("；".join(missing) if missing else
+                          "模型在清單中。" if ids and wanted else
+                          f"服務回傳 {len(ids)} 個模型。" if ids else "服務未回傳模型清單。")
+    return {"ok": checks["key"]["ok"] is not False, "endpoint": endpoint, "checks": checks,
+            "models": ids, "models_count": len(ids), "note": note}
+
+def cloud_test(cfg):
+    tpl = PROVIDER_TEMPLATES.get(cfg.get("cloud_provider") or "custom", {})
+    wanted = {"translate": cloud_model_for(cfg, "translate"),
+              "vision": (cfg.get("cloud_vision_model") or "").strip(),
+              "stt": cloud_model_for(cfg, "stt")}
+    result = service_test(cfg.get("cloud_endpoint"), cfg.get("cloud_key") or "",
+                          wanted=wanted, key_required=bool(tpl.get("key_required")),
+                          label="雲端")
+    result["model"] = wanted["translate"]
+    tm = result["checks"]["models"].get("translate")
+    result["model_found"] = tm["found"] if tm else None
+    if not result["ok"]:
+        raise ServiceTestError(
+            f"雲端連線測試失敗：{result['note']}。請依分項結果修正位址/金鑰/模型；"
+            "不會假裝雲端可用。", result["checks"])
+    return result
+
+def cloud_models(cfg):
+    """取得 /models 清單供挑選；失敗時拋 ServiceTestError（UI 仍可手填）。"""
+    result = cloud_test(cfg)
+    return {"ok": True, "models": result["models"], "models_count": result["models_count"],
+            "checks": result["checks"],
+            "note": (f"取得 {result['models_count']} 個模型，可從下拉清單挑選或手填。"
+                     if result["models"] else "服務未回傳模型清單，請手填模型名稱。")}
+
+def find_tesseract(cfg=None):
+    cfg = cfg or {}
+    custom = (cfg.get("tesseract_path") or "").strip()
+    if custom and Path(custom).exists(): return custom
+    local = TOOLS / ("tesseract.exe" if os.name == "nt" else "tesseract")
+    if local.exists(): return str(local)
+    return shutil.which("tesseract")
+
+def tesseract_status(cfg=None):
+    cfg = cfg or load_config()
+    exe = find_tesseract(cfg)
+    langs = []
+    if exe:
+        try:
+            r = subprocess.run([exe, "--list-langs"], capture_output=True, text=True, timeout=15)
+            langs = [ln.strip() for ln in (r.stdout or "").splitlines()
+                     if ln.strip() and not ln.lower().startswith("list of")]
+        except Exception:
+            langs = []
+    have = [k for k in OCR_LANG_PACKS if k in langs]
+    missing = [k for k in OCR_LANG_PACKS if k not in langs]
+    return {"found": bool(exe), "path": exe, "langs": langs,
+            "packs_have": have, "packs_missing": missing,
+            "packs_label": "、".join(f"{OCR_LANG_PACKS[k]}（{k}）" for k in have) or "無",
+            "install_hint": TESSERACT_INSTALL_HINT}
+
+def ocr_status(cfg):
+    tess = tesseract_status(cfg)
+    cloud = cloud_configured(cfg, "vision")
+    if tess["found"] and tess["packs_have"]:
+        route, why = "tesseract", "本機已安裝 tesseract 且有語言包：免費、離線、圖片不離開電腦，推薦用這條。"
+    elif cloud:
+        route, why = "cloud", "本機沒有可用的 tesseract 語言包，但雲端已設定：推薦用雲端視覺模型（圖片會送到你設定的雲端服務，可能產生費用）。"
+    else:
+        route, why = "tesseract", "兩條都還沒就緒：推薦先裝本機 tesseract（免費、離線、圖片不外送）；不想安裝也可改設雲端視覺模型。"
+    return {"recommended_route": route, "recommend_reason": why, "tesseract": tess,
+            "cloud_configured": cloud, "cloud_hint": CLOUD_SETUP_HINT,
+            "note": "本地版沒有內建 OCR；中/日/韓/英自動辨識依所選路線的語言包或視覺模型能力。"}
+
+def ocr_tesseract(image_bytes, mime, cfg):
+    st = tesseract_status(cfg)
+    if not st["found"]:
+        raise RuntimeError("本機尚未安裝 tesseract（本地版沒有內建 OCR）。" + TESSERACT_INSTALL_HINT +
+                           " 或改用雲端視覺模型：" + CLOUD_SETUP_HINT)
+    if not st["packs_have"]:
+        raise RuntimeError("tesseract 已安裝但缺少中/日/韓/英語言包（目前語言包："
+                           + ("、".join(st["langs"]) or "無") + "）。" + TESSERACT_INSTALL_HINT)
+    ext = {".png": ".png", "image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp",
+           "image/gif": ".gif", "image/bmp": ".bmp"}.get((mime or "").lower(), ".png")
+    with tempfile.TemporaryDirectory(prefix="ailt-ocr-") as td:
+        img = Path(td) / ("image" + ext); img.write_bytes(image_bytes)
+        r = subprocess.run([st["path"], str(img), "stdout", "-l", "+".join(st["packs_have"])],
+                           capture_output=True, text=True, timeout=120)
+    if r.returncode != 0:
+        raise RuntimeError("tesseract 辨識失敗：" + (r.stderr or "")[:300])
+    return (r.stdout or "").strip()
+
+def ocr_cloud(image_bytes, mime, cfg):
+    if not cloud_configured(cfg, "vision"):
+        raise RuntimeError("尚未設定雲端視覺模型（本地版沒有內建 OCR）。" + CLOUD_SETUP_HINT +
+                           " 或改用本機 tesseract：" + TESSERACT_INSTALL_HINT)
+    mime = (mime or "image/png").split(";")[0].strip().lower()
+    data_uri = f"data:{mime};base64," + base64.b64encode(image_bytes).decode()
+    return _cloud_chat([
+        {"role": "system", "content": "你是 OCR。只輸出圖片中的文字，保留換行，不要解釋、不要翻譯。"
+                                      "文字可能是繁體中文、日文、韓文或英文，自動辨識。"},
+        {"role": "user", "content": [
+            {"type": "text", "text": "請辨識這張圖片的文字（中/日/韓/英自動）。"},
+            {"type": "image_url", "image_url": {"url": data_uri}}]}], cfg, purpose="vision")
+
+def ocr_image(image_bytes, mime, cfg, mode="auto"):
+    # 回傳 (文字, route)；auto 依 ocr_status 只走推薦的那一條，失敗明示不偷偷換路（費用/隱私不同）
+    route = mode if mode in ("tesseract", "cloud") else ocr_status(cfg)["recommended_route"]
+    if route == "cloud":
+        return ocr_cloud(image_bytes, mime, cfg), "cloud"
+    return ocr_tesseract(image_bytes, mime, cfg), "tesseract"
+
+def transcribe_audio_bytes(audio, mime, cfg):
+    # 瀏覽器麥克風錄音（webm/ogg/m4a/wav）上傳後端：非 wav 且 STT 非 OpenAI 相容時需 ffmpeg 轉換
+    cfg = effective_stt_cfg(cfg)
+    if cfg.get("stt_provider") in (None, "none", ""):
+        raise RuntimeError("尚未設定 STT 語音辨識供應商，無法辨識錄音。" + STT_SETUP_HINT)
+    mime = (mime or "audio/webm").split(";")[0].strip().lower()
+    ext = {"audio/webm": ".webm", "audio/ogg": ".ogg", "audio/wav": ".wav",
+           "audio/x-wav": ".wav", "audio/mpeg": ".mp3", "audio/mp3": ".mp3",
+           "audio/mp4": ".m4a", "audio/x-m4a": ".m4a"}.get(mime, ".webm")
+    with tempfile.TemporaryDirectory(prefix="ailt-mic-") as td:
+        src = Path(td) / ("mic" + ext); src.write_bytes(audio)
+        path = str(src)
+        if ext != ".wav":
+            ffmpeg = find_tool("ffmpeg")
+            if ffmpeg:
+                wav = Path(td) / "mic.wav"
+                r = subprocess.run([ffmpeg, "-y", "-v", "error", "-i", str(src),
+                                    "-ar", "16000", "-ac", "1", str(wav)],
+                                   capture_output=True, text=True, timeout=60)
+                if r.returncode == 0 and wav.exists(): path = str(wav)
+                elif cfg.get("stt_provider") != "openai":
+                    raise RuntimeError("ffmpeg 無法轉換錄音格式：" + (r.stderr or "")[:200] +
+                                       "。請換瀏覽器重錄，或把 STT 改為 OpenAI 相容端點。")
+            elif cfg.get("stt_provider") != "openai":
+                raise RuntimeError("錄音不是 wav 且找不到 ffmpeg 轉換：請到元件頁下載 ffmpeg，"
+                                   "或把 STT 改為 OpenAI 相容／雲端 STT。")
+        return stt_transcribe(path, cfg)
+
+def feature_status(cfg):
+    eff = effective_stt_cfg(cfg)
+    stt_ok = eff.get("stt_provider") not in (None, "none", "")
+    tr_ok = translate_available(cfg)
+    return {
+        "version": VERSION,
+        "stt": {"configured": stt_ok, "provider": eff.get("stt_provider"),
+                "model": eff.get("stt_model") or "",
+                "next_step": "" if stt_ok else STT_SETUP_HINT,
+                "recommendation": recommend_stt_model(cfg.get("source_lang"))},
+        "translate": {"configured": tr_ok,
+                      "provider": (fallback_sequence(cfg) or [cfg.get("translate_provider")])[0],
+                      "fallback_order": cfg.get("fallback_order") or "local_first",
+                      "fallback_label": FALLBACK_LABELS.get(cfg.get("fallback_order") or "local_first", ""),
+                      "sequence": fallback_sequence(cfg),
+                      "next_step": "" if tr_ok else TRANSLATE_SETUP_HINT},
+        "cloud": {"configured": cloud_configured(cfg),
+                  "provider": cfg.get("cloud_provider") or "custom",
+                  "endpoint": cfg.get("cloud_endpoint") or "",
+                  "model": cloud_model_for(cfg, "translate"),
+                  "translate_model": cloud_model_for(cfg, "translate"),
+                  "vision_model": cloud_model_for(cfg, "vision"),
+                  "vision_configured": cloud_configured(cfg, "vision"),
+                  "stt_model": cloud_model_for(cfg, "stt"),
+                  "stt_configured": cloud_configured(cfg, "stt"),
+                  "key_set": bool(cfg.get("cloud_key")),
+                  "timeout": cfg.get("cloud_timeout"), "retries": cfg.get("cloud_retries"),
+                  "temperature": cfg.get("cloud_temperature"),
+                  "stream": bool(cfg.get("cloud_stream")),
+                  "note": CLOUD_COST_NOTE},
+        "provider_templates": PROVIDER_TEMPLATES,
+        "stt_engines": STT_ENGINES,
+        "local": {"threads": cfg.get("stt_threads") or 0,
+                  "device": cfg.get("stt_device") or "auto"},
+        "model_catalog": model_catalog_status(cfg),
+        "hardware": hardware_profile(cfg),
+        "vulkan": vulkan_probe(cfg),
+        "compute": {
+            "placement": [
+                {"layer": "本機 CPU", "work": "擷取、VAD、sherpa/faster-whisper 辨識、OCR(tesseract)"},
+                {"layer": "本機/雲端翻譯服務", "work": "上下文翻譯、術語表、批次合併、快取"},
+                {"layer": "瀏覽器", "work": "播放、字幕顯示、麥克風錄音上傳"},
+                {"layer": "可選 GPU", "work": "CUDA（faster-whisper/Breeze）或使用者自備 whisper.cpp Vulkan；預設 CPU"}],
+            "context_enabled": bool(cfg.get("context_enabled", True)),
+            "batch_enabled": bool(cfg.get("batch_enabled", True)),
+            "glossary_terms": len(parse_glossary(cfg.get("glossary_text")))},
+        "changelog": CHANGELOG,
+        "ocr": ocr_status(cfg),
+        "mic_note": "瀏覽器麥克風通常只在 localhost 或 https 可用；用區網 http 開啟時可能被瀏覽器封鎖，"
+                    "請改在電腦本機（127.0.0.1）使用對話/語音錄音，或改用文字輸入。",
+    }
+
+# ---------- 即時管線（三段平行：擷取切塊 → STT → 翻譯，佇列滿丟舊塊保延遲） ----------
+class Pipeline:
+    def __init__(self):
+        self.running = False; self.session = None; self.url = ""
+        self.started = 0; self.cues = []; self.subscribers = []
+        self.procs = []; self.status = "閒置"; self.error = ""
+        self.lock = threading.Lock(); self.diag = Diagnostics()
+        self.machine = PipelineStateMachine(); self.last_source_text = ""
+    def broadcast(self, event):
+        for q in list(self.subscribers):
+            try: q.put_nowait(event)
+            except Exception: pass
+    def diagnostics(self):
+        d = self.diag.snapshot(running=self.running, status=self.status)
+        d["pipeline_state"] = self.machine.snapshot()
+        return d
+    def set_status(self, s):
+        self.status = s
+        self.broadcast({"type": "status", "status": s, "running": self.running,
+                        "diagnostics": self.diagnostics()})
+    def _diag_event(self):
+        self.broadcast({"type": "diagnostics", "diagnostics": self.diagnostics()})
+    def start(self, url, cfg):
+        cfg = effective_stt_cfg(cfg)  # 雲端辨識模型已填時管線直接用，不與狀態判定脫節
+        with self.lock:
+            if self.running: raise RuntimeError("已有一場翻譯進行中，請先停止")
+            if not valid_url(url): raise RuntimeError("連結格式不正確")
+            missing = provider_readiness(cfg)
+            if missing:
+                raise RuntimeError("還缺：" + "、".join(missing) + "。設定完成後再開始，不會產生假字幕。")
+            self.running = True; self.url = url; self.cues = []
+            self.session = uuid.uuid4().hex[:12]; self.started = time.time(); self.error = ""
+            self.status = "啟動中…"; session = self.session
+            self.diag.reset(cfg); TRANSLATOR.reset_context(); self.last_source_text = ""
+            plan = recommend_subtitle_source(url, cfg, official_probe={"available": False, "tracks": [], "reason": ""})
+            source_kind = cfg.get("subtitle_source") if cfg.get("subtitle_source") not in (None, "auto") else plan["recommended"]["kind"]
+            self.machine.transition("ready", source=source_kind,
+                                    next_step="正在取得公開音訊並開始辨識。")
+            hw = hardware_profile(cfg)
+            self.diag.update(state="ready", source=source_kind, hardware_tier=hw["tier"],
+                             actual_backend=vulkan_probe(cfg)["actual_backend"]
+                             if cfg.get("stt_provider") == "whisper-cpp" else "CPU")
+        self.broadcast({"type": "status", "status": self.status, "running": True,
+                        "diagnostics": self.diagnostics()})
+        threading.Thread(target=self._run, args=(url, cfg), daemon=True).start()
+        return session
+    def stop(self):
+        # 保留 session/cues/error/diagnostics：停止後仍可讀完剩餘字幕，直到下一個 start 清空
+        self.running = False
+        for p in self.procs:
+            try: p.terminate()
+            except Exception: pass
+        self.procs = []
+        self.machine.transition("stopped", next_step="已停止。可重新貼連結開始。")
+        self.diag.update(state="stopped")
+        self.set_status("已停止")
+    @staticmethod
+    def _put_drop_oldest(q, item, diag):
+        try:
+            q.put_nowait(item); return
+        except queue.Full:
+            pass
+        try:
+            old = q.get_nowait(); diag.add(chunks_dropped=1); diag.update(state="degraded")
+            if isinstance(old, dict) and old.get("path"):
+                try: Path(old["path"]).unlink()
+                except Exception: pass
+        except queue.Empty:
+            pass
+        try: q.put_nowait(item)
+        except queue.Full: diag.add(chunks_dropped=1)
+    def _stt_worker(self, cfg, seg, in_q, out_q):
+        while True:
+            item = in_q.get()
+            if item is None:
+                out_q.put(None); return
+            if not self.running:
+                continue
+            self.diag.add(chunks_sent=1)
+            if cfg.get("mode") == "fast":
+                self.broadcast({"type": "partial", "text": "辨識中…"})
+            try:
+                text, lang = stt_watchdog(item["path"], cfg, seg_seconds=seg, diag=self.diag)
+            except Exception as e:  # 含看門狗逾時：跳句繼續，不卡死
+                self.diag.update(last_error=str(e)); self._diag_event(); continue
+            finally:
+                try: Path(item["path"]).unlink()
+                except Exception: pass
+            text = normalize_asr_text(text)
+            if text and text == self.last_source_text:
+                self.diag.add(deduped=1); self._diag_event(); continue
+            if text:
+                self.last_source_text = text
+            self._diag_event()
+            if text:
+                item.update(text=text, lang=lang)
+                self._put_drop_oldest(out_q, item, self.diag)
+    def _translate_worker(self, cfg, seg, in_q):
+        while True:
+            item = in_q.get()
+            if item is None: return
+            if not self.running: continue
+            try:
+                translated = translate_watchdog(item["text"], cfg, diag=self.diag)
+            except Exception as e:  # 含看門狗逾時：跳句繼續
+                self.diag.update(last_error=str(e)); self._diag_event(); continue
+            latency = round(seg + (time.time() - item["t0"]), 1)
+            self.diag.update(last_latency_s=latency, last_latency_ms=int(latency * 1000),
+                             capture_latency_ms=int(seg * 1000), display_latency_ms=0,
+                             state="running")
+            self.machine.transition("running", next_step="翻譯中，字幕會即時顯示；按停止結束。")
+            cue = subtitle_event(len(self.cues), item["idx"] * seg, (item["idx"] + 1) * seg,
+                                 item["text"], translated,
+                                 self.machine.snapshot()["source"] or "local",
+                                 lang=item.get("lang", ""), latency_ms=int(latency * 1000))
+            self.cues.append(cue)
+            try:
+                con = db(); con.execute("INSERT INTO cues(session,start,end,source,translated) VALUES(?,?,?,?,?)",
+                                         (self.session, cue["start"], cue["end"], cue["source"], translated))
+                con.commit(); con.close()
+            except Exception as e:
+                self.diag.update(last_error=f"字幕存檔失敗：{e}")
+            self.broadcast({"type": "cue", "cue": cue, "diagnostics": self.diagnostics()})
+    def _run(self, url, cfg):
+        tmp = tempfile.mkdtemp(prefix="ailt-")
+        hw = hardware_profile(cfg)
+        qsize = hw["queue_size"]
+        stt_q, trans_q = queue.Queue(maxsize=qsize), queue.Queue(maxsize=qsize)
+        seg = (hw["chunk_seconds"] if cfg.get("mode") == "fast" else 6)
+        self.diag.update(hardware_tier=hw["tier"], capture_latency_ms=int(seg * 1000))
+        workers = [threading.Thread(target=self._stt_worker, args=(cfg, seg, stt_q, trans_q), daemon=True),
+                   threading.Thread(target=self._translate_worker, args=(cfg, seg, trans_q), daemon=True)]
+        try:
+            self.set_status("取得公開直播音訊串流…")
+            yt, ff = find_tool("yt-dlp"), find_tool("ffmpeg")
+            r = subprocess.run([yt, "-f", "bestaudio/best", "-g", "--no-warnings", url],
+                               capture_output=True, text=True, timeout=90)
+            stream = (r.stdout or "").strip().splitlines()[0] if (r.stdout or "").strip() else ""
+            if not stream.startswith("http"):
+                raise RuntimeError("取不到公開音訊串流（可能是會員限定、DRM 或平台限制）：" + (r.stderr or "")[:300])
+            cmd = [ff, "-nostdin", "-loglevel", "error", "-i", stream, "-vn",
+                   "-ar", "16000", "-ac", "1", "-f", "segment", "-segment_time", str(seg),
+                   "-reset_timestamps", "1", os.path.join(tmp, "chunk%05d.wav")]
+            proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+            self.procs.append(proc)
+            for w in workers: w.start()
+            self.machine.transition("running", next_step="翻譯中，字幕會即時顯示；按停止結束。")
+            self.diag.update(state="running")
+            self.set_status(f"翻譯中（{cfg.get('stt_provider')} → {cfg.get('translate_provider')}，每 {seg} 秒一塊，擷取/辨識/翻譯平行）")
+            processed, idx = set(), 0
+            while self.running:
+                files = sorted(Path(tmp).glob("chunk*.wav"))
+                if proc.poll() is not None and not [f for f in files if f.name not in processed]:
+                    if idx == 0:
+                        raise RuntimeError("音訊串流結束或 ffmpeg 中斷，未擷取到任何音訊塊")
+                    break
+                ready = files[:-1] if proc.poll() is None else files
+                progressed = False
+                for f in ready:
+                    if f.name in processed or not self.running: continue
+                    processed.add(f.name); progressed = True
+                    data = f.read_bytes(); rms = int(wav_rms(data) * 32768)
+                    snap = self.diag.snapshot()
+                    self.diag.update(capture_rms=rms,
+                                     capture_rms_max=max(rms, snap["capture_rms_max"]))
+                    self.diag.add(captured_seconds=float(seg))
+                    if rms / 32768.0 < 0.008:
+                        self.diag.add(chunks_skipped_silence=1)
+                        try: f.unlink()
+                        except Exception: pass
+                        idx += 1; self._diag_event(); continue
+                    self.diag.add(speech_seconds=float(seg))
+                    self._put_drop_oldest(stt_q, {"idx": idx, "path": str(f), "t0": time.time()}, self.diag)
+                    idx += 1; self._diag_event()
+                if not progressed:
+                    time.sleep(0.5)
+        except Exception as e:
+            self.error = str(e); cls = classify_error(self.error)
+            self.machine.transition("failed", error=self.error, next_step=cls["next_step"])
+            self.diag.update(last_error=self.error, state="failed")
+            self.broadcast({"type": "error", "error": self.error, "diagnostics": self.diagnostics()})
+            self.set_status("錯誤：" + self.error)
+        finally:
+            was_running = self.running
+            self.running = False
+            for p in self.procs:
+                try: p.terminate()
+                except Exception: pass
+            self.procs = []
+            try: stt_q.put_nowait(None)
+            except Exception: pass
+            for w in workers:
+                if w.is_alive(): w.join(timeout=2)
+            if self.status.startswith("翻譯中") or self.status.startswith("取得"):
+                self.set_status("已結束")
+            self._diag_event()
+
+PIPE = Pipeline()
+
+
+# ---------- Web UI ----------
+HTML = r"""<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>愛翻譯（AI 翻譯）（本地版）</title>
+<script src="https://cdn.jsdelivr.net/npm/hls.js@1"></script>
+<style>
+:root{--bg:#0f1420;--card:#1a2233;--txt:#eef2f8;--mut:#9fb0c7;--acc:#4da3ff;--ok:#3ecf8e;--err:#ff6b6b}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,"Microsoft JhengHei",sans-serif;background:var(--bg);color:var(--txt)}
+header{padding:14px 16px 6px}h1{font-size:20px;margin:0}.sub{color:var(--mut);font-size:13px;margin-top:4px}
+nav{display:flex;gap:8px;padding:10px 16px;flex-wrap:wrap}nav button{flex:1;min-width:70px}
+button{background:var(--acc);color:#fff;border:0;border-radius:10px;padding:11px 14px;font-size:15px;cursor:pointer}
+button.ghost{background:var(--card);color:var(--txt);border:1px solid #33415e}button:disabled{opacity:.5}
+main{padding:0 16px 40px;max-width:960px;margin:auto}.card{background:var(--card);border-radius:14px;padding:14px;margin:12px 0}
+input,select,textarea{width:100%;padding:11px;border-radius:10px;border:1px solid #33415e;background:#111827;color:var(--txt);font-size:15px;margin:5px 0 10px}
+label{font-size:13px;color:var(--mut)}.row{display:flex;gap:8px}.row>*{flex:1}
+#playerWrap{position:relative;background:#000;border-radius:14px;overflow:hidden;aspect-ratio:16/9}
+#playerWrap iframe,#playerWrap video{width:100%;height:100%;border:0}
+#subtitle{position:absolute;left:4%;right:4%;text-align:center;pointer-events:none;line-height:1.35}
+#subtitle span{background:rgba(0,0,0,.65);padding:4px 10px;border-radius:8px;display:inline-block}
+#subtitle .src{display:block;font-size:.72em;color:#cfe3ff}
+.result{display:flex;gap:10px;padding:10px 0;border-bottom:1px solid #2a3752;cursor:pointer}
+.result img{width:120px;aspect-ratio:16/9;object-fit:cover;border-radius:8px;background:#000}
+.badge{background:#e33;color:#fff;font-size:11px;padding:2px 6px;border-radius:6px}
+.mut{color:var(--mut);font-size:13px}.err{color:var(--err)}.ok{color:var(--ok)}
+.cue{padding:8px 0;border-bottom:1px solid #2a3752}.cue .t{color:var(--mut);font-size:12px}
+.hidden{display:none}progress{width:100%}
+button{min-height:52px;touch-action:manipulation}
+.entry{display:block;width:100%;text-align:left;min-height:84px;margin:10px 0;padding:16px;border-radius:14px}
+.entry b{font-size:19px;display:block}.entry span{font-size:13px;opacity:.9;display:block;margin-top:4px}
+.stickybar{position:sticky;bottom:10px;z-index:5;background:var(--card);padding:8px;border-radius:12px;box-shadow:0 4px 18px rgba(0,0,0,.45)}
+.bigbtn{width:100%;min-height:72px;font-size:20px;border-radius:16px}
+.bigresult{font-size:24px;line-height:1.45;min-height:64px;padding:12px;background:#111827;border-radius:12px;word-break:break-word}
+.bigresult .orig{font-size:16px;color:var(--mut);display:block;margin-bottom:6px}
+.rotated{transform:rotate(180deg)}
+details.card summary{cursor:pointer;font-size:16px;padding:6px 0;min-height:44px}
+textarea{font-size:17px}select,input{min-height:50px}
+.recording{background:#c0392b!important}
+@media(max-width:640px){.row{flex-wrap:wrap}.row>*{flex:1 1 140px}main{padding:0 10px 40px}}
+</style></head><body>
+<header><h1>愛翻譯（AI 翻譯）</h1><div class="sub">本地版 v1.5.0 · 四個功能：影片即時翻譯、對話翻譯、語音翻譯、畫面/截圖/文字翻譯。本地版不能直連 Muse 內建模型，也沒有內建 OCR；需本地或雲端模型（設定頁），未設定會就地告訴你下一步。</div></header>
+<nav>
+<button class="ghost" onclick="show('home')">首頁</button>
+<button class="ghost" onclick="show('components')">元件</button>
+<button class="ghost" onclick="show('settings')">設定</button>
+<button class="ghost" onclick="show('pairing')">配對</button>
+</nav>
+<main>
+<section id="home">
+ <div class="card"><h3>你要翻譯什麼？</h3>
+  <button class="entry" onclick="goVideo()"><b>1. 影片即時翻譯</b><span>搜尋直播或貼連結，電腦抓公開音訊辨識＋翻譯字幕</span><span id="entryVideoStatus"></span></button>
+  <button class="entry" onclick="show('dialog')"><b>2. 對話翻譯</b><span>面對面雙語對話，預設繁體中文 ↔ 日文，可交換</span><span id="entryDialogStatus"></span></button>
+  <button class="entry" onclick="show('voice')"><b>3. 語音翻譯</b><span>按大按鈕錄音，辨識後翻成目標語言</span><span id="entryVoiceStatus"></span></button>
+  <button class="entry" onclick="show('screen')"><b>4. 畫面 / 截圖 / 文字翻譯</b><span>貼文字直接翻，或選截圖 OCR 後翻譯（中/日/韓/英自動）</span><span id="entryScreenStatus"></span></button>
+  <div id="featureStatus" class="mut">載入狀態中…</div>
+ </div>
+ <div class="card" id="videoSection">
+  <h3>影片即時翻譯</h3>
+  <div class="row"><button id="tabSearch" onclick="tab('search')">搜尋直播</button>
+  <button id="tabPaste" class="ghost" onclick="tab('paste')">貼連結</button></div>
+  <div id="paneSearch">
+   <input id="q" placeholder="輸入關鍵字，例如 lofi radio、新聞直播">
+   <div class="row">
+    <select id="platform"><option value="youtube">YouTube</option><option value="twitch">Twitch</option></select>
+    <select id="sort"><option value="relevance">相關</option><option value="date">最新</option><option value="views">觀看數</option></select>
+    <select id="liveOnly"><option value="1">只看直播中</option><option value="0">全部影片</option></select>
+   </div>
+   <button style="width:100%" onclick="doSearch()">搜尋（免金鑰優先）</button>
+   <div id="searchMsg" class="mut"></div><div id="results"></div>
+   <div class="mut">搜尋歷史：<span id="searchHist"></span></div>
+  </div>
+  <div id="panePaste" class="hidden">
+   <input id="url" placeholder="貼上 YouTube / Twitch 直播連結或 HLS .m3u8">
+   <button class="ghost" style="width:100%" onclick="loadPlayer()">載入並自動檢查來源</button>
+  </div>
+  <div id="planBox" class="mut" style="margin-top:10px">流程：貼連結或搜尋 → 自動檢查 → 只推薦一個來源 → 按開始翻譯。</div>
+  <details><summary>其他方式（官方字幕／本地辨識／雲端辨識／上傳字幕檔）</summary>
+   <p class="mut">預設只推薦一個來源；需要時才展開。官方字幕在播放器開 CC；本地/雲端辨識在設定選供應商；上傳字幕檔會批次翻譯並顯示逐字稿。</p>
+   <label>上傳 SRT/VTT 字幕檔翻譯</label>
+   <input id="subFile" type="file" accept=".srt,.vtt,text/plain">
+   <button class="ghost" style="width:100%" onclick="uploadSubtitles()">翻譯字幕檔</button>
+   <div id="subFileMsg" class="mut"></div>
+  </details>
+ </div>
+ <div class="card">
+  <div id="playerWrap"><div id="player" style="display:grid;place-items:center;height:100%" class="mut">尚未載入直播</div>
+  <div id="subtitle"><span id="subText">字幕會顯示在這裡</span></div></div>
+  <div class="row" style="margin-top:10px">
+   <div><label>目標語言</label><select id="targetLang"></select></div>
+   <div><label>模式</label><select id="mode"><option value="fast">快速</option><option value="accurate">準確</option></select></div>
+  </div>
+  <div class="row stickybar"><button id="startBtn" onclick="startTranslate()">開始翻譯</button>
+  <button class="ghost" onclick="stopTranslate()">停止</button></div>
+  <div id="pipeStatus" class="mut" style="margin-top:8px">狀態：閒置。貼連結後按開始翻譯。</div>
+  <details><summary>診斷（延遲分段／實際後端／錯誤）</summary><div id="diag" class="mut"></div></details>
+  <div id="embedNote" class="mut"></div>
+  <div id="providerInfo" class="mut"></div>
+ </div>
+ <details class="card"><summary>進階：字幕顯示</summary>
+  <div class="row">
+   <div><label>雙語</label><select id="bilingual"><option value="1">開</option><option value="0">關</option></select></div>
+   <div><label>字體大小</label><input id="fontSize" type="number" min="14" max="40"></div>
+   <div><label>延遲校正（秒）</label><input id="delay" type="number" step="0.5"></div>
+   <div><label>背景濃度 0-1</label><input id="bgOpacity" type="number" step="0.05" min="0" max="1"></div>
+   <div><label>位置</label><select id="position"><option value="bottom">下方</option><option value="top">上方</option></select></div>
+  </div>
+  <button class="ghost" onclick="saveDisplay()">儲存顯示設定</button>
+ </details>
+ <details class="card"><summary>逐字稿與匯出</summary><div id="transcript"></div>
+  <div class="row"><button class="ghost" onclick="exportSubs('srt')">匯出 SRT</button>
+  <button class="ghost" onclick="exportSubs('vtt')">匯出 VTT</button>
+  <button class="ghost" onclick="bridgeExport()">橋接匯出（事後翻譯）</button></div>
+  <label>橋接匯入（貼上翻譯後 JSON）</label><textarea id="bridgeIn" rows="3"></textarea>
+  <button class="ghost" onclick="bridgeImport()">匯入譯文</button>
+ </details>
+</section>
+
+<section id="dialog" class="hidden">
+ <div class="card"><h3>對話翻譯</h3>
+  <div class="row">
+   <div><label>我說的語言</label><select id="dialogLangA" onchange="dialogLangChanged()"></select></div>
+   <div><label>對方語言</label><select id="dialogLangB" onchange="dialogLangChanged()"></select></div>
+  </div>
+  <div class="row"><button class="ghost" onclick="swapDialogLangs()">⇄ 交換語言</button>
+  <button class="ghost" onclick="toggleRotate()">旋轉對方區（面對面）</button></div>
+  <div id="dialogStatus" class="mut" style="margin-top:8px"></div>
+ </div>
+ <div class="card" id="dialogPanelB">
+  <h3>對方（<span id="dialogNameB"></span> → <span id="dialogNameA2"></span>）</h3>
+  <div class="bigresult" id="dialogResultB">對方的譯文會大字顯示在這裡</div>
+  <label>或打字輸入</label><textarea id="dialogTextB" rows="2" placeholder="輸入對方語言的文字"></textarea>
+  <div class="row"><button id="dialogRecB" onclick="dialogRecord('B')">🎙 錄音翻譯</button>
+  <button class="ghost" onclick="dialogTextTranslate('B')">翻譯文字</button></div>
+ </div>
+ <div class="card" id="dialogPanelA">
+  <h3>我（<span id="dialogNameA"></span> → <span id="dialogNameB2"></span>）</h3>
+  <div class="bigresult" id="dialogResultA">我的譯文會大字顯示在這裡，給對方看</div>
+  <label>或打字輸入</label><textarea id="dialogTextA" rows="2" placeholder="輸入你語言的文字"></textarea>
+  <div class="row"><button id="dialogRecA" onclick="dialogRecord('A')">🎙 錄音翻譯</button>
+  <button class="ghost" onclick="dialogTextTranslate('A')">翻譯文字</button></div>
+ </div>
+ <div class="card"><h3>對話紀錄</h3><div id="dialogHistory" class="mut">尚無紀錄</div>
+  <div class="row" style="margin-top:8px"><button class="ghost" onclick="copyText(dialogHistoryText())">複製紀錄</button>
+  <button class="ghost" onclick="clearDialogHistory()">清除紀錄</button></div>
+ </div>
+</section>
+<section id="voice" class="hidden">
+ <div class="card"><h3>語音翻譯</h3>
+  <div class="row">
+   <div><label>我說的語言</label><select id="voiceSource"></select></div>
+   <div><label>翻成</label><select id="voiceTarget"></select></div>
+  </div>
+  <div id="voiceStatus" class="mut" style="margin:8px 0"></div>
+  <div class="bigresult" id="voiceResult">譯文會大字顯示在這裡</div>
+  <div class="stickybar" style="margin-top:12px">
+   <button class="bigbtn" id="voiceRecBtn" onclick="voiceRecord()">🎙 按一下開始錄音</button>
+  </div>
+  <div class="row" style="margin-top:8px"><button class="ghost" onclick="copyText(document.getElementById('voiceResult').innerText)">複製結果</button></div>
+  <p class="mut">錄音由瀏覽器麥克風錄下、送到本程式用你設定的 STT 辨識＋翻譯。麥克風通常只在 localhost 或 https 可用；區網 http 被封鎖時請改在電腦本機開啟，或用對話翻譯的文字輸入。</p>
+ </div>
+</section>
+<section id="screen" class="hidden">
+ <div class="card"><h3>畫面 / 截圖 / 文字翻譯</h3>
+  <div class="row">
+   <div><label>來源語言</label><select id="screenSource"></select></div>
+   <div><label>翻成</label><select id="screenTarget"></select></div>
+  </div>
+  <label>貼文字翻譯</label>
+  <textarea id="screenText" rows="4" placeholder="把要翻譯的文字貼在這裡"></textarea>
+  <button style="width:100%" onclick="screenTextTranslate()">翻譯文字</button>
+  <div class="bigresult" id="screenTextResult" style="margin-top:10px">譯文會顯示在這裡</div>
+ </div>
+ <div class="card"><h3>截圖 / 圖片 OCR</h3>
+  <div id="ocrStatus" class="mut">載入 OCR 狀態中…</div>
+  <label>OCR 路線（自動＝只走推薦的那一條）</label>
+  <select id="ocr_mode"><option value="auto">自動（推薦路線）</option>
+  <option value="tesseract">本機 tesseract（需自行安裝＋語言包）</option>
+  <option value="cloud">雲端視覺模型（OpenAI 相容，圖片送雲端）</option></select>
+  <label>選圖片（截圖）</label>
+  <input id="ocrFile" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp">
+  <img id="ocrPreview" style="max-width:100%;border-radius:10px;display:none">
+  <div class="stickybar"><button class="bigbtn" onclick="runOcr()">辨識並翻譯</button></div>
+  <div id="ocrMsg" class="mut" style="margin-top:8px"></div>
+  <label>辨識文字（可編輯修正）</label>
+  <textarea id="ocrText" rows="5" placeholder="OCR 結果會出現在這裡，可修正後再翻譯"></textarea>
+  <div class="row"><button class="ghost" onclick="ocrRetranslate()">翻譯上方文字</button>
+  <button class="ghost" onclick="copyText(document.getElementById('ocrText').value)">複製辨識文字</button></div>
+  <div class="bigresult" id="ocrResult" style="margin-top:10px">譯文會顯示在這裡</div>
+  <div class="row" style="margin-top:8px"><button class="ghost" onclick="copyText(document.getElementById('ocrResult').innerText)">複製譯文</button></div>
+  <p class="mut">本地版沒有內建 OCR：本機路線需自行安裝 tesseract 與中/日/韓/英語言包（免費、離線、圖片不外送）；雲端路線需設定 OpenAI 相容視覺模型，圖片會送到你設定的服務、可能產生費用。</p>
+ </div>
+</section>
+<section id="components" class="hidden"><div class="card"><h3>元件狀態</h3><div id="compList"></div>
+<p class="mut">一鍵下載只在你按下確認後，從官方來源下載到本程式 tools/ 資料夾，不會打包在安裝包內。ffmpeg 為外部元件（LGPL-3.0-or-later 建置，約 79 MB），本程式以子程序呼叫、不連結其函式庫；下載後授權檔保留在 tools/ffmpeg-LICENSE.txt，原始碼見 <a href="https://ffmpeg.org/download.html" target="_blank" rel="noopener">ffmpeg.org</a> 與建置來源 <a href="https://github.com/FFmpeg-Builds/FFmpeg-Builds" target="_blank" rel="noopener">FFmpeg-Builds</a>。第三方授權總覽見安裝包內 THIRD_PARTY_NOTICES.md。若偵測到舊版 GPL 建置，下方會提示重新下載 LGPL 版，不會自動刪除你的檔案。</p>
+<div class="row"><button onclick="downloadComp('yt-dlp')">下載 yt-dlp</button>
+<button onclick="downloadComp('ffmpeg')">下載 ffmpeg（LGPL）</button></div>
+<div id="dlMsg" class="mut"></div><progress id="dlProg" value="0" max="100" class="hidden"></progress>
+<h3>Breeze-ASR-25（台灣華語，聯發科）</h3>
+<div id="breezeInfo" class="mut">載入中…</div>
+<div class="row"><button onclick="downloadBreeze()">下載並套用 Breeze-ASR-25</button>
+<button class="ghost" onclick="applyBreeze()">套用已下載模型</button>
+<button class="ghost" onclick="deleteBreeze()">刪除模型</button></div>
+<div id="breezeMsg" class="mut"></div><progress id="breezeProg" value="0" max="100" class="hidden"></progress>
+</div></section>
+<section id="settings" class="hidden">
+<div class="card"><h3>常用設定（先看這裡）</h3>
+<p class="mut">本地版 v1.5.0。目標語言、雙語、字體在影片頁調整；模型與進階設定在下方收合區，變更自動套用。</p>
+<div id="computeBox" class="mut">載入運算配置中…</div>
+<details><summary>更新紀錄（v1.5.0）</summary><div id="changelogBox" class="mut"></div></details>
+</div>
+<div class="card"><h3>模型設定（預設本地，變更自動套用）</h3>
+<p class="mut">改完欄位離開輸入框就會自動儲存並立即套用，不用重開程式；下方狀態會跟著更新。費用與隱私：雲端服務會收到你送出的文字/圖片/音訊，可能依用量收費；本地服務（Ollama/LM Studio/127.0.0.1）不離開電腦、免費。金鑰只存本機 data/config.json、遮罩顯示、匯出/匯入不含，請勿貼到聊天或公開場合。</p>
+<div id="setMsg" class="mut"></div>
+<h3>1. 本機語音辨識（STT）</h3>
+<div id="engineGuide" class="mut">載入引擎說明中…</div>
+<label>模型推薦（依來源語言，只推薦一個、只下載一個）</label>
+<select id="source_lang" onchange="loadRecommendation()"></select>
+<div id="recommendBox" class="mut">載入推薦中…</div>
+<div class="row"><button class="ghost" onclick="applyRecommendation()">套用這個推薦</button></div>
+<label>STT 引擎</label><select id="stt_provider">
+<option value="none">未設定</option><option value="faster-whisper">faster-whisper（本機多語，需 pip 安裝）</option>
+<option value="breeze-asr">Breeze-ASR-25（台灣華語，聯發科，元件頁下載模型）</option>
+<option value="sherpa-onnx">sherpa-onnx（原生 CPU ONNX，SenseVoice 等）</option>
+<option value="whisper-cpp">whisper.cpp 執行檔（免 Python 套件）</option><option value="openai">OpenAI 相容音訊端點（本地服務/雲端）</option></select>
+<label>STT 模型（base / small / whisper-1…）</label><input id="stt_model">
+<div class="row">
+<div><label>運算裝置</label><select id="stt_device"><option value="auto">auto（建議：faster-whisper 用 CPU int8；Breeze 有 NVIDIA 自動用 GPU）</option><option value="cpu">CPU</option><option value="cuda">CUDA GPU（需 NVIDIA）</option></select></div>
+<div><label>執行緒（0＝自動）</label><input id="stt_threads" type="number" min="0" max="64" step="1"></div>
+</div>
+<p class="mut">執行緒填 0 用函式庫預設；電腦卡頓可試填實體核心數的一半。Breeze-ASR-25 適用台灣華語＋英文、輸出繁體，large 模型純 CPU 可能跟不上直播；日文等其他語言請用 faster-whisper。</p>
+<details><summary>進階：STT 端點、whisper.cpp 路徑</summary>
+<label>STT 端點（OpenAI 相容音訊服務；本地服務例 http://127.0.0.1:8000/v1）</label><input id="stt_endpoint">
+<label>STT 金鑰（只存本機、遮罩顯示）</label><input id="stt_key" type="password">
+<div class="row"><button class="ghost" onclick="testLocal('stt')">測試 STT 服務位址</button></div>
+<div id="localSttMsg" class="mut" style="margin-top:8px"></div>
+<label>whisper.cpp 執行檔路徑</label><input id="whisper_cpp_path">
+<label>whisper.cpp 模型檔路徑</label><input id="whisper_model_path">
+</details>
+<h3>模型目錄（只推薦一個完全適用）</h3>
+<div id="modelCatalog" class="mut">載入模型目錄中…</div>
+<details><summary>進階：上下文、術語表、硬體分級、GPU 後端</summary>
+<label>上下文感知翻譯（帶前幾句）</label><select id="context_enabled"><option value="1">開啟</option><option value="0">關閉</option></select>
+<label>小塊合併批次翻譯</label><select id="batch_enabled"><option value="1">開啟</option><option value="0">關閉</option></select>
+<label>術語表（每行一組：原文=譯文）</label><textarea id="glossary_text" rows="4" placeholder="例：推し=我推"></textarea>
+<label>硬體分級</label><select id="hardware_tier"><option value="auto">自動偵測</option><option value="entry">入門</option><option value="mainstream">主流</option><option value="flagship">旗艦</option></select>
+<label>GPU 後端（預設 CPU；Vulkan 需自備 whisper.cpp Vulkan 建置）</label><select id="gpu_backend"><option value="cpu">CPU（預設）</option><option value="vulkan">Vulkan（實驗，探測不到退回 CPU）</option></select>
+<div id="vulkanBox" class="mut"></div>
+</details>
+<h3>本地模型容量</h3>
+<div id="modelInventory" class="mut">載入容量清單中…</div>
+<div class="row"><button class="ghost" onclick="loadInventory()">重新整理容量</button></div>
+</div>
+<div class="card"><h3>2. 翻譯 / 視覺 / 辨識服務（OpenAI 相容，本地或雲端）</h3>
+<p class="mut">先選供應商範本自動填端點（本地 Ollama/LM Studio 免費離線，推薦先試；雲端需金鑰、可能收費）。三個用途可分開模型：翻譯、截圖視覺 OCR（留空＝用翻譯模型）、語音辨識（不假設 chat 模型能辨識語音，Ollama/LM Studio 通常沒有辨識請留空）。模型可按「取得模型清單」挑選，也可直接手填。</p>
+<label>供應商範本</label><select id="cloud_provider" onchange="applyTemplate()">
+<option value="ollama">Ollama（本地，推薦先試）</option>
+<option value="lmstudio">LM Studio（本地）</option>
+<option value="openai">OpenAI 相容（雲端）</option>
+<option value="openrouter">OpenRouter（雲端）</option>
+<option value="custom">自訂 OpenAI 相容端點</option></select>
+<div id="templateNote" class="mut"></div>
+<label>端點</label><input id="cloud_endpoint" placeholder="http://127.0.0.1:11434/v1">
+<label>翻譯模型</label><input id="cloud_translate_model" list="cloudModels" placeholder="例 qwen2.5:7b（本地）或你帳號可用的雲端模型">
+<label>視覺 OCR 模型（截圖辨識；留空＝用翻譯模型，需支援圖片輸入）</label><input id="cloud_vision_model" list="cloudModels">
+<label>語音辨識模型（可選，例 whisper-1；填了且 STT 未選時自動用此辨識）</label><input id="cloud_stt_model" list="cloudModels">
+<datalist id="cloudModels"></datalist>
+<label>金鑰（雲端才需要；只存本機、遮罩顯示）</label><input id="cloud_key" type="password">
+<div class="row"><button class="ghost" onclick="fetchCloudModels()">取得模型清單</button>
+<button class="ghost" onclick="testCloud()">連線測試（位址/金鑰/模型分項）</button></div>
+<div id="cloudMsg" class="mut" style="margin-top:8px"></div>
+<details><summary>進階：逾時、重試、溫度、串流、備援順序</summary>
+<div class="row">
+<div><label>逾時（秒，5–300）</label><input id="cloud_timeout" type="number" min="5" max="300" step="1"></div>
+<div><label>失敗重試次數（0–5，只重試暫時性錯誤）</label><input id="cloud_retries" type="number" min="0" max="5" step="1"></div>
+<div><label>溫度（0–2，翻譯建議 0.2）</label><input id="cloud_temperature" type="number" min="0" max="2" step="0.1"></div>
+</div>
+<label>串流回傳</label><select id="cloud_stream"><option value="0">關閉（建議，完整回傳）</option><option value="1">開啟（服務需支援 stream）</option></select>
+<label>翻譯備援順序</label><select id="fallback_order">
+<option value="local_first">本機/既有優先，失敗退回雲端（預設，省費用）</option>
+<option value="cloud_first">雲端優先，失敗退回本機/既有</option>
+<option value="local_only">只用本機/既有供應商</option>
+<option value="cloud_only">只用雲端</option></select>
+<p class="mut">「本機/既有」指下方既有翻譯供應商；退回時結果會明示，不會無聲切換。</p>
+</details>
+</div>
+<div class="card"><h3>3. 既有翻譯供應商（備援）</h3>
+<label>翻譯供應商</label><select id="translate_provider">
+<option value="none">未設定</option><option value="openai">OpenAI 相容 chat 端點（Ollama/LM Studio/雲端）</option>
+<option value="libre">LibreTranslate</option></select>
+<label>翻譯端點（例 Ollama：http://127.0.0.1:11434/v1）</label><input id="translate_endpoint">
+<label>翻譯模型（例 qwen2.5:7b）</label><input id="translate_model">
+<label>翻譯金鑰</label><input id="translate_key" type="password">
+<div class="row"><button class="ghost" onclick="testLocal('translate')">測試本地翻譯服務位址</button></div>
+<div id="localTranslateMsg" class="mut" style="margin-top:8px"></div>
+<details><summary>進階：搜尋金鑰、CDP、tesseract 路徑</summary>
+<label>tesseract 執行檔路徑（OCR 本機路線；留空自動偵測）</label><input id="tesseract_path" placeholder="例 C:\Program Files\Tesseract-OCR\tesseract.exe">
+<label>YouTube Data API 金鑰（搜尋可選）</label><input id="youtube_key" type="password">
+<label>Twitch Client ID（搜尋可選）</label><input id="twitch_id">
+<label>Twitch Client Secret</label><input id="twitch_secret" type="password">
+<label>自備 CDP 端點（例 ws://127.0.0.1:9222，Lightpanda 需 WSL2/Docker 並停用 telemetry）</label><input id="cdp_endpoint">
+</details>
+<button style="width:100%" onclick="saveSettings()">立即儲存設定</button>
+</div>
+<div class="card"><h3>設定匯出 / 匯入 / 恢復預設</h3>
+<p class="mut">匯出不含金鑰；匯入也不會匯入金鑰（保留本機現有金鑰），匯入後立即套用。恢復預設會清除全部設定與金鑰。</p>
+<div class="row"><button class="ghost" onclick="exportSettings()">匯出設定（不含金鑰）</button>
+<button class="ghost" onclick="document.getElementById('importFile').click()">匯入設定</button>
+<button class="ghost" onclick="resetSettings()">恢復預設</button></div>
+<input id="importFile" type="file" accept="application/json,.json" class="hidden" onchange="importSettings(this)">
+<div id="ioMsg" class="mut" style="margin-top:8px"></div>
+</div></section>
+<section id="pairing" class="hidden"><div class="card"><h3>空間版連接（本地 Agent 字幕串流）</h3>
+<p class="mut">架構說明：空間版沒有公開 API，本地版<b>不能直接呼叫空間伺服器</b>推字幕；改由空間版頁面（你的瀏覽器）輪詢本地版字幕串流顯示。電腦抓直播翻譯、手機開空間版看字幕。</p>
+<p class="mut">步驟：1) 以 <b>start.bat --lan</b> 啟動，主控台顯示區網位址與 token；2) 在本地版貼直播連結開始翻譯；3) 空間版設定填本地版區網位址（例 http://192.168.1.10:8772）與 token，開啟「本地串流字幕」輪詢。</p>
+<p class="mut" id="streamApi"></p>
+<label>本地串流字幕（供空間版輪詢）</label>
+<select id="space_stream_enabled"><option value="1">開啟</option><option value="0">關閉</option></select>
+<button class="ghost" onclick="saveStreamToggle()">儲存串流開關</button>
+<label>配對碼（預留，空間伺服器無公開 API，目前不使用）</label><input id="pairing_code" readonly>
+<button class="ghost" onclick="newPairing()">產生新配對碼</button>
+<p class="mut">手機看字幕也可直接開區網網址（含 token）。token 每次啟動更新，勿外傳。</p></div></section>
+</main>
+<script>
+const token=new URLSearchParams(location.search).get('token')||'';
+const H=token?{'X-Token':token}:{};
+async function api(path,opt={}){opt.headers={...(opt.headers||{}),...H,'Content-Type':'application/json'};
+ const r=await fetch(path,opt);const d=await r.json().catch(()=>({}));
+ if(!r.ok){const e=new Error(d.error||('HTTP '+r.status));e.data=d;throw e}return d}
+let cfg={},currentUrl='';
+function show(id){['home','dialog','voice','screen','components','settings','pairing'].forEach(x=>document.getElementById(x).classList.toggle('hidden',x!==id));
+ window.scrollTo({top:0});if(id==='components')loadComponents();if(id==='settings'){loadInventory();loadFeatureStatus()}if(id==='screen'||id==='dialog'||id==='voice')loadFeatureStatus()}
+function goVideo(){show('home');setTimeout(()=>document.getElementById('videoSection').scrollIntoView({behavior:'smooth'}),50)}
+function tab(t){document.getElementById('paneSearch').classList.toggle('hidden',t!=='search');
+ document.getElementById('panePaste').classList.toggle('hidden',t!=='paste');
+ document.getElementById('tabSearch').className=t==='search'?'':'ghost';
+ document.getElementById('tabPaste').className=t==='paste'?'':'ghost'}
+const LANGS={'zh-TW':'繁體中文','zh-CN':'簡體中文','en':'英文','ja':'日文','ko':'韓文','es':'西班牙文','fr':'法文','de':'德文','vi':'越南文','th':'泰文','id':'印尼文'};
+async function init(){const s=await api('/api/status');cfg=s.config;
+ const sel=document.getElementById('targetLang');
+ const langOpts=Object.entries(LANGS).map(([k,v])=>`<option value="${k}">${v}</option>`).join('');
+ sel.innerHTML=langOpts;
+ sel.value=cfg.target_lang;
+ const srcOpts='<option value="auto">自動偵測</option>'+langOpts;
+ [['dialogLangA',cfg.dialog_lang_a||'zh-TW'],['dialogLangB',cfg.dialog_lang_b||'ja'],
+  ['voiceTarget',cfg.target_lang],['screenTarget',cfg.target_lang]].forEach(([id,v])=>{
+   const el=document.getElementById(id);el.innerHTML=langOpts;el.value=v});
+ [['voiceSource',cfg.source_lang||'auto'],['screenSource','auto'],['source_lang',cfg.source_lang||'auto']].forEach(([id,v])=>{
+   const el=document.getElementById(id);el.innerHTML=srcOpts;el.value=v});
+ dialogLangChanged(false);loadRecommendation();document.getElementById('mode').value=cfg.mode;
+ document.getElementById('bilingual').value=cfg.bilingual?'1':'0';
+ document.getElementById('fontSize').value=cfg.font_size;document.getElementById('delay').value=cfg.delay;
+ document.getElementById('position').value=cfg.position;document.getElementById('bgOpacity').value=cfg.bg_opacity;applyDisplay();
+ ['stt_provider','stt_endpoint','stt_model','stt_key','whisper_cpp_path','whisper_model_path',
+  'stt_device','translate_provider','translate_endpoint','translate_model','translate_key','youtube_key',
+  'twitch_id','twitch_secret','cdp_endpoint','pairing_code','cloud_provider',
+  'cloud_endpoint','cloud_vision_model','cloud_stt_model','cloud_key','ocr_mode','tesseract_path',
+  'fallback_order','hardware_tier','gpu_backend','glossary_text'].forEach(k=>{
+   const el=document.getElementById(k);if(el)el.value=cfg[k]||''});
+ document.getElementById('cloud_translate_model').value=cfg.cloud_translate_model||cfg.cloud_model||'';
+ document.getElementById('stt_threads').value=cfg.stt_threads??0;
+ document.getElementById('cloud_timeout').value=cfg.cloud_timeout??60;
+ document.getElementById('cloud_retries').value=cfg.cloud_retries??1;
+ document.getElementById('cloud_temperature').value=cfg.cloud_temperature??0.2;
+ document.getElementById('cloud_stream').value=cfg.cloud_stream?'1':'0';
+ document.getElementById('context_enabled').value=cfg.context_enabled===false?'0':'1';
+ document.getElementById('batch_enabled').value=cfg.batch_enabled===false?'0':'1';
+ updateTemplateNote();
+ document.getElementById('providerInfo').textContent=
+  `STT：${cfg.stt_provider}（${cfg.stt_model||'-'}） · 翻譯：${cfg.translate_provider}（${cfg.translate_model||'-'}）`+
+  (s.missing.length?` · 還缺：${s.missing.join('、')}`:' · 管線元件齊全');
+ document.getElementById('streamApi').textContent=
+  `輪詢協定：GET /api/extension/stream/subtitles?since=N（帶 X-Lan-Token）→ lines[{index,source,translated,latency_ms}]、next、running、diagnostics；POST /api/extension/stream/start {url,target_lang,source_lang} 可由空間版遠端開始`;
+ document.getElementById('space_stream_enabled').value=cfg.space_stream_enabled===false?'0':'1';
+ const h=await api('/api/history');
+ document.getElementById('searchHist').textContent=h.history.filter(x=>x.kind==='search').slice(0,8).map(x=>x.query).join('、')||'（無）';
+ if(s.pipeline&&s.pipeline.diagnostics)document.getElementById('diag').textContent=s.pipeline.diagnostics.summary;
+ if(s.features)renderFeatureStatus(s.features);
+ connectSSE()}
+function applyDisplay(){const st=document.getElementById('subtitle');
+ st.style.fontSize=(document.getElementById('fontSize').value||22)+'px';
+ document.getElementById('subText').style.background=`rgba(0,0,0,${document.getElementById('bgOpacity').value||0.65})`;
+ const top=document.getElementById('position').value==='top';
+ st.style.top=top?'4%':'';st.style.bottom=top?'':'5%'}
+async function saveDisplay(){await api('/api/settings',{method:'POST',body:JSON.stringify({
+ bilingual:document.getElementById('bilingual').value==='1',
+ font_size:+document.getElementById('fontSize').value,delay:+document.getElementById('delay').value,
+ position:document.getElementById('position').value,bg_opacity:+document.getElementById('bgOpacity').value,target_lang:document.getElementById('targetLang').value,
+ mode:document.getElementById('mode').value})});applyDisplay();alert('已儲存')}
+async function doSearch(){const q=document.getElementById('q').value.trim();if(!q)return;
+ const msg=document.getElementById('searchMsg');msg.textContent='搜尋中…';
+ try{const d=await api('/api/search',{method:'POST',body:JSON.stringify({query:q,
+  platform:document.getElementById('platform').value,sort:document.getElementById('sort').value,
+  live_only:document.getElementById('liveOnly').value==='1'})});
+  msg.innerHTML=d.results.length?`引擎：${d.engine}，${d.results.length} 筆`
+   :`<span class="err">${d.error||'無結果'}</span><br>`+(d.attempts||[]).join('<br>');
+  document.getElementById('results').innerHTML=d.results.map(r=>
+   `<div class="result" onclick="pick('${r.url.replace(/'/g,"")}')">
+    ${r.thumbnail?`<img src="${r.thumbnail}">`:''}<div><div>${r.live?'<span class="badge">LIVE</span> ':''}${escapeHtml(r.title)}</div>
+    <div class="mut">${escapeHtml(r.channel||'')} ${r.viewers?'· '+escapeHtml(r.viewers):''}</div></div></div>`).join('');
+ }catch(e){msg.innerHTML='<span class="err">'+escapeHtml(e.message)+'</span>'}}
+function escapeHtml(s){return (s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+function pick(url){currentUrl=url;document.getElementById('url').value=url;tab('paste');loadPlayer();
+ window.scrollTo({top:0,behavior:'smooth'})}
+async function loadPlayer(){const url=document.getElementById('url').value.trim()||currentUrl;currentUrl=url;
+ const d=await api('/api/embed',{method:'POST',body:JSON.stringify({url})});
+ const p=document.getElementById('player');
+ document.getElementById('embedNote').textContent=d.embed_note||'';
+ if(d.embed){p.innerHTML=`<iframe src="${d.embed}" allowfullscreen allow="autoplay;encrypted-media" referrerpolicy="strict-origin-when-cross-origin"></iframe>`}
+ else if(d.platform==='hls'){p.innerHTML='<video id="hlsv" controls autoplay playsinline></video>';
+  const v=document.getElementById('hlsv');
+  if(window.Hls&&Hls.isSupported()){const h=new Hls();h.loadSource(url);h.attachMedia(v)}
+  else v.src=url}
+ else p.innerHTML='<div class="mut" style="padding:20px">此平台無法嵌入播放，但仍可按開始翻譯，字幕會顯示在下方。</div>';
+ loadPlan(url)}
+async function loadPlan(url){const box=document.getElementById('planBox');
+ box.textContent='自動檢查官方字幕軌與可用來源中…';
+ try{const d=await api('/api/video/plan',{method:'POST',body:JSON.stringify({url})});
+  box.innerHTML='<b>'+escapeHtml(d.plain_status)+'</b>'+
+   (d.missing&&d.missing.length?'<br><span class="err">還缺：'+escapeHtml(d.missing.join('、'))+'</span>':'')}
+ catch(e){box.innerHTML='<span class="err">'+escapeHtml(e.message)+'</span>；下一步：確認連結後重試，或展開其他方式。'}}
+async function uploadSubtitles(){const f=document.getElementById('subFile').files[0];
+ const msg=document.getElementById('subFileMsg');if(!f){msg.textContent='請先選 SRT/VTT 檔。';return}
+ msg.textContent='批次翻譯字幕檔中…';
+ try{const text=await f.text();
+  const d=await api('/api/subtitles/translate',{method:'POST',body:JSON.stringify({text})});
+  document.getElementById('transcript').innerHTML='';d.cues.forEach(addCue);
+  msg.textContent='完成：已翻譯 '+d.count+' 句，逐字稿在下方可匯出。'}
+ catch(e){msg.innerHTML='<span class="err">'+escapeHtml(e.message)+'</span>'}}
+async function downloadSherpa(id){
+ if(!confirm('將從官方 sherpa-onnx asr-models 下載 SenseVoice int8（約 239 MB）到 models/sherpa/，確定？'))return;
+ try{await api('/api/models/sherpa/download',{method:'POST',body:JSON.stringify({id})});
+  const timer=setInterval(async()=>{const d=await api('/api/models/sherpa/status');
+   document.getElementById('modelCatalog').textContent=d.download.error||d.download.message;
+   if(!d.download.running){clearInterval(timer);init()}},1000)}
+ catch(e){alert(e.message)}}
+async function startTranslate(){const url=document.getElementById('url').value.trim()||currentUrl;
+ if(!url){alert('請先搜尋點選直播，或貼上連結');return}
+ await saveDisplaySilent();
+ try{const d=await api('/api/session/start',{method:'POST',body:JSON.stringify({url})});
+  document.getElementById('pipeStatus').textContent='狀態：'+d.status}catch(e){alert(e.message)}}
+async function saveDisplaySilent(){try{await api('/api/settings',{method:'POST',body:JSON.stringify({
+ target_lang:document.getElementById('targetLang').value,mode:document.getElementById('mode').value})})}catch(e){}}
+async function stopTranslate(){await api('/api/session/stop',{method:'POST',body:'{}'})}
+function connectSSE(){const es=new EventSource('/api/events'+(token?'?token='+token:''));
+ es.onmessage=e=>{const d=JSON.parse(e.data);
+  if(d.diagnostics)document.getElementById('diag').textContent=d.diagnostics.summary;
+  if(d.type==='status')document.getElementById('pipeStatus').textContent='狀態：'+d.status;
+  if(d.type==='error')document.getElementById('pipeStatus').innerHTML='<span class="err">錯誤：'+escapeHtml(d.error)+'</span>';
+  if(d.type==='partial')document.getElementById('subText').textContent=d.text;
+  if(d.type==='cue'){document.getElementById('pipeStatus').textContent='狀態：翻譯中 · 延遲約 '+(d.cue.latency||'-')+' 秒';
+   const delay=(+document.getElementById('delay').value||0)*1000;
+   setTimeout(()=>showCue(d.cue),Math.max(0,delay));addCue(d.cue)}}}
+function showCue(c){const bi=document.getElementById('bilingual').value==='1';
+ document.getElementById('subText').innerHTML=escapeHtml(c.translated||c.source)+
+  (bi&&c.translated&&c.source!==c.translated?`<span class="src">${escapeHtml(c.source)}</span>`:'')}
+function addCue(c){const el=document.createElement('div');el.className='cue';
+ el.innerHTML=`<div class="t">${c.start.toFixed(0)}s · 延遲約 ${c.latency||'-'}s</div>
+ <div>${escapeHtml(c.translated||'')}</div><div class="mut">${escapeHtml(c.source||'')}</div>`;
+ document.getElementById('transcript').appendChild(el)}
+async function exportSubs(fmt){const r=await fetch('/api/export?format='+fmt,{headers:H});
+ const blob=await r.blob();const a=document.createElement('a');
+ a.href=URL.createObjectURL(blob);a.download='subtitles.'+fmt;a.click()}
+async function bridgeExport(){const d=await api('/api/bridge/export');
+ const blob=new Blob([JSON.stringify(d,null,2)],{type:'application/json'});
+ const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='bridge-transcript.json';a.click()}
+async function bridgeImport(){try{const d=JSON.parse(document.getElementById('bridgeIn').value);
+ const r=await api('/api/bridge/import',{method:'POST',body:JSON.stringify(d)});
+ alert('已匯入 '+r.updated+' 句譯文')}catch(e){alert('匯入失敗：'+e.message)}}
+async function loadComponents(){const c=await api('/api/components');
+ const row=(n,v,extra='')=>`<div class="cue"><b>${n}</b>：${v.found?'<span class="ok">已就緒</span>':'<span class="err">未安裝</span>'}
+  <span class="mut">${escapeHtml(v.version||v.path||'')} ${extra}</span></div>`;
+ document.getElementById('compList').innerHTML=
+  row('yt-dlp（搜尋/抓音訊）',c.yt_dlp)+row('ffmpeg（音訊切塊）',c.ffmpeg,escapeHtml((c.ffmpeg&&c.ffmpeg.notice)||''))+
+  row('Edge/Chrome（無頭搜尋備援）',c.browser,c.browser.name||'')+
+  row('faster-whisper（本機 STT）',c.faster_whisper)+row('whisper.cpp',c.whisper_cpp)+
+  row('tesseract OCR（截圖辨識，需語言包）',c.tesseract||{found:false},c.tesseract?('語言包：'+c.tesseract.packs_label):'')+
+  `<div class="mut">STT 供應商：${c.stt_provider} · 翻譯供應商：${c.translate_provider} · 自備 CDP：${c.cdp_endpoint||'未設定'}</div>`;
+ const b=c.breeze||{};
+ document.getElementById('breezeInfo').innerHTML=
+  `狀態：${b.downloaded?'<span class="ok">已下載</span>':'<span class="err">未下載</span>'} · ${escapeHtml(b.model_label||'')}（${escapeHtml(b.size_label||'')}）<br>`+
+  `原始模型：${escapeHtml(b.upstream||'')}（聯發科研究院，${escapeHtml(b.license||'')}）· CT2 轉換版來源：Hugging Face ${escapeHtml(b.repo||'')}<br>`+
+  `${escapeHtml(b.note||'')}<br>存放：${escapeHtml(b.path||'')}`;
+ if(b.download&&(b.download.running||b.download.error||b.download.message)){
+  document.getElementById('breezeMsg').textContent=b.download.error||b.download.message;
+  const bp=document.getElementById('breezeProg');bp.classList.remove('hidden');bp.value=b.download.progress||0}}
+async function downloadComp(tool){const msg=tool==='ffmpeg'?'將從 FFmpeg-Builds 下載 ffmpeg LGPL 建置（約 79 MB，LGPL-3.0-or-later）到 tools/，授權檔會保留為 tools/ffmpeg-LICENSE.txt；若已有舊版將覆蓋執行檔，確定？':'將從官方來源下載 '+tool+' 到 tools/ 資料夾，確定？';if(!confirm(msg))return;
+ await api('/api/components/download',{method:'POST',body:JSON.stringify({tool})});
+ const prog=document.getElementById('dlProg');prog.classList.remove('hidden');
+ const timer=setInterval(async()=>{const s=await api('/api/components/download/status');
+  prog.value=s.progress;document.getElementById('dlMsg').textContent=s.error||s.message;
+  if(!s.running){clearInterval(timer);loadComponents()}},800)}
+async function downloadBreeze(){if(!confirm('將從 Hugging Face shdennlin/breeze-asr-25-ct2 下載 Breeze-ASR-25 模型（約 1.5 GB，Apache-2.0）到 models/ 資料夾，下載後自動設為 STT 供應商。確定？'))return;
+ try{await api('/api/models/breeze/download',{method:'POST',body:'{}'})}catch(e){alert(e.message);return}
+ const prog=document.getElementById('breezeProg');prog.classList.remove('hidden');
+ const timer=setInterval(async()=>{const s=await api('/api/models/breeze/status');
+  prog.value=s.download.progress;document.getElementById('breezeMsg').textContent=s.download.error||s.download.message;
+  if(!s.download.running){clearInterval(timer);loadComponents();init()}},1000)}
+async function applyBreeze(){try{await api('/api/models/breeze/apply',{method:'POST',body:'{}'});
+ alert('已套用 Breeze-ASR-25 為 STT 供應商');init()}catch(e){alert(e.message)}}
+async function deleteBreeze(){if(!confirm('刪除已下載的 Breeze-ASR-25 模型（約 1.5 GB）？'))return;
+ try{await api('/api/models/breeze/delete',{method:'POST',body:'{}'});loadComponents()}catch(e){alert(e.message)}}
+const SETTING_FIELDS=['stt_provider','stt_endpoint','stt_model','stt_key','whisper_cpp_path','whisper_model_path',
+ 'stt_device','translate_provider','translate_endpoint','translate_model','translate_key','youtube_key',
+ 'twitch_id','twitch_secret','cdp_endpoint','cloud_provider','cloud_endpoint','cloud_translate_model',
+ 'cloud_vision_model','cloud_stt_model','cloud_key','ocr_mode','tesseract_path','fallback_order','hardware_tier','gpu_backend','glossary_text'];
+function collectSettings(){const body={};
+ SETTING_FIELDS.forEach(k=>{const el=document.getElementById(k);if(el)body[k]=el.value});
+ body.cloud_model=body.cloud_translate_model||'';
+ body.stt_threads=+document.getElementById('stt_threads').value||0;
+ body.cloud_timeout=+document.getElementById('cloud_timeout').value||60;
+ body.cloud_retries=+document.getElementById('cloud_retries').value||0;
+ body.cloud_temperature=+document.getElementById('cloud_temperature').value||0;
+ body.cloud_stream=document.getElementById('cloud_stream').value==='1';
+ body.context_enabled=document.getElementById('context_enabled').value==='1';
+ body.batch_enabled=document.getElementById('batch_enabled').value==='1';
+ body.source_lang=document.getElementById('source_lang').value;
+ body.dialog_lang_a=document.getElementById('dialogLangA').value;
+ body.dialog_lang_b=document.getElementById('dialogLangB').value;
+ return body}
+let autoSaveTimer=null;
+async function saveSettings(auto=false){const msg=document.getElementById('setMsg');
+ try{const d=await api('/api/settings',{method:'POST',body:JSON.stringify(collectSettings())});
+  cfg=d.config;
+  msg.innerHTML='<span class="ok">已'+(auto?'自動':'')+'套用（'+new Date().toLocaleTimeString()+
+   '，金鑰只存本機）</span>'+(d.missing&&d.missing.length?' 還缺：'+escapeHtml(d.missing.join('、')):'');
+  if(d.features)renderFeatureStatus(d.features);
+  document.getElementById('providerInfo').textContent=
+   `STT：${cfg.stt_provider}（${cfg.stt_model||'-'}） · 翻譯備援：${d.features?d.features.translate.fallback_label:''}`+
+   (d.missing&&d.missing.length?` · 還缺：${d.missing.join('、')}`:' · 管線元件齊全');
+ }catch(e){msg.innerHTML='<span class="err">儲存失敗：'+escapeHtml(e.message)+'</span>'}}
+// 變更自動套用：設定區欄位改完（離開輸入框）自動儲存，不打斷正在輸入的欄位
+document.addEventListener('change',e=>{
+ if(e.target.closest&&e.target.closest('#settings')&&e.target.id!=='importFile'&&e.target.id!=='source_lang'){
+  clearTimeout(autoSaveTimer);autoSaveTimer=setTimeout(()=>saveSettings(true),400)}});
+async function exportSettings(){const d=await api('/api/settings/export');
+ const blob=new Blob([JSON.stringify(d,null,2)],{type:'application/json'});
+ const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='settings-export.json';a.click();
+ document.getElementById('ioMsg').textContent='已匯出設定（不含金鑰）。'}
+async function importSettings(input){const f=input.files[0];input.value='';if(!f)return;
+ const msg=document.getElementById('ioMsg');
+ try{const data=JSON.parse(await f.text());
+  const d=await api('/api/settings/import',{method:'POST',body:JSON.stringify({settings:data})});
+  msg.innerHTML='<span class="ok">'+escapeHtml(d.note)+'</span>';await init();loadInventory()}
+ catch(e){msg.innerHTML='<span class="err">匯入失敗：'+escapeHtml(e.message)+'</span>'}}
+async function resetSettings(){
+ if(!confirm('恢復預設會清除全部設定與金鑰，確定？'))return;
+ const msg=document.getElementById('ioMsg');
+ try{const d=await api('/api/settings/reset',{method:'POST',body:JSON.stringify({confirm:true})});
+  msg.innerHTML='<span class="ok">'+escapeHtml(d.note)+'</span>';await init();loadInventory()}
+ catch(e){msg.innerHTML='<span class="err">'+escapeHtml(e.message)+'</span>'}}
+function checksHtml(checks){if(!checks)return'';
+ const icon=v=>v===true?'<span class="ok">✓</span>':v===false?'<span class="err">✗</span>':'<span>？</span>';
+ let h=`<br>${icon(checks.endpoint.ok)} 位址：${escapeHtml(checks.endpoint.detail)}`+
+  `<br>${icon(checks.key.ok)} 金鑰：${escapeHtml(checks.key.detail)}`;
+ const labels={translate:'翻譯模型',vision:'視覺模型',stt:'辨識模型',model:'模型'};
+ Object.entries(checks.models||{}).forEach(([k,m])=>{
+  h+=`<br>${icon(m.found)} ${labels[k]||k}：${escapeHtml(m.detail)}`});
+ return h}
+let providerTemplates=null;
+function updateTemplateNote(){const el=document.getElementById('templateNote');if(!el)return;
+ const t=providerTemplates&&providerTemplates[document.getElementById('cloud_provider').value];
+ el.textContent=t?t.note:''}
+async function applyTemplate(){const id=document.getElementById('cloud_provider').value;
+ if(!providerTemplates){try{providerTemplates=(await api('/api/cloud/templates')).templates}catch(e){}}
+ const t=providerTemplates&&providerTemplates[id];updateTemplateNote();if(!t)return;
+ if(t.endpoint)document.getElementById('cloud_endpoint').value=t.endpoint;
+ Object.entries(t.suggest||{}).forEach(([k,v])=>{
+  const el=document.getElementById(k);if(el&&v&&!el.value)el.value=v});
+ saveSettings(true)}
+async function fetchCloudModels(){const msg=document.getElementById('cloudMsg');
+ msg.textContent='取得模型清單中…';
+ try{const d=await api('/api/cloud/models',{method:'POST',body:JSON.stringify(collectSettings())});
+  document.getElementById('cloudModels').innerHTML=
+   d.models.map(m=>`<option value="${escapeHtml(m)}">`).join('');
+  msg.innerHTML='<span class="ok">'+escapeHtml(d.note)+'</span>'+checksHtml(d.checks)}
+ catch(e){msg.innerHTML='<span class="err">'+escapeHtml(e.message)+
+  '（取得不到清單仍可直接手填模型名稱）</span>'+checksHtml(e.data&&e.data.checks)}}
+async function testLocal(kind){const msg=document.getElementById(kind==='stt'?'localSttMsg':'localTranslateMsg');
+ msg.textContent='測試本地服務位址中…';
+ const body=kind==='stt'
+  ?{kind,endpoint:document.getElementById('stt_endpoint').value,
+    model:document.getElementById('stt_model').value,key:document.getElementById('stt_key').value}
+  :{kind,endpoint:document.getElementById('translate_endpoint').value,
+    model:document.getElementById('translate_model').value,key:document.getElementById('translate_key').value};
+ try{const d=await api('/api/local/test',{method:'POST',body:JSON.stringify(body)});
+  msg.innerHTML='<span class="ok">'+escapeHtml(d.note)+'</span>'+checksHtml(d.checks)}
+ catch(e){msg.innerHTML='<span class="err">'+escapeHtml(e.message)+'</span>'+
+  checksHtml(e.data&&e.data.checks)}}
+async function loadInventory(){const el=document.getElementById('modelInventory');if(!el)return;
+ try{const d=await api('/api/models/inventory');
+  el.innerHTML=`本地模型共 ${escapeHtml(d.total_label)}；未使用可刪除 ${escapeHtml(d.unused_deletable_label)}`+
+   (d.disk_free_label?`；磁碟剩餘 ${escapeHtml(d.disk_free_label)}`:'')+'<br>'+escapeHtml(d.note)+
+   (d.items.length?d.items.map(i=>`<div class="cue"><b>${escapeHtml(i.label)}</b> · ${escapeHtml(i.size_label)} · `+
+    `${i.in_use?'<span class="ok">使用中</span>':'未使用'}<br><span class="mut">${escapeHtml(i.suggestion)}<br>${escapeHtml(i.path)}</span>`+
+    (!i.in_use&&i.deletable?`<br><button class="ghost" onclick="deleteModel('${escapeHtml(i.id)}','${escapeHtml(i.label)}','${escapeHtml(i.size_label)}')">刪除釋放 ${escapeHtml(i.size_label)}</button>`:'')+
+    '</div>').join(''):'<br>目前沒有已下載的本地模型。')}
+ catch(e){el.textContent='容量清單載入失敗：'+e.message}}
+async function deleteModel(id,label,size){
+ if(!confirm('刪除未使用的模型「'+label+'」（'+size+'）？需要時可重新下載。'))return;
+ try{const d=await api('/api/models/delete',{method:'POST',body:JSON.stringify({id})});
+  alert(d.note);loadInventory();loadFeatureStatus()}
+ catch(e){alert(e.message)}}
+async function saveStreamToggle(){await api('/api/settings',{method:'POST',body:JSON.stringify({space_stream_enabled:document.getElementById('space_stream_enabled').value==='1'})});alert('已儲存')}
+async function newPairing(){const d=await api('/api/pairing/new',{method:'POST',body:'{}'});
+ document.getElementById('pairing_code').value=d.pairing_code}
+
+// ---------- v1.4.0 四功能 ----------
+let featureStatus=null,dialogHistory=[],currentRec=null,recState=null;
+function renderFeatureStatus(f){featureStatus=f;
+ if(f.provider_templates){providerTemplates=f.provider_templates;updateTemplateNote()}
+ const cb=document.getElementById('computeBox');
+ if(cb&&f.hardware)cb.innerHTML=`硬體分級：${escapeHtml(f.hardware.label)}（${f.hardware.cpu_cores} 核心`+
+  (f.hardware.ram_gb?`、約 ${f.hardware.ram_gb} GB RAM`:'')+`）。${escapeHtml(f.hardware.advice)}<br>`+
+  (f.compute?f.compute.placement.map(x=>`${escapeHtml(x.layer)}：${escapeHtml(x.work)}`).join('<br>'):'');
+ const vb=document.getElementById('vulkanBox');
+ if(vb&&f.vulkan)vb.textContent='實際後端：'+f.vulkan.actual_backend+'。'+f.vulkan.note;
+ const mc=document.getElementById('modelCatalog');
+ if(mc&&f.model_catalog)mc.innerHTML=f.model_catalog.map(m=>
+  `<div class="cue"><b>${escapeHtml(m.label)}</b> · ${escapeHtml(m.size_label)} · ${escapeHtml(m.backend)}<br>`+
+  `<span class="mut">語系：${escapeHtml(m.languages.join('、'))}；授權：${escapeHtml(m.license)}；`+
+  `${m.downloaded?'已下載':m.downloaded===false?'未下載':'免下載'}${m.in_use?'；使用中':''}<br>${escapeHtml(m.download)}`+
+  (m.next_step?'<br>'+escapeHtml(m.next_step):'')+'</span>'+
+  (m.id==='sensevoice-int8'&&!m.downloaded?`<br><button class="ghost" onclick="downloadSherpa('sensevoice-int8')">下載 SenseVoice（約 239 MB）</button>`:'')+
+  '</div>').join('');
+ const cl=document.getElementById('changelogBox');
+ if(cl&&f.changelog)cl.innerHTML=f.changelog.map(c=>`<div class="cue"><b>v${escapeHtml(c.version)}</b> ${escapeHtml(c.date)}<br>${c.items.map(escapeHtml).join('<br>')}</div>`).join('');
+ const eg=document.getElementById('engineGuide');
+ if(eg&&f.stt_engines)eg.innerHTML=f.stt_engines.map(e=>
+  `<div class="cue"><b>${escapeHtml(e.label)}</b><br>${escapeHtml(e.why)}</div>`).join('');
+ const stt=f.stt.configured?`語音辨識已設定（${f.stt.provider}）`:'語音辨識未設定';
+ const tr=f.translate.configured?'翻譯已設定':'翻譯未設定';
+ document.getElementById('featureStatus').textContent=
+  `${stt} · ${tr} · OCR 推薦路線：${f.ocr.recommended_route==='cloud'?'雲端視覺模型':'本機 tesseract'}`+
+  (f.stt.configured&&f.translate.configured?'':'。未設定項目點進功能會告訴你下一步，不會假裝可用。');
+ document.getElementById('entryVideoStatus').textContent=f.stt.configured&&f.translate.configured?'狀態：可開始（還需 yt-dlp/ffmpeg 元件）':'狀態：還缺設定，點進去看下一步';
+ document.getElementById('entryDialogStatus').textContent=f.stt.configured?'狀態：錄音與文字都可用':'狀態：文字可用；錄音需先設定 STT';
+ document.getElementById('entryVoiceStatus').textContent=f.stt.configured?'狀態：可錄音':'狀態：需先設定 STT';
+ document.getElementById('entryScreenStatus').textContent='狀態：貼文字可用；OCR 推薦 '+(f.ocr.recommended_route==='cloud'?'雲端視覺':'本機 tesseract');
+ const ds=document.getElementById('dialogStatus');
+ if(ds)ds.innerHTML=f.stt.configured?escapeHtml(f.mic_note)
+  :'<span class="err">STT 尚未設定，錄音還不能用（文字輸入可先用）。</span>'+escapeHtml(f.stt.next_step);
+ const vs=document.getElementById('voiceStatus');
+ if(vs)vs.innerHTML=f.stt.configured?escapeHtml(f.mic_note)
+  :'<span class="err">STT 尚未設定，錄音還不能用。</span>'+escapeHtml(f.stt.next_step);
+ const os=document.getElementById('ocrStatus');
+ if(os){const t=f.ocr.tesseract;
+  os.innerHTML=`推薦路線：<b>${f.ocr.recommended_route==='cloud'?'雲端視覺模型':'本機 tesseract'}</b>。${escapeHtml(f.ocr.recommend_reason)}<br>`+
+   `本機 tesseract：${t.found?'已安裝（'+escapeHtml(t.path||'')+'），語言包 '+escapeHtml(t.packs_label):'未安裝'}；雲端視覺：${f.ocr.cloud_configured?'已設定':'未設定'}。<br>`+
+   (t.found&&t.packs_have.length?'':escapeHtml(t.install_hint)+'<br>')+
+   (f.ocr.cloud_configured?'':escapeHtml(f.ocr.cloud_hint));}}
+async function loadFeatureStatus(){try{renderFeatureStatus(await api('/api/features/status'))}catch(e){}}
+async function copyText(t){if(!t)return;
+ try{await navigator.clipboard.writeText(t);alert('已複製')}
+ catch(e){const ta=document.createElement('textarea');ta.value=t;document.body.appendChild(ta);
+  ta.select();document.execCommand('copy');ta.remove();alert('已複製')}}
+function blobToBase64(blob){return new Promise((res,rej)=>{const r=new FileReader();
+ r.onload=()=>res(String(r.result).split(',')[1]);r.onerror=rej;r.readAsDataURL(blob)})}
+// 錄音共用：按一下開始、再按一下停止並上傳後端 STT。麥克風被封鎖時白話明示。
+async function toggleRecord(btn,statusEl,onDone){
+ if(recState){recState.mr.stop();return}
+ if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia||typeof MediaRecorder==='undefined'){
+  statusEl.innerHTML='<span class="err">這個瀏覽器不支援麥克風錄音，或目前網址不是 localhost/https 而被封鎖。請改在電腦本機（127.0.0.1）開啟本頁，或改用文字輸入。</span>';return}
+ let stream;
+ try{stream=await navigator.mediaDevices.getUserMedia({audio:true})}
+ catch(e){statusEl.innerHTML='<span class="err">拿不到麥克風權限（'+escapeHtml(e.name||e.message)+'）。請允許麥克風權限；區網 http 可能被瀏覽器封鎖，請改在電腦本機（127.0.0.1）使用，或改用文字輸入。</span>';return}
+ const chunks=[];const mr=new MediaRecorder(stream);
+ recState={mr,btn};
+ mr.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};
+ mr.onstop=async()=>{stream.getTracks().forEach(t=>t.stop());
+  btn.classList.remove('recording');btn.textContent=btn.dataset.label||'🎙 錄音翻譯';recState=null;
+  const blob=new Blob(chunks,{type:mr.mimeType||'audio/webm'});
+  if(blob.size<1000){statusEl.innerHTML='<span class="err">錄音太短，沒有收到聲音，請再錄一次。</span>';return}
+  statusEl.textContent='辨識＋翻譯中…';
+  try{onDone(await blobToBase64(blob),blob.type||'audio/webm')}
+  catch(e){statusEl.innerHTML='<span class="err">'+escapeHtml(e.message)+'</span>'}};
+ btn.dataset.label=btn.textContent;btn.classList.add('recording');btn.textContent='⏹ 錄音中…按一下停止';
+ statusEl.textContent='錄音中，說完按一下停止。';mr.start()}
+// 對話
+function dialogLangs(){return{a:document.getElementById('dialogLangA').value,
+ b:document.getElementById('dialogLangB').value}}
+function dialogLangChanged(save=true){const{a,b}=dialogLangs();
+ document.getElementById('dialogNameA').textContent=LANGS[a];
+ document.getElementById('dialogNameA2').textContent=LANGS[a];
+ document.getElementById('dialogNameB').textContent=LANGS[b];
+ document.getElementById('dialogNameB2').textContent=LANGS[b];
+ if(save)api('/api/settings',{method:'POST',body:JSON.stringify({dialog_lang_a:a,dialog_lang_b:b})}).catch(()=>{})}
+function swapDialogLangs(){const a=document.getElementById('dialogLangA'),b=document.getElementById('dialogLangB');
+ [a.value,b.value]=[b.value,a.value];dialogLangChanged()}
+function toggleRotate(){document.getElementById('dialogPanelB').classList.toggle('rotated')}
+function dialogShow(side,original,translated,warning){
+ const el=document.getElementById('dialogResult'+side);
+ el.innerHTML=`<span class="orig">${escapeHtml(original)}</span>${escapeHtml(translated)}`;
+ const{a,b}=dialogLangs();
+ dialogHistory.push({side,from:side==='A'?LANGS[a]:LANGS[b],to:side==='A'?LANGS[b]:LANGS[a],original,translated});
+ document.getElementById('dialogHistory').innerHTML=dialogHistory.map(h=>
+  `<div class="cue"><div class="t">${h.from} → ${h.to}</div><div>${escapeHtml(h.translated)}</div><div class="mut">${escapeHtml(h.original)}</div></div>`).join('');
+ document.getElementById('dialogStatus').textContent=warning||'完成。'}
+function dialogHistoryText(){return dialogHistory.map(h=>`${h.from}→${h.to}\n${h.original}\n${h.translated}`).join('\n\n')}
+function clearDialogHistory(){dialogHistory=[];document.getElementById('dialogHistory').textContent='尚無紀錄'}
+async function dialogTextTranslate(side){const{a,b}=dialogLangs();
+ const text=document.getElementById('dialogText'+side).value.trim();
+ const st=document.getElementById('dialogStatus');
+ if(!text){st.textContent='請先輸入文字。';return}
+ st.textContent='翻譯中…';
+ try{const d=await api('/api/dialog/translate',{method:'POST',body:JSON.stringify(
+   {text,source_lang:side==='A'?a:b,target_lang:side==='A'?b:a})});
+  dialogShow(side,d.source_text,d.translated,d.warning)}
+ catch(e){st.innerHTML='<span class="err">'+escapeHtml(e.message)+'</span>'}}
+function dialogRecord(side){const{a,b}=dialogLangs();
+ toggleRecord(document.getElementById('dialogRec'+side),document.getElementById('dialogStatus'),
+  async(b64,mime)=>{const st=document.getElementById('dialogStatus');
+   try{const d=await api('/api/dialog/voice',{method:'POST',body:JSON.stringify(
+     {audio_base64:b64,mime,source_lang:side==='A'?a:b,target_lang:side==='A'?b:a})});
+    if(!d.text){st.textContent=d.note||'沒有辨識到語音，請再錄一次。';return}
+    dialogShow(side,d.text,d.translated,d.warning)}
+   catch(e){st.innerHTML='<span class="err">'+escapeHtml(e.message)+'</span>'}})}
+// 語音
+function voiceRecord(){const st=document.getElementById('voiceStatus');
+ toggleRecord(document.getElementById('voiceRecBtn'),st,async(b64,mime)=>{
+  try{const d=await api('/api/voice/translate',{method:'POST',body:JSON.stringify(
+    {audio_base64:b64,mime,source_lang:document.getElementById('voiceSource').value,
+     target_lang:document.getElementById('voiceTarget').value})});
+   if(!d.text){st.textContent=d.note||'沒有辨識到語音，請再錄一次。';return}
+   document.getElementById('voiceResult').innerHTML=
+    `<span class="orig">${escapeHtml(d.text)}</span>${escapeHtml(d.translated)}`;
+   st.textContent=d.warning||'完成。'}
+  catch(e){st.innerHTML='<span class="err">'+escapeHtml(e.message)+'</span>'}})}
+// 畫面/截圖/文字
+async function screenTextTranslate(){const text=document.getElementById('screenText').value.trim();
+ const el=document.getElementById('screenTextResult');
+ if(!text){el.textContent='請先貼上要翻譯的文字。';return}
+ el.textContent='翻譯中…';
+ try{const d=await api('/api/text/translate',{method:'POST',body:JSON.stringify(
+   {text,source_lang:document.getElementById('screenSource').value,
+    target_lang:document.getElementById('screenTarget').value})});
+  el.innerHTML=escapeHtml(d.translated)+(d.warning?`<span class="orig">${escapeHtml(d.warning)}</span>`:'')}
+ catch(e){el.innerHTML='<span class="err">'+escapeHtml(e.message)+'</span>'}}
+document.addEventListener('change',e=>{if(e.target.id==='ocrFile'&&e.target.files[0]){
+ const img=document.getElementById('ocrPreview');
+ img.src=URL.createObjectURL(e.target.files[0]);img.style.display='block'}});
+async function runOcr(){const f=document.getElementById('ocrFile').files[0];
+ const msg=document.getElementById('ocrMsg');
+ if(!f){msg.textContent='請先選一張截圖/圖片。';return}
+ msg.textContent='OCR 辨識中…（雲端路線會把圖片送到你設定的服務）';
+ try{const b64=await blobToBase64(f);
+  const d=await api('/api/ocr',{method:'POST',body:JSON.stringify(
+   {image_base64:b64,mime:f.type||'image/png',mode:document.getElementById('ocr_mode').value,
+    source_lang:document.getElementById('screenSource').value,
+    target_lang:document.getElementById('screenTarget').value,translate:true})});
+  document.getElementById('ocrText').value=d.text||'';
+  document.getElementById('ocrResult').textContent=d.translated||'（尚無譯文，見上方提示）';
+  msg.textContent=`完成，路線：${d.route==='cloud'?'雲端視覺模型':'本機 tesseract'}。`+(d.note||'')+(d.warning||'')}
+ catch(e){msg.innerHTML='<span class="err">'+escapeHtml(e.message)+'</span>';loadFeatureStatus()}}
+async function ocrRetranslate(){const text=document.getElementById('ocrText').value.trim();
+ const el=document.getElementById('ocrResult');
+ if(!text){el.textContent='上方沒有文字可翻譯。';return}
+ el.textContent='翻譯中…';
+ try{const d=await api('/api/text/translate',{method:'POST',body:JSON.stringify(
+   {text,source_lang:document.getElementById('screenSource').value,
+    target_lang:document.getElementById('screenTarget').value})});
+  el.innerHTML=escapeHtml(d.translated)+(d.warning?`<span class="orig">${escapeHtml(d.warning)}</span>`:'')}
+ catch(e){el.innerHTML='<span class="err">'+escapeHtml(e.message)+'</span>'}}
+// 雲端 / 推薦
+async function testCloud(){const msg=document.getElementById('cloudMsg');msg.textContent='連線測試中…';
+ try{const d=await api('/api/cloud/test',{method:'POST',body:JSON.stringify(collectSettings())});
+  msg.innerHTML='<span class="ok">'+escapeHtml(d.note)+'</span>'+checksHtml(d.checks)}
+ catch(e){msg.innerHTML='<span class="err">'+escapeHtml(e.message)+'</span>'+
+  checksHtml(e.data&&e.data.checks)}}
+async function loadRecommendation(){const el=document.getElementById('recommendBox');if(!el)return;
+ try{const d=await api('/api/recommend?source_lang='+encodeURIComponent(document.getElementById('source_lang').value));
+  currentRec=d.recommendation;
+  el.innerHTML=`<b>${escapeHtml(currentRec.label)}</b><br>${escapeHtml(currentRec.why)}`+
+   (currentRec.engine_reason?`<br>引擎理由：${escapeHtml(currentRec.engine_reason)}`:'')+
+   `<br>下一步：${escapeHtml(currentRec.next_step)}`}
+ catch(e){el.textContent='推薦載入失敗：'+e.message}}
+async function applyRecommendation(){if(!currentRec)return;
+ document.getElementById('stt_provider').value=currentRec.provider;
+ if(currentRec.provider==='faster-whisper')document.getElementById('stt_model').value=currentRec.model;
+ await saveSettings();
+ document.getElementById('recommendBox').innerHTML+='<br><span class="ok">已套用並儲存。</span>'+escapeHtml(currentRec.next_step)}
+
+init().catch(e=>document.getElementById('pipeStatus').textContent='初始化失敗：'+e.message);
+</script></body></html>"""
+
+# ---------- HTTP 伺服器 ----------
+class App:
+    def __init__(self, lan=False, token=""):
+        self.lan = lan; self.token = token
+
+def make_handler(app):
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        # 空間版（https 頁面）瀏覽器直連本地 Whisper 的端點：允許任意 Origin，
+        # 安全性靠 X-Lan-Token（--lan 一律驗、localhost 不豁免），不靠 Origin 白名單。
+        CORS_ANY_ORIGIN_PATHS = {"/api/extension/translate",
+                                 "/api/extension/transcribe", "/api/status",
+                                 "/api/extension/stream/start",
+                                 "/api/extension/stream/subtitles",
+                                 "/api/extension/stream/stop"}
+        def _cors_origin(self):
+            origin = self.headers.get("Origin") or ""
+            if not origin:
+                return ""
+            path = urllib.parse.urlparse(self.path).path
+            if path in self.CORS_ANY_ORIGIN_PATHS:
+                return origin
+            if origin.startswith(("moz-extension://", "chrome-extension://")):
+                return origin
+            return ""
+        def _send(self, code, body, ctype="application/json; charset=utf-8"):
+            data = body if isinstance(body, bytes) else body.encode()
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            origin = self._cors_origin()
+            if origin:
+                self.send_header("Access-Control-Allow-Origin", origin)
+                self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+                self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Lan-Token, X-Token")
+                # Private Network Access：https 頁面連 127.0.0.1/區網 IP 的 preflight 需此回應
+                self.send_header("Access-Control-Allow-Private-Network", "true")
+                self.send_header("Access-Control-Max-Age", "86400")
+                self.send_header("Vary", "Origin, Access-Control-Request-Private-Network")
+            self.end_headers(); self.wfile.write(data)
+        def _json(self, obj, code=200):
+            self._send(code, json.dumps(obj, ensure_ascii=False))
+        def _body(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            if not n: return {}
+            try: return json.loads(self.rfile.read(n).decode("utf-8", "ignore"))
+            except Exception: return {}
+        def _authed(self, qs):
+            if not app.lan: return True
+            if self.client_address[0] in ("127.0.0.1", "::1"): return True
+            tok = self.headers.get("X-Lan-Token") or self.headers.get("X-Token") or (qs.get("token") or [""])[0]
+            return secrets.compare_digest(tok, app.token)
+        def _ext_authed(self):
+            # 插件端點在 --lan 模式一律驗 token（不因 localhost 放行），避免區網他人冒用供應商額度
+            if not app.lan: return True
+            tok = self.headers.get("X-Lan-Token") or self.headers.get("X-Token") or ""
+            return bool(app.token) and secrets.compare_digest(tok, app.token)
+        def _status_authed(self, qs):
+            # /api/status 開放任意 Origin CORS 後：跨來源請求（空間版/插件，Origin 與
+            # Host 不同）一律驗 token、localhost 不豁免，避免任意網站讀取設定狀態；
+            # 同源本地 UI（Origin 與 Host 相同或無 Origin）維持原 _authed 行為。
+            origin = self.headers.get("Origin") or ""
+            if origin:
+                host = self.headers.get("Host") or ""
+                if urllib.parse.urlparse(origin).netloc != host:
+                    return self._ext_authed()
+            return self._authed(qs)
+        def do_OPTIONS(self):
+            u = urllib.parse.urlparse(self.path)
+            if (u.path in self.CORS_ANY_ORIGIN_PATHS or self._cors_origin()
+                    or u.path.startswith("/api/extension/")):
+                return self._send(204, b"")
+            return self._json({"error": "not found"}, 404)
+        def _ext_cfg(self, body, cfg):
+            cfg = dict(cfg)
+            target = body.get("target_lang") or cfg.get("target_lang")
+            if target not in LANGS:
+                raise ValueError(f"不支援的目標語言：{target}")
+            cfg["target_lang"] = target
+            source = body.get("source_lang") or cfg.get("source_lang") or "auto"
+            if source != "auto" and source not in LANGS and not re.fullmatch(r"[a-z]{2,3}(-[A-Za-z]{2,4})?", str(source)):
+                raise ValueError(f"不支援的來源語言：{source}")
+            cfg["source_lang"] = source
+            return cfg
+        def _ext_translate(self, body, cfg):
+            text = (body.get("text") or "").strip()
+            if not text: return self._json({"error": "沒有要翻譯的文字"}, 400)
+            try: cfg = self._ext_cfg(body, cfg)
+            except ValueError as e: return self._json({"error": str(e)}, 400)
+            if not translate_available(cfg):
+                return self._json({"error": "尚未設定翻譯供應商：請在本地版設定頁選擇 OpenAI 相容端點（含 Ollama/LM Studio）或 LibreTranslate 後再用插件翻譯"}, 400)
+            EXT_DIAG.begin(cfg); t0 = time.time()
+            try: translated = translate_watchdog(text, cfg)
+            except WatchdogTimeout as e:
+                return self._json({"ok": False, "error": str(e), "timeout": True,
+                                   "diagnostics": EXT_DIAG.snapshot()}, 504)
+            except Exception as e:
+                EXT_DIAG.update(last_error=str(e))
+                return self._json({"ok": False, "error": f"翻譯失敗：{e}",
+                                   "diagnostics": EXT_DIAG.snapshot()}, 502)
+            if not translated: return self._json({"error": "翻譯供應商回傳空譯文"}, 502)
+            return self._json({"ok": True, "translated": translated, "translation": translated,
+                               "source_text": text, "target_lang": cfg["target_lang"],
+                               "source_lang": cfg["source_lang"],
+                               "translate_provider": cfg.get("translate_provider"),
+                               "diagnostics": EXT_DIAG.snapshot(),
+                               "ms": int((time.time() - t0) * 1000)})
+        def _ext_transcribe(self, body, cfg):
+            try: cfg = effective_stt_cfg(self._ext_cfg(body, cfg))
+            except ValueError as e: return self._json({"error": str(e)}, 400)
+            if cfg.get("stt_provider") in (None, "none", ""):
+                return self._json({"error": "尚未設定 STT 語音辨識供應商：請在本地版設定頁選擇 faster-whisper / whisper.cpp / OpenAI 相容端點後再用插件辨識"}, 400)
+            if not translate_available(cfg):
+                return self._json({"error": "尚未設定翻譯供應商：請在本地版設定頁選擇 OpenAI 相容端點（含 Ollama/LM Studio）或 LibreTranslate 後再用插件翻譯"}, 400)
+            b64 = body.get("audio_base64") or ""
+            if isinstance(b64, str) and b64.startswith("data:") and "," in b64:
+                b64 = b64.split(",", 1)[1]
+            if not b64: return self._json({"error": "沒有收到音訊（audio_base64 為空）"}, 400)
+            try: audio = base64.b64decode(b64, validate=True)
+            except Exception: return self._json({"error": "audio_base64 不是有效的 base64"}, 400)
+            if not audio: return self._json({"error": "音訊為空"}, 400)
+            if len(audio) > 15 * 1024 * 1024:
+                return self._json({"error": "音訊塊過大（上限 15MB），請縮短切塊秒數"}, 400)
+            mime = (body.get("mime") or "audio/webm").split(";")[0].strip().lower()
+            ext = {"audio/webm": ".webm", "audio/ogg": ".ogg", "audio/wav": ".wav",
+                   "audio/x-wav": ".wav", "audio/mpeg": ".mp3", "audio/mp3": ".mp3",
+                   "audio/mp4": ".m4a", "audio/x-m4a": ".m4a"}.get(mime, ".webm")
+            EXT_DIAG.begin(cfg)
+            _rms = int(wav_rms(audio) * 32768) if ext == ".wav" else 0
+            EXT_DIAG.update(capture_rms=_rms, capture_rms_max=_rms,
+                            captured_seconds=5.0, speech_seconds=5.0 if _rms else 0.0)
+            EXT_DIAG.add(chunks_sent=1)
+            t0 = time.time()
+            with tempfile.TemporaryDirectory(prefix="ailt-ext-") as td:
+                src = Path(td) / ("chunk" + ext); src.write_bytes(audio)
+                path = str(src)
+                if ext != ".wav":
+                    ffmpeg = find_tool("ffmpeg")
+                    if ffmpeg:
+                        wav = Path(td) / "chunk.wav"
+                        r = subprocess.run([ffmpeg, "-y", "-v", "error", "-i", str(src),
+                                            "-ar", "16000", "-ac", "1", str(wav)],
+                                           capture_output=True, text=True, timeout=60)
+                        if r.returncode == 0 and wav.exists(): path = str(wav)
+                        elif cfg.get("stt_provider") != "openai":
+                            return self._json({"error": "ffmpeg 無法轉換插件音訊：" + (r.stderr or "")[:200]}, 400)
+                    elif cfg.get("stt_provider") != "openai":
+                        return self._json({"error": "插件音訊不是 wav 且本地版找不到 ffmpeg 轉換：請到本地版元件頁下載 ffmpeg，或把 STT 改為 OpenAI 相容端點"}, 400)
+                try: text, lang = stt_watchdog(path, cfg, seg_seconds=5.0)
+                except WatchdogTimeout as e:
+                    return self._json({"ok": False, "error": str(e), "timeout": True,
+                                       "diagnostics": EXT_DIAG.snapshot()}, 504)
+                except Exception as e:
+                    EXT_DIAG.update(last_error=str(e))
+                    return self._json({"ok": False, "error": f"語音辨識失敗：{e}",
+                                       "diagnostics": EXT_DIAG.snapshot()}, 502)
+            ms = int((time.time() - t0) * 1000)
+            if not text:
+                return self._json({"ok": True, "text": "", "translated": "", "translation": "",
+                                   "language": lang or "", "target_lang": cfg["target_lang"],
+                                   "stt_provider": cfg.get("stt_provider"),
+                                   "translate_provider": cfg.get("translate_provider"),
+                                   "ms": ms, "note": "未辨識到語音（本塊回傳 0 字）",
+                                   "diagnostics": EXT_DIAG.snapshot()})
+            try: translated = translate_watchdog(text, cfg)
+            except WatchdogTimeout as e:
+                return self._json({"ok": False, "error": str(e), "timeout": True, "text": text,
+                                   "diagnostics": EXT_DIAG.snapshot()}, 504)
+            except Exception as e:
+                EXT_DIAG.update(last_error=str(e))
+                return self._json({"ok": False, "error": f"翻譯失敗：{e}", "text": text,
+                                   "diagnostics": EXT_DIAG.snapshot()}, 502)
+            if not translated: return self._json({"error": "翻譯供應商回傳空譯文", "text": text}, 502)
+            return self._json({"ok": True, "text": text, "translated": translated,
+                               "translation": translated, "language": lang or cfg["source_lang"],
+                               "target_lang": cfg["target_lang"], "source_lang": cfg["source_lang"],
+                               "stt_provider": cfg.get("stt_provider"),
+                               "translate_provider": cfg.get("translate_provider"),
+                               "diagnostics": EXT_DIAG.snapshot(),
+                               "ms": int((time.time() - t0) * 1000)})
+        def _ext_stream_start(self, body, cfg):
+            # App 本地版串流模式：電腦抓公開直播音訊辨識翻譯，App 輪詢字幕，不用麥克風
+            url = (body.get("url") or "").strip()
+            if not valid_url(url):
+                return self._json({"ok": False, "error": "連結格式不正確：請貼公開直播連結（http/https）"}, 400)
+            try: cfg = self._ext_cfg(body, cfg)  # 複製 cfg 套用語言，不污染全域設定檔
+            except ValueError as e: return self._json({"ok": False, "error": str(e)}, 400)
+            if PIPE.running:
+                return self._json({"ok": False,
+                                   "error": "已有一場串流翻譯工作階段進行中，請先停止後再開始",
+                                   "session_id": PIPE.session, "status": PIPE.status}, 409)
+            missing = provider_readiness(cfg)
+            if missing:
+                return self._json({"ok": False, "missing": missing,
+                                   "error": "還缺：" + "、".join(missing) +
+                                            "。請在本地版元件／設定頁補齊後再開始，不會產生假字幕。"}, 400)
+            try:
+                session = PIPE.start(url, cfg)
+            except RuntimeError as e:
+                code = 409 if "進行中" in str(e) else 400
+                return self._json({"ok": False, "error": str(e)}, code)
+            add_history("session", url=url)
+            return self._json({"ok": True, "session_id": session,
+                               "status": PIPE.status or "啟動中…",
+                               "diagnostics": PIPE.diagnostics()})
+        def _ext_stream_subtitles(self, qs):
+            # 空間版瀏覽器輪詢協定：GET ?since=N（session_id 可選）
+            # 回 lines[{index,source,translated,latency_ms}]、next、running、diagnostics
+            if not load_config().get("space_stream_enabled", True):
+                return self._json({"ok": False,
+                                   "error": "本地串流已在本地版「配對」頁關閉，請開啟後再輪詢"}, 403)
+            session_id = (qs.get("session_id") or [""])[0]
+            if session_id and session_id != PIPE.session:
+                return self._json({"ok": False,
+                                   "error": "找不到這個工作階段（session_id 不符目前／最近的工作階段），請重新開始串流"}, 404)
+            raw_since = (qs.get("since") or ["0"])[0]
+            try: since = max(0, int(raw_since))
+            except (TypeError, ValueError):
+                return self._json({"ok": False, "error": "since 必須是整數（已讀到的行數）"}, 400)
+            cues = list(PIPE.cues)  # 快照；工作階段結束後保留到下一個 start，可讀完剩餘字幕
+            reset = since > len(cues)  # 新工作階段已開始，輪詢端應把 since 歸零重讀
+            lines = [{"index": c.get("index", i), "start": c.get("start", 0),
+                      "end": c.get("end", 0), "source": c.get("source", ""),
+                      "translated": c.get("translated", ""), "lang": c.get("lang", ""),
+                      "latency": c.get("latency"),
+                      "latency_ms": int((c.get("latency") or 0) * 1000)}
+                     for i, c in enumerate(cues) if i >= since]
+            return self._json({"ok": True, "session_id": PIPE.session or "",
+                               "running": PIPE.running, "status": PIPE.status,
+                               "error": PIPE.error or "", "next": len(cues),
+                               "reset": reset, "lines": lines,
+                               "diagnostics": PIPE.diagnostics()})
+        def _ext_stream_stop(self, body):
+            session_id = body.get("session_id") or ""
+            if not session_id:
+                return self._json({"ok": False, "error": "缺少 session_id"}, 400)
+            if not PIPE.session or session_id != PIPE.session:
+                return self._json({"ok": False,
+                                   "error": "找不到這個工作階段（session_id 不符目前／最近的工作階段）"}, 404)
+            if PIPE.running:
+                PIPE.stop()  # 保留 session/cues，停止後仍可讀完剩餘字幕
+            return self._json({"ok": True, "session_id": PIPE.session, "status": PIPE.status,
+                               "diagnostics": PIPE.diagnostics()})
+        def do_GET(self):
+            u = urllib.parse.urlparse(self.path); qs = urllib.parse.parse_qs(u.query)
+            if u.path == "/api/extension/stream/subtitles":
+                if not self._ext_authed():
+                    return self._json({"ok": False, "error": "區網 token 錯誤或未填：請把本地版以 --lan 啟動時主控台顯示的 token 填入 App 的本地版設定"}, 401)
+                return self._ext_stream_subtitles(qs)
+            if u.path == "/":
+                return self._send(200, HTML, "text/html; charset=utf-8")
+            if u.path == "/api/status" and not self._status_authed(qs):
+                return self._json({"error": "區網 token 錯誤或未填：空間版／插件連本地版請帶 X-Lan-Token（本地版以 --lan 啟動時主控台顯示的 token）"}, 401)
+            if not self._authed(qs):
+                return self._json({"error": "需要區網 token，請用主控台顯示的完整網址開啟"}, 401)
+            cfg = load_config()
+            try:
+                if u.path == "/api/status":
+                    return self._json({"version": VERSION, "config": mask_config(cfg),
+                                       "missing": provider_readiness(cfg),
+                                       "features": feature_status(cfg),
+                                       "pipeline": {"running": PIPE.running, "status": PIPE.status,
+                                                    "diagnostics": PIPE.diagnostics()}})
+                if u.path == "/api/features/status":
+                    return self._json(feature_status(cfg))
+                if u.path == "/api/recommend":
+                    src = (qs.get("source_lang") or [cfg.get("source_lang") or "auto"])[0]
+                    return self._json({"source_lang": src,
+                                       "recommendation": recommend_stt_model(src)})
+                if u.path == "/api/components":
+                    return self._json(components_status(cfg))
+                if u.path == "/api/components/download/status":
+                    return self._json(_dl_state)
+                if u.path == "/api/models/breeze/status":
+                    return self._json(breeze_status())
+                if u.path == "/api/history":
+                    con = db(); rows = con.execute("SELECT * FROM history ORDER BY id DESC LIMIT 50").fetchall(); con.close()
+                    return self._json({"history": [dict(r) for r in rows]})
+                if u.path == "/api/cues":
+                    return self._json({"cues": PIPE.cues, "session": PIPE.session,
+                                       "diagnostics": PIPE.diagnostics()})
+                if u.path == "/api/settings/export":
+                    return self._json(export_config(cfg))
+                if u.path == "/api/cloud/templates":
+                    return self._json({"templates": PROVIDER_TEMPLATES,
+                                       "fallback_labels": FALLBACK_LABELS,
+                                       "cost_note": CLOUD_COST_NOTE})
+                if u.path == "/api/models/inventory":
+                    return self._json(models_inventory(cfg))
+                if u.path == "/api/models/catalog":
+                    return self._json({"version": VERSION, "catalog": model_catalog_status(cfg),
+                                       "hardware": hardware_profile(cfg),
+                                       "vulkan": vulkan_probe(cfg),
+                                       "download": dict(_sherpa_dl_state)})
+                if u.path == "/api/changelog":
+                    return self._json({"version": VERSION, "changelog": CHANGELOG})
+                if u.path == "/api/bridge/export":
+                    return self._json({"kind": "ailt-bridge-v1", "target_lang": cfg["target_lang"],
+                                       "cues": [{"start": c["start"], "end": c["end"], "source": c["source"],
+                                                 "translated": c.get("translated", "")} for c in PIPE.cues]})
+                if u.path == "/api/export":
+                    fmt = (qs.get("format") or ["srt"])[0]
+                    text = format_vtt(PIPE.cues, cfg.get("bilingual", True)) if fmt == "vtt" \
+                        else format_srt(PIPE.cues, cfg.get("bilingual", True))
+                    return self._send(200, text, "text/plain; charset=utf-8")
+                if u.path in ("/api/events", "/api/subtitles/stream"):
+                    return self._sse()
+                return self._json({"error": "not found"}, 404)
+            except Exception as e:
+                return self._json({"error": str(e)}, 500)
+        def _sse(self):
+            q = queue.Queue(); PIPE.subscribers.append(q)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache"); self.end_headers()
+            try:
+                self.wfile.write(b"data: " + json.dumps(
+                    {"type": "status", "status": PIPE.status, "running": PIPE.running,
+                     "diagnostics": PIPE.diagnostics()},
+                    ensure_ascii=False).encode() + b"\n\n"); self.wfile.flush()
+                while True:
+                    try:
+                        ev = q.get(timeout=15)
+                        self.wfile.write(b"data: " + json.dumps(ev, ensure_ascii=False).encode() + b"\n\n")
+                    except queue.Empty:
+                        self.wfile.write(b": ping\n\n")
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            finally:
+                if q in PIPE.subscribers: PIPE.subscribers.remove(q)
+
+        def _lang_pair(self, body, cfg, default_source="auto", default_target=None):
+            source = body.get("source_lang") or default_source
+            target = body.get("target_lang") or default_target or cfg.get("target_lang") or "zh-TW"
+            if source != "auto" and source not in LANGS:
+                raise ValueError(f"不支援的來源語言：{source}")
+            if target not in LANGS:
+                raise ValueError(f"不支援的目標語言：{target}")
+            return source, target
+        def _decode_b64(self, body, field, max_bytes, label):
+            b64 = body.get(field) or ""
+            if isinstance(b64, str) and b64.startswith("data:") and "," in b64:
+                b64 = b64.split(",", 1)[1]
+            if not b64:
+                raise ValueError(f"沒有收到{label}（{field} 為空）")
+            try:
+                data = base64.b64decode(b64, validate=True)
+            except Exception:
+                raise ValueError(f"{field} 不是有效的 base64")
+            if not data:
+                raise ValueError(f"{label}為空")
+            if len(data) > max_bytes:
+                raise ValueError(f"{label}過大（上限 {max_bytes // 1024 // 1024}MB），請縮短或壓縮後再試")
+            return data
+        def _one_shot_translate(self, body, cfg):
+            # 對話文字 / 貼文字翻譯
+            text = (body.get("text") or "").strip()
+            if not text:
+                return self._json({"error": "請先輸入要翻譯的文字"}, 400)
+            try:
+                source, target = self._lang_pair(body, cfg)
+                translated, via, warning = translate_with_fallback(text, source, target, cfg)
+            except ValueError as e:
+                return self._json({"error": str(e)}, 400)
+            except Exception as e:
+                return self._json({"ok": False, "error": str(e)}, 502)
+            if not translated:
+                return self._json({"error": "翻譯供應商回傳空譯文"}, 502)
+            return self._json({"ok": True, "source_text": text, "text": text,
+                               "translated": translated, "translation": translated,
+                               "source_lang": source, "target_lang": target,
+                               "via": via, "warning": warning})
+        def _voice_translate(self, body, cfg):
+            # 語音翻譯 / 對話錄音：瀏覽器麥克風錄音上傳 -> 後端 STT -> 翻譯
+            try:
+                source, target = self._lang_pair(body, cfg)
+                audio = self._decode_b64(body, "audio_base64", 15 * 1024 * 1024, "錄音")
+            except ValueError as e:
+                return self._json({"error": str(e)}, 400)
+            cfg2 = dict(cfg); cfg2["source_lang"] = source; cfg2["target_lang"] = target
+            try:
+                text, lang = transcribe_audio_bytes(audio, body.get("mime") or "audio/webm", cfg2)
+            except Exception as e:
+                return self._json({"ok": False, "error": f"語音辨識失敗：{e}",
+                                   "next_step": STT_SETUP_HINT}, 502)
+            if not text:
+                return self._json({"ok": True, "text": "", "translated": "",
+                                   "language": lang or "", "source_lang": source,
+                                   "target_lang": target,
+                                   "note": "沒有辨識到語音：請靠近麥克風、說大聲一點再錄一次。"})
+            try:
+                translated, via, warning = translate_with_fallback(text, source, target, cfg)
+            except Exception as e:
+                return self._json({"ok": False, "text": text, "error": str(e),
+                                   "next_step": TRANSLATE_SETUP_HINT}, 502)
+            return self._json({"ok": True, "text": text, "source_text": text,
+                               "translated": translated, "translation": translated,
+                               "language": lang or source, "source_lang": source,
+                               "target_lang": target, "via": via, "warning": warning})
+        def _ocr(self, body, cfg):
+            mime = (body.get("mime") or "image/png").split(";")[0].strip().lower()
+            if mime not in ("image/png", "image/jpeg", "image/webp", "image/gif", "image/bmp"):
+                return self._json({"error": f"不支援的圖片格式：{mime}，請用 PNG/JPEG/WebP 截圖"}, 400)
+            try:
+                source, target = self._lang_pair(body, cfg)
+                image = self._decode_b64(body, "image_base64", 10 * 1024 * 1024, "圖片")
+            except ValueError as e:
+                return self._json({"error": str(e)}, 400)
+            mode = body.get("mode") or cfg.get("ocr_mode") or "auto"
+            if mode not in ("auto", "tesseract", "cloud"):
+                return self._json({"error": f"不支援的 OCR 模式：{mode}"}, 400)
+            try:
+                text, route = ocr_image(image, mime, cfg, mode)
+            except Exception as e:
+                return self._json({"ok": False, "error": str(e),
+                                   "ocr": ocr_status(cfg)}, 502)
+            translated, via, warning = "", "", ""
+            if text and body.get("translate", True):
+                if translate_available(cfg):
+                    try:
+                        translated, via, warning = translate_with_fallback(text, source, target, cfg)
+                    except Exception as e:
+                        warning = f"OCR 已完成但翻譯失敗：{e}。可編輯上方文字後按「翻譯文字」重試。"
+                else:
+                    warning = "OCR 已完成；尚未設定翻譯供應商，所以還沒有譯文。" + TRANSLATE_SETUP_HINT
+            return self._json({"ok": True, "text": text, "translated": translated,
+                               "route": route, "via": via, "warning": warning,
+                               "source_lang": source, "target_lang": target,
+                               "note": "" if text else "沒有辨識到文字：請換一張較清晰、文字較大的截圖。"})
+        def do_POST(self):
+            u = urllib.parse.urlparse(self.path); qs = urllib.parse.parse_qs(u.query)
+            if u.path in ("/api/extension/translate", "/api/extension/transcribe",
+                          "/api/extension/stream/start", "/api/extension/stream/stop"):
+                if not self._ext_authed():
+                    return self._json({"error": "區網 token 錯誤或未填：請把本地版以 --lan 啟動時主控台顯示的 token 填入 App／插件設定的 localToken"}, 401)
+                body = self._body(); cfg = load_config()
+                if u.path == "/api/extension/translate":
+                    return self._ext_translate(body, cfg)
+                if u.path == "/api/extension/stream/start":
+                    return self._ext_stream_start(body, cfg)
+                if u.path == "/api/extension/stream/stop":
+                    return self._ext_stream_stop(body)
+                return self._ext_transcribe(body, cfg)
+            if not self._authed(qs):
+                return self._json({"error": "需要區網 token"}, 401)
+            body = self._body(); cfg = load_config()
+            try:
+                if u.path in ("/api/dialog/translate", "/api/text/translate"):
+                    return self._one_shot_translate(body, cfg)
+                if u.path in ("/api/voice/translate", "/api/dialog/voice"):
+                    return self._voice_translate(body, cfg)
+                if u.path == "/api/ocr":
+                    return self._ocr(body, cfg)
+                if u.path in ("/api/cloud/test", "/api/cloud/models"):
+                    # 用表單值測試但不儲存；金鑰欄是遮罩值時改用已存金鑰
+                    test_cfg = merge_config(cfg, {k: body[k] for k in
+                        ("cloud_provider", "cloud_endpoint", "cloud_model",
+                         "cloud_translate_model", "cloud_vision_model",
+                         "cloud_stt_model", "cloud_key", "cloud_timeout")
+                        if k in body})
+                    try:
+                        fn = cloud_models if u.path == "/api/cloud/models" else cloud_test
+                        return self._json(fn(test_cfg))
+                    except ServiceTestError as e:
+                        return self._json({"ok": False, "error": str(e),
+                                           "checks": e.checks}, 502)
+                    except Exception as e:
+                        return self._json({"ok": False, "error": str(e)}, 502)
+                if u.path == "/api/local/test":
+                    # 本地服務位址測試（Ollama/LM Studio/自架服務）：分項回報位址/金鑰/模型
+                    kind = body.get("kind") or "translate"
+                    if kind == "stt":
+                        endpoint = body.get("endpoint") or cfg.get("stt_endpoint") or ""
+                        key = body.get("key")
+                        if not key or "•" in str(key): key = cfg.get("stt_key") or ""
+                        wanted = {"stt": body.get("model") or cfg.get("stt_model") or ""}
+                    else:
+                        endpoint = body.get("endpoint") or cfg.get("translate_endpoint") or ""
+                        key = body.get("key")
+                        if not key or "•" in str(key): key = cfg.get("translate_key") or ""
+                        wanted = {"translate": body.get("model") or cfg.get("translate_model") or ""}
+                    result = service_test(endpoint, key or "", wanted=wanted,
+                                          key_required=False, label="本地服務")
+                    result["kind"] = kind
+                    return self._json(result, 200 if result["ok"] else 502)
+                if u.path == "/api/settings":
+                    cfg = merge_config(cfg, body); save_config(cfg); TRANSLATOR.clear()
+                    return self._json({"ok": True, "config": mask_config(cfg),
+                                       "features": feature_status(cfg),
+                                       "missing": provider_readiness(cfg)})
+                if u.path == "/api/settings/import":
+                    try:
+                        cfg, applied = import_config(cfg, body.get("settings", body))
+                    except ValueError as e:
+                        return self._json({"ok": False, "error": str(e)}, 400)
+                    save_config(cfg); TRANSLATOR.clear()
+                    return self._json({"ok": True, "applied": applied,
+                                       "config": mask_config(cfg),
+                                       "features": feature_status(cfg),
+                                       "note": f"已匯入 {applied} 個設定欄位並立即套用；"
+                                               "金鑰未匯入（保留本機現有金鑰），需要時請在設定頁重新填寫。"})
+                if u.path == "/api/settings/reset":
+                    if body.get("confirm") is not True:
+                        return self._json({"ok": False,
+                                           "error": "恢復預設會清除全部設定與金鑰，請確認後再執行"}, 400)
+                    cfg = reset_config(); save_config(cfg); TRANSLATOR.clear()
+                    return self._json({"ok": True, "config": mask_config(cfg),
+                                       "features": feature_status(cfg),
+                                       "note": "已恢復預設（金鑰已清除），請重新設定供應商。"})
+                if u.path == "/api/models/delete":
+                    try:
+                        result = delete_local_model(body.get("id") or "", cfg)
+                    except ValueError as e:
+                        return self._json({"ok": False, "error": str(e)}, 400)
+                    return self._json({"ok": True, **result,
+                                       "inventory": models_inventory(cfg)})
+                if u.path == "/api/search":
+                    query = (body.get("query") or "").strip()
+                    if not query: return self._json({"error": "請輸入關鍵字"}, 400)
+                    platform = body.get("platform") if body.get("platform") in ("youtube", "twitch") else "youtube"
+                    add_history("search", query=query)
+                    return self._json(do_search(query, platform, bool(body.get("live_only", True)),
+                                                body.get("sort", "relevance"), cfg))
+                if u.path == "/api/embed":
+                    url = body.get("url") or ""
+                    if not valid_url(url): return self._json({"error": "連結格式不正確"}, 400)
+                    hostport = self.headers.get("Host", "127.0.0.1:8772")
+                    host = hostport.split(":")[0]
+                    origin = self.headers.get("Origin") or f"http://{hostport}"
+                    plat = detect_platform(url)
+                    note = ""
+                    if plat == "youtube":
+                        note = (f"YouTube 嵌入來源識別：origin={origin}，瀏覽器會以 Referer 送出此來源"
+                                "（2025-10 起規範）。localhost／區網 IP 是否被 YouTube 接受依其政策，"
+                                "若播放器仍拒絕（錯誤 153 等），請改用外部開啟觀看；"
+                                "本地版抓音訊翻譯不依賴嵌入播放。")
+                    return self._json({"platform": plat,
+                                       "embed": embed_url(url, host, origin, cfg.get("target_lang")),
+                                       "embed_origin": origin, "embed_note": note})
+                if u.path == "/api/session/start":
+                    url = body.get("url") or ""
+                    session = PIPE.start(url, cfg)
+                    add_history("session", url=url)
+                    return self._json({"ok": True, "session": session, "status": "啟動中…",
+                                       "diagnostics": PIPE.diagnostics()})
+                if u.path == "/api/session/stop":
+                    PIPE.stop(); return self._json({"ok": True})
+                if u.path == "/api/components/download":
+                    tool = body.get("tool")
+                    if tool not in DOWNLOADS: return self._json({"error": "未知元件"}, 400)
+                    if not download_component(tool):
+                        return self._json({"error": "已有下載進行中"}, 409)
+                    return self._json({"ok": True, "source": DOWNLOADS[tool]["url"]})
+                if u.path == "/api/models/breeze/download":
+                    if not download_breeze():
+                        return self._json({"error": "Breeze-ASR 模型下載已在進行中"}, 409)
+                    return self._json({"ok": True, "source": breeze_file_url("model.bin"),
+                                       "size_label": BREEZE["size_label"], "license": BREEZE["license"]})
+                if u.path == "/api/models/breeze/apply":
+                    if not breeze_status()["downloaded"]:
+                        return self._json({"error": "Breeze-ASR-25 模型尚未下載，請先在元件頁下載"}, 400)
+                    apply_breeze_config()
+                    return self._json({"ok": True, "config": mask_config(load_config())})
+                if u.path == "/api/models/breeze/delete":
+                    if not delete_breeze():
+                        return self._json({"error": "模型下載進行中，無法刪除"}, 409)
+                    return self._json({"ok": True})
+                if u.path == "/api/pairing/new":
+                    cfg["pairing_code"] = "-".join(secrets.token_hex(2).upper() for _ in range(3))
+                    save_config(cfg)
+                    return self._json({"pairing_code": cfg["pairing_code"],
+                                       "note": "預留介面：尚未連上空間伺服器"})
+                if u.path == "/api/bridge/import":
+                    updated = 0
+                    incoming = body.get("cues") or []
+                    for i, c in enumerate(incoming):
+                        if i < len(PIPE.cues) and c.get("translated"):
+                            PIPE.cues[i]["translated"] = c["translated"]; updated += 1
+                            PIPE.broadcast({"type": "cue", "cue": PIPE.cues[i]})
+                    return self._json({"ok": True, "updated": updated})
+                if u.path == "/api/subtitles/parse":
+                    cues = parse_srt(body.get("text") or "")
+                    return self._json({"cues": cues})
+                if u.path == "/api/video/plan":
+                    url = (body.get("url") or "").strip()
+                    if not valid_url(url):
+                        return self._json({"error": "連結格式不正確：請貼公開直播連結"}, 400)
+                    plan = recommend_subtitle_source(url, cfg)
+                    plan["missing"] = provider_readiness(cfg)
+                    plan["plain_status"] = (f"推薦來源：{plan['recommended']['label']}。"
+                                            f"{plan['recommended']['why']} "
+                                            f"下一步：{plan['recommended']['next_step']}")
+                    return self._json(plan)
+                if u.path == "/api/subtitles/translate":
+                    cues = UploadedSubtitleAdapter().parse(body.get("text") or "")
+                    if not cues:
+                        return self._json({"error": "解析不到字幕：請上傳 SRT/VTT 內容"}, 400)
+                    if not translate_available(cfg):
+                        return self._json({"error": "尚未設定翻譯供應商。" + TRANSLATE_SETUP_HINT}, 400)
+                    texts = [c["source"] for c in cues]
+                    translated = []
+                    for i in range(0, len(texts), 8):
+                        translated += TRANSLATOR.translate_batch(texts[i:i+8], cfg)
+                    events = [subtitle_event(i, c["start"], c["end"], c["source"],
+                                             translated[i] if i < len(translated) else "",
+                                             "upload")
+                              for i, c in enumerate(cues)]
+                    PIPE.cues = events
+                    return self._json({"ok": True, "cues": events, "count": len(events)})
+                if u.path == "/api/models/sherpa/download":
+                    try:
+                        started = download_sherpa_model(body.get("id") or "")
+                    except ValueError as e:
+                        return self._json({"ok": False, "error": str(e)}, 400)
+                    if not started:
+                        return self._json({"ok": False, "error": "已有模型下載進行中"}, 409)
+                    return self._json({"ok": True, "download": dict(_sherpa_dl_state)})
+                if u.path == "/api/models/sherpa/status":
+                    return self._json({"download": dict(_sherpa_dl_state),
+                                       "catalog": model_catalog_status(cfg)})
+                return self._json({"error": "not found"}, 404)
+            except RuntimeError as e:
+                return self._json({"error": str(e)}, 400)
+            except Exception as e:
+                return self._json({"error": str(e)}, 500)
+    return H
+
+def make_server(host="127.0.0.1", port=8772, lan=False, token=""):
+    return ThreadingHTTPServer((host, port), make_handler(App(lan=lan, token=token)))
+
+def lan_ip():
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("8.8.8.8", 80)); ip = s.getsockname()[0]; s.close(); return ip
+    except Exception:
+        return "127.0.0.1"
+
+def main():
+    ap = argparse.ArgumentParser(description="愛翻譯（AI 翻譯）（本地版）")
+    ap.add_argument("--lan", action="store_true", help="開放區網存取（手機看字幕，需 token）")
+    ap.add_argument("--port", type=int, default=8772)
+    args = ap.parse_args()
+    token = secrets.token_urlsafe(12) if args.lan else ""
+    host = "0.0.0.0" if args.lan else "127.0.0.1"
+    server = make_server(host, args.port, lan=args.lan, token=token)
+    print(f"愛翻譯（AI 翻譯）本地版 v{VERSION}")
+    print(f"本機開啟：http://127.0.0.1:{args.port}")
+    if args.lan:
+        print(f"手機區網開啟（含 token，請勿外流）：http://{lan_ip()}:{args.port}/?token={token}")
+        print(f"瀏覽器插件後端：插件設定選「本地版」，位址填 http://{lan_ip()}:{args.port}，localToken 填上方 token")
+        print(f"App 本地版串流模式：App 位址填 http://{lan_ip()}:{args.port}，token 填上方 token，貼直播連結即可（不用麥克風）")
+        print(f"空間版連本地版 Whisper：空間版設定填位址 http://{lan_ip()}:{args.port} 與上方 token（瀏覽器直連，CORS/PNA 已開放，token 一律驗證）")
+    print("按 Ctrl+C 結束")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        PIPE.stop(); print("已結束")
+
+if __name__ == "__main__":
+    main()
