@@ -6,11 +6,14 @@ const api = (typeof browser !== "undefined") ? browser : chrome;
 // v0.7.0 Bilibili 共用模組：Firefox background scripts 已先載入 bilibili.js；
 // Chrome service worker 用 importScripts；Node 測試用 require。
 try {
-  if (typeof AiltBilibili === "undefined" && typeof importScripts === "function")
-    importScripts("bilibili.js");
+  if (typeof importScripts === "function") {
+    if (typeof AiltBilibili === "undefined") importScripts("bilibili.js");
+    if (typeof AiltRefine === "undefined") importScripts("refine.js");
+  }
 } catch (e) { /* 下方 require/明示錯誤處理 */ }
-if (typeof AiltBilibili === "undefined" && typeof require === "function") {
-  try { require("./bilibili.js"); } catch (e) { /* bilibiliSearch 會明示 */ }
+if (typeof require === "function") {
+  try { if (typeof AiltBilibili === "undefined") require("./bilibili.js"); } catch (e) { /* bilibiliSearch 會明示 */ }
+  try { if (typeof AiltRefine === "undefined") require("./refine.js"); } catch (e) { /* 精修會明示不可用 */ }
 }
 
 const DEFAULTS = {
@@ -53,6 +56,10 @@ const DEFAULTS = {
   chatSendLang: "ja",      // 發言譯成語言（直播語言，使用者可改）
   indexTranslateEnabled: false, // Bilibili Index-Translate 範本啟用（預設關；經 Windows 本地版代理）
   indexVisionEnabled: false,    // 同步套用到 OCR/圖文視覺（經本地版 /api/ocr 代理）
+  refineEnabled: true,          // v0.7.2 雙軌精修開關（只有啟用 Index 範本+連本地版才真的送）
+  refineGlossary: "",           // 術語表/角色名（每行 原文=譯名），精修批次附上
+  searchTranslateEnabled: true, // popup Bilibili 搜尋結果批次翻譯（可關，失敗保留原文）
+  composeTone: "casual",        // 發言草稿語氣 polite|casual|fan
   searchLiveOnly: true,    // 搜尋入口只看直播（預設開）
   twitchClientId: ""       // 使用者自建 Twitch Client ID（公開識別碼；token 另存 twitchAuth、不匯出）
 };
@@ -104,6 +111,19 @@ function indexPrompt(purpose, targetLang) {
   if (purpose === "chat")
     return "你是直播聊天室/彈幕翻譯。把每則聊天翻成" + target +
       "，只輸出譯文，不要解釋；保留行數、順序與專有名詞，口語、網路用語與梗照原意自然翻譯，⟦數字⟧ 佔位符原樣保留。";
+  if (purpose === "refine")
+    return "你是字幕精修翻譯。依前後文、角色名與術語表把每句精修成" + target +
+      "，只輸出精修結果，每行 ID 與譯文以 Tab 分隔，行數與 ID 與輸入完全一致，不要解釋、不要合併省略，專有名詞照術語表。";
+  if (purpose === "danmaku")
+    return "你是 Bilibili 直播彈幕翻譯。把每則彈幕翻成" + target +
+      "，只輸出譯文，不要解釋；保留行數、順序與專有名詞，俚語、梗與社群表達照原意自然翻譯，⟦數字⟧ 佔位符原樣保留。";
+  if (purpose === "search")
+    return "你是搜尋結果翻譯。把標題、簡介與作者名逐則翻成" + target +
+      "，只輸出譯文，不要解釋；保留行數、順序、專有名詞與數字。";
+  if (purpose === "keyword")
+    return "把搜尋關鍵字翻成" + target + "，只輸出譯後的關鍵字，不要解釋、不要加引號。";
+  if (String(purpose || "").startsWith("compose"))
+    return "把中文發言草稿翻成" + target + "，依指定語氣（禮貌/口語/粉絲）自然表達，只輸出譯文，不要解釋、不要加引號，保留專有名詞與表情符號。";
   if (purpose === "vision")
     return "辨識圖片中的文字並翻成" + target +
       "，只輸出譯文，不要解釋；保留原本行數、順序、專有名詞、數字與版面分行。";
@@ -147,6 +167,10 @@ function normalizeSettings(s) {
   out.searchLiveOnly = out.searchLiveOnly !== false;
   out.indexTranslateEnabled = out.indexTranslateEnabled === true;
   out.indexVisionEnabled = out.indexVisionEnabled === true;
+  out.refineEnabled = out.refineEnabled !== false;
+  out.refineGlossary = typeof out.refineGlossary === "string" ? out.refineGlossary.slice(0, 4000) : "";
+  out.searchTranslateEnabled = out.searchTranslateEnabled !== false;
+  if (!["polite", "casual", "fan"].includes(out.composeTone)) out.composeTone = "casual";
   out.twitchClientId = typeof out.twitchClientId === "string" ? out.twitchClientId.trim() : "";
   return out;
 }
@@ -181,8 +205,20 @@ function backendStatus(s) {
       preset: s.providerPreset || "custom" },
     index: { enabled: !!s.indexTranslateEnabled, visionEnabled: !!s.indexVisionEnabled,
       endpoint: INDEX_TRANSLATE.endpoint, model: INDEX_TRANSLATE.model,
-      via: "Windows 本地版代理（/api/extension/translate、/api/ocr）" }
-  };
+      via: "Windows 本地版代理（/api/extension/translate、/api/ocr）" },
+    refine: refineStatus(s) };
+}
+
+// v0.7.2 雙軌精修狀態：只有啟用 Index 範本且連上本地版才可用，否則明示不可用。
+function refineStatus(s) {
+  s = normalizeSettings(s);
+  const enabled = s.refineEnabled !== false;
+  const available = enabled && s.indexTranslateEnabled === true && !!s.localUrl;
+  return { enabled, available,
+    reason: !enabled ? "雙軌精修已關閉（設定或 popup 可開啟），只顯示快速軌譯文。"
+      : s.indexTranslateEnabled !== true ? "精修不可用：尚未啟用 Bilibili Index-Translate 範本（設定頁套用並啟用後，精修才會經本地版代理送出）；目前只顯示快速軌譯文。"
+      : !s.localUrl ? "精修不可用：未連 Windows 本地版（插件直連 Index 會被 WAF 回 412）；請填本地版區網位址/token 並開啟本地版。目前只顯示快速軌譯文。"
+      : "雙軌精修開啟：快速軌即時顯示，Index 精修經 Windows 本地版代理批次回來只替換對應句（文字送 Bilibili）。" };
 }
 
 // ---------- 簡→繁（與 App/本地版共用規格：目標繁體時轉換，台灣用語優先） ----------
@@ -389,10 +425,19 @@ async function translate(s, text, opts) {
   opts = opts || {};
   s = normalizeSettings(s);
   // Index-Translate 啟用時先經本地版代理，失敗退回既有後端（直連 Index 端點不算既有後端）
-  const order = s.indexTranslateEnabled
-    ? ["index-proxy"].concat(backendOrder(s).filter((b) =>
-        b !== "local" && !(b === "openai" && isIndexEndpoint(s.translateEndpoint))))
-    : backendOrder(s);
+  // v0.7.2 快速軌：精修開啟時先用既有後端即時顯示（不搶 Index 批次額度）；
+  // 無既有後端才用 Index 單句當快速軌，狀態列會明示引擎。
+  let order;
+  if (opts.fastTrack && s.indexTranslateEnabled && s.refineEnabled !== false) {
+    const existing = backendOrder(s).filter((b) =>
+      !(b === "openai" && isIndexEndpoint(s.translateEndpoint)));
+    order = existing.length ? existing.concat(["index-proxy"]) : ["index-proxy"];
+  } else {
+    order = s.indexTranslateEnabled
+      ? ["index-proxy"].concat(backendOrder(s).filter((b) =>
+          b !== "local" && !(b === "openai" && isIndexEndpoint(s.translateEndpoint))))
+      : backendOrder(s);
+  }
   if (!order.length) throw new Error("尚未設定翻譯後端：請開啟設定，選 Windows 本地版或填雲端端點與金鑰。插件不能連 Muse。");
   const t0 = Date.now(); let lastErr = null;
   for (let i = 0; i < order.length; i++) {
@@ -462,6 +507,7 @@ async function translateBatchOpenAI(s, texts, targetLang) {
   return arr.map((x) => maybeTraditional(x, targetLang || s.targetLang));
 }
 async function translateBatchIndexProxy(s, list, opts) {
+  const purpose = opts.purpose || "chat";
   // 編號批次（每批 15 則）經本地版代理一次送；行數/編號不符逐句重試，單則失敗只標該則。
   const results = [];
   for (let i = 0; i < list.length; i += 15) {
@@ -469,13 +515,13 @@ async function translateBatchIndexProxy(s, list, opts) {
     let arr = null;
     if (chunk.length > 1) {
       const numbered = chunk.map((t, j) => (j + 1) + ". " + t.replace(/\s*\n\s*/g, " ")).join("\n");
-      const out = (await translateIndexProxy(s, numbered, opts.targetLang, opts.sourceLang, "chat")).text;
+      const out = (await translateIndexProxy(s, numbered, opts.targetLang, opts.sourceLang, purpose)).text;
       arr = parseNumberedBatch(out, chunk.length);
     }
     if (arr) { for (const t of arr) results.push({ ok: true, translated: maybeTraditional(t, opts.targetLang || s.targetLang) }); continue; }
     for (const text of chunk) {
       try {
-        const out = (await translateIndexProxy(s, text, opts.targetLang, opts.sourceLang, "chat")).text;
+        const out = (await translateIndexProxy(s, text, opts.targetLang, opts.sourceLang, purpose)).text;
         results.push({ ok: true, translated: out });
       } catch (e) { results.push({ ok: false, error: String(e && e.message || e) }); }
     }
@@ -544,6 +590,130 @@ async function translateBatchExisting(s, list, opts, order) {
     }
   }
   throw lastErr;
+}
+
+// ---------- v0.7.2 雙軌精修（Index 批次，經本地版代理） ----------
+// 併發 1 序列化、批次 ≤10 句、最小間隔節流；ID/行數對齊驗證不一致逐句重試，
+// 仍失敗保留快速譯文（status 明示）；429/412/逾時/5xx 冷卻降載，不無限重試。
+const refineState = { chain: Promise.resolve(), lastAt: 0, cooldownUntil: 0,
+  failStreak: 0, sentBatches: 0, sentItems: 0, refinedItems: 0, keptFast: 0 };
+async function refineBatchInner(s, items, opts) {
+  const st = refineStatus(s);
+  if (!st.available)
+    return { ok: false, unavailable: true, error: st.reason, results: items.map((it) => ({ id: it.id, ok: false, status: "unavailable", refined: "" })) };
+  if (typeof AiltRefine === "undefined")
+    return { ok: false, unavailable: true, error: "精修模組未載入，請重新載入插件；目前只顯示快速軌譯文。", results: [] };
+  const now = Date.now();
+  if (now < refineState.cooldownUntil)
+    return { ok: false, degraded: true,
+      error: "精修降載中（限流/逾時冷卻至 " + new Date(refineState.cooldownUntil).toLocaleTimeString("zh-TW", { hour12: false }) + "），保留快速譯文，稍後自動恢復。",
+      results: items.map((it) => ({ id: it.id, ok: false, status: "degraded", refined: "" })) };
+  const wait = Math.max(0, refineState.lastAt + 1200 - now);
+  if (wait) await new Promise((res) => setTimeout(res, wait));
+  const results = [];
+  const batchSize = refineState.failStreak >= 2 ? 5 : 10; // 連續失敗降載縮批
+  for (let i = 0; i < items.length; i += batchSize) {
+    const chunk = items.slice(i, i + batchSize);
+    const payload = AiltRefine.buildRefinePayload(chunk, {
+      targetLabel: (opts.targetLang || s.targetLang) === "zh-TW" ? "繁體中文（台灣用語）" : (LANG_NAMES[opts.targetLang || s.targetLang] || opts.targetLang || s.targetLang),
+      context: opts.context || [], glossary: s.refineGlossary || "" });
+    let map = null, batchErr = null;
+    try {
+      refineState.lastAt = Date.now(); refineState.sentBatches++; refineState.sentItems += chunk.length;
+      const out = (await translateIndexProxy(s, payload, opts.targetLang, opts.sourceLang, "refine")).text;
+      map = AiltRefine.parseRefineOutput(out, chunk.map((c) => c.id));
+      if (!map) batchErr = new Error("精修批次 ID/行數對齊不一致");
+    } catch (e) { batchErr = e; }
+    if (map) {
+      refineState.failStreak = 0;
+      for (const it of chunk) {
+        results.push({ id: it.id, ok: true, status: "refined",
+          refined: maybeTraditional(map.get(String(it.id)), opts.targetLang || s.targetLang) });
+        refineState.refinedItems++;
+      }
+      continue;
+    }
+    // 不一致/失敗：逐句重試一次；限流類錯誤直接降載保留快速，不逐句轟炸
+    const cool = AiltRefine.refineCooldownMs(batchErr, refineState.failStreak + 1);
+    if (cool) {
+      refineState.failStreak++;
+      refineState.cooldownUntil = Date.now() + cool;
+      for (const it of chunk) { results.push({ id: it.id, ok: false, status: "degraded", refined: "", error: String(batchErr.message || batchErr) }); refineState.keptFast++; }
+      continue;
+    }
+    for (const it of chunk) {
+      try {
+        const single = AiltRefine.buildRefinePayload([it], {
+          targetLabel: (opts.targetLang || s.targetLang) === "zh-TW" ? "繁體中文（台灣用語）" : (LANG_NAMES[opts.targetLang || s.targetLang] || opts.targetLang || s.targetLang),
+          context: opts.context || [], glossary: s.refineGlossary || "" });
+        const out = (await translateIndexProxy(s, single, opts.targetLang, opts.sourceLang, "refine")).text;
+        const m2 = AiltRefine.parseRefineOutput(out, [it.id]);
+        if (!m2) throw new Error("逐句精修對齊不一致");
+        results.push({ id: it.id, ok: true, status: "refined-retry",
+          refined: maybeTraditional(m2.get(String(it.id)), opts.targetLang || s.targetLang) });
+        refineState.refinedItems++;
+      } catch (e) {
+        results.push({ id: it.id, ok: false, status: "kept-fast", refined: "", error: String(e && e.message || e) });
+        refineState.keptFast++;
+      }
+    }
+  }
+  return { ok: results.some((r) => r.ok), results,
+    backend: "index-proxy（Windows 本地版→Bilibili Index-Translate 精修）",
+    stats: { sentBatches: refineState.sentBatches, sentItems: refineState.sentItems,
+             refinedItems: refineState.refinedItems, keptFast: refineState.keptFast,
+             failStreak: refineState.failStreak, cooldownUntil: refineState.cooldownUntil } };
+}
+function refineBatch(s, items, opts) {
+  opts = opts || {};
+  const list = (items || []).filter((it) => it && it.id != null && String(it.orig || "").trim()).slice(0, 30);
+  const run = () => refineBatchInner(normalizeSettings(s), list, opts);
+  const p = refineState.chain.then(run, run);
+  refineState.chain = p.catch(() => {});
+  return p;
+}
+
+// ---------- v0.7.2 搜尋結果批次翻譯（去重+快取，失敗保留原文由呼叫端處理） ----------
+const searchCache = (typeof AiltRefine !== "undefined") ? AiltRefine.createTextCache({}) : null;
+async function translateSearchTexts(s, texts, opts) {
+  opts = opts || {};
+  const list = (texts || []).map((t) => String(t || ""));
+  if (typeof AiltRefine === "undefined") throw new Error("精修模組未載入，請重新載入插件。");
+  const { unique, index, saved } = AiltRefine.dedupeTexts(list.map((t) => t.trim()));
+  const results = new Array(unique.length);
+  const todo = [], todoIdx = [];
+  let cacheHits = 0;
+  unique.forEach((t, i) => {
+    if (!t) { results[i] = { ok: true, translated: "" }; return; }
+    const hit = searchCache.get(AiltRefine.cacheKey(opts.targetLang || s.targetLang, "search", t));
+    if (hit != null) { results[i] = { ok: true, translated: hit, cached: true }; cacheHits++; }
+    else { todo.push(t); todoIdx.push(i); }
+  });
+  let backend = "";
+  if (todo.length) {
+    const r = await translateBatch(s, todo, { targetLang: opts.targetLang, sourceLang: opts.sourceLang, purpose: "search" });
+    backend = r.backend || "";
+    r.results.forEach((res, j) => {
+      results[todoIdx[j]] = res;
+      if (res.ok) searchCache.set(AiltRefine.cacheKey(opts.targetLang || s.targetLang, "search", todo[j]), res.translated);
+    });
+  }
+  return { results: index.map((i) => results[i]), backend,
+    stats: { total: list.length, unique: unique.length, dedupSaved: saved,
+             cacheHits, sent: todo.length, cacheSize: searchCache.size() } };
+}
+
+// ---------- v0.7.2 發言草稿（中文→直播語言，語氣三選；只產生預覽，不送出） ----------
+async function composeDraft(s, text, opts) {
+  opts = opts || {};
+  s = normalizeSettings(s);
+  const tone = ["polite", "casual", "fan"].includes(opts.tone) ? opts.tone : s.composeTone;
+  const targetLang = opts.targetLang || s.chatSendLang || "ja";
+  if (typeof AiltRefine === "undefined") throw new Error("精修模組未載入，請重新載入插件。");
+  const payload = AiltRefine.buildComposePayload(text, tone,
+    targetLang === "zh-CN" ? "簡體中文" : (LANG_NAMES[targetLang] || targetLang));
+  const r = await translate(s, payload, { targetLang, sourceLang: "zh-TW", purpose: "compose-" + tone });
+  return { text: r.text.trim(), backend: r.backend, tone, targetLang };
 }
 
 function base64ToBlob(b64, mime) {
@@ -1236,18 +1406,29 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({ ok: true, settings: pub });
       } else if (msg.type === "translate") {
         const t0 = Date.now();
-        const r = await translate(s, msg.text, { targetLang: msg.targetLang, sourceLang: msg.sourceLang });
+        const r = await translate(s, msg.text, { targetLang: msg.targetLang, sourceLang: msg.sourceLang, purpose: msg.purpose, fastTrack: !!msg.fastTrack });
         sendResponse({ ok: true, translated: r.text, ms: Date.now() - t0, backend: r.backend, fallbackUsed: r.fallbackUsed, diagnostics: diagSnapshot() });
       } else if (msg.type === "translateBatch") {
         const t0 = Date.now();
-        const r = await translateBatch(s, msg.texts || [], { targetLang: msg.targetLang, sourceLang: msg.sourceLang });
+        const r = await translateBatch(s, msg.texts || [], { targetLang: msg.targetLang, sourceLang: msg.sourceLang, purpose: msg.purpose });
         sendResponse({ ok: true, results: r.results, ms: Date.now() - t0, backend: r.backend, fallbackUsed: r.fallbackUsed, diagnostics: diagSnapshot() });
+      } else if (msg.type === "refineBatch") {
+        const t0 = Date.now();
+        const r = await refineBatch(s, msg.items || [], { targetLang: msg.targetLang, sourceLang: msg.sourceLang, context: msg.context || [] });
+        sendResponse(Object.assign({ ms: Date.now() - t0, refine: refineStatus(s) }, r));
+      } else if (msg.type === "translateSearch") {
+        const t0 = Date.now();
+        const r = await translateSearchTexts(s, msg.texts || [], { targetLang: msg.targetLang, sourceLang: msg.sourceLang });
+        sendResponse({ ok: true, results: r.results, backend: r.backend, stats: r.stats, ms: Date.now() - t0 });
+      } else if (msg.type === "composeDraft") {
+        const r = await composeDraft(s, msg.text, { tone: msg.tone, targetLang: msg.targetLang });
+        sendResponse({ ok: true, translated: r.text, backend: r.backend, tone: r.tone, targetLang: r.targetLang });
       } else if (msg.type === "setChatPrefs") {
         const cur = await api.storage.local.get("settings");
         const merged = normalizeSettings(Object.assign({}, cur.settings || {}));
         if (typeof msg.chatEnabled === "boolean") merged.chatEnabled = msg.chatEnabled;
         if (typeof msg.chatOnlyTranslated === "boolean") merged.chatOnlyTranslated = msg.chatOnlyTranslated;
-        for (const k of ["chatFontSize", "chatPanelHeight", "chatOverlay", "chatOverlayOpacity", "chatSendLang", "searchLiveOnly"])
+        for (const k of ["chatFontSize", "chatPanelHeight", "chatOverlay", "chatOverlayOpacity", "chatSendLang", "searchLiveOnly", "refineEnabled", "searchTranslateEnabled", "composeTone"])
           if (k in msg) merged[k] = msg[k];
         const norm = normalizeSettings(merged);
         await api.storage.local.set({ settings: norm });
@@ -1341,5 +1522,5 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { INDEX_TRANSLATE, isIndexEndpoint, indexPrompt, parseNumberedBatch, translate, ocrViaLocalProxy, toTraditional, maybeTraditional, DIAG, diagSnapshot, fetchJson, TRANSLATE_TIMEOUT_MS, STT_TIMEOUT_MS, recommendPath, backendOrder, backendReadyFor, DEFAULTS, PROVIDER_PRESETS, normalizeSettings, sanitizeExport, mergeImport, backendStatus, parseStreamText, listModels, testConnection, parseBatchJson, translateBatch, TWITCH_PUBLIC_CLIENT_ID, TWITCH_SCOPE, TWITCH_LOGIN_STEPS, maskSecret, twitchGqlBlocked, parseTwitchDirectory, parseTwitchUser, parseTwitchHelix, mergeTwitchResults, twitchDeviceBody, twitchDeviceTokenBody, twitchRefreshBody, classifyTwitchError, twitchSearchGuidance, twitchDirectorySearch, twitchSearch, bilibiliSearch, bilibiliResolve, twitchAuthStatus, twitchDeviceStart, twitchDevicePoll, twitchLogout };
+  module.exports = { INDEX_TRANSLATE, isIndexEndpoint, indexPrompt, parseNumberedBatch, translate, ocrViaLocalProxy, toTraditional, maybeTraditional, DIAG, diagSnapshot, fetchJson, TRANSLATE_TIMEOUT_MS, STT_TIMEOUT_MS, recommendPath, backendOrder, backendReadyFor, DEFAULTS, PROVIDER_PRESETS, normalizeSettings, sanitizeExport, mergeImport, backendStatus, parseStreamText, listModels, testConnection, parseBatchJson, translateBatch, TWITCH_PUBLIC_CLIENT_ID, TWITCH_SCOPE, TWITCH_LOGIN_STEPS, maskSecret, twitchGqlBlocked, parseTwitchDirectory, parseTwitchUser, parseTwitchHelix, mergeTwitchResults, twitchDeviceBody, twitchDeviceTokenBody, twitchRefreshBody, classifyTwitchError, twitchSearchGuidance, twitchDirectorySearch, twitchSearch, bilibiliSearch, bilibiliResolve, refineStatus, refineBatch, translateSearchTexts, composeDraft, refineState, twitchAuthStatus, twitchDeviceStart, twitchDevicePoll, twitchLogout };
 }

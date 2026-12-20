@@ -49,6 +49,10 @@
 插件直連會被 Bilibili WAF 回 412（不移除 Origin 繞風控），須<b>經 Windows 本地版代理</b>：①開啟本地版（區網模式）②在本地版設定套用同一範本 ③上方填本地版區網位址/token ④按連線測試實翻驗證。未連本地版時此範本不可用，介面會明講、不假裝可用。
 <label><input type="checkbox" id="indexTranslateEnabled" style="width:auto"> 啟用此範本翻譯（字幕/聊天/文字，經本地版代理）</label>
 <label><input type="checkbox" id="indexVisionEnabled" style="width:auto"> 同步套用到 OCR/圖文視覺（圖片經本地版代理送 Bilibili）</label>
+<label><input type="checkbox" id="refineEnabled" style="width:auto"> 雙軌精修字幕（快速軌既有後端即時顯示；Index 精修經本地版代理批次回來只替換對應句，原文/快速譯文保留在字幕「史」面板，標示引擎/精修狀態。只有啟用上方 Index 範本才會送精修；未啟用或未連本地版明示精修不可用、只顯示快速軌）</label>
+<label>精修術語表／角色名（每行「原文=譯名」，精修批次附上；例：推し=我推）</label>
+<textarea id="refineGlossary" rows="4" style="width:100%;padding:11px;font-size:15px;box-sizing:border-box" placeholder="原文=譯名，一行一個"></textarea>
+<label><input type="checkbox" id="searchTranslateEnabled" style="width:auto"> popup Bilibili 搜尋結果批次翻譯（標題/簡介/UP主＋快取去重，失敗保留原文，可切換原文）</label>
 </div>
 <label>辨識（STT）端點</label><input id="sttEndpoint" placeholder="https://api.openai.com/v1">
 <label>辨識模型（可手填，或取得清單後選）</label><input id="sttModel" list="sttModels" placeholder="whisper-1"><datalist id="sttModels"></datalist>

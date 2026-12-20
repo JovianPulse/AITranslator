@@ -4,6 +4,7 @@
 <div class="tabs"><button data-tab="video" class="on">🎬 影片</button><button data-tab="text">🖼 文字</button><button data-tab="voice">🎙 語音</button><button data-tab="search">🔍 搜尋</button></div>
 <section id="tab-video"><button id="enabledBtn" class="big">字幕翻譯：開啟中</button>
 <label><input type="checkbox" id="bilingual"> 雙語顯示（原文＋譯文）</label>
+<label><input type="checkbox" id="refineEnabled"> 雙軌精修字幕（快速軌即時＋Index 批次精修，須啟用 Index 範本並連 Windows 本地版；未連時明示不可用、只顯示快速軌）</label>
 <label>翻譯成<select id="targetLang"></select></label><div id="status">讀取狀態中…</div></section>
 <section id="tab-text" class="hidden"><textarea id="textInput" placeholder="貼上要翻譯的文字"></textarea>
 <button id="textTranslate" class="big">翻譯文字</button>
@@ -20,6 +21,13 @@
 <div id="biliControls" class="hidden">
 <label>Bilibili 類型<select id="biliType"><option value="video">影片</option><option value="live_room">直播</option><option value="media_bangumi">番劇</option></select></label>
 <label>排序<select id="biliOrder"></select></label>
+<label>關鍵字先翻譯再搜尋（可選）<select id="biliKeywordLang"><option value="">不翻譯（用原文搜尋）</option><option value="zh-CN">翻成簡體中文</option><option value="ja">翻成日本語</option><option value="en">翻成 English</option></select></label>
+<button id="biliKeywordTranslate" style="width:100%;padding:10px;border-radius:8px;border:1px solid #ccc;background:#fff;cursor:pointer">翻譯關鍵字（預覽，可改）</button>
+<label>譯後關鍵字（可見可改）<input id="biliKeywordTranslated" type="text" placeholder="翻譯後會填在這裡，可自行修改" style="width:100%;padding:10px;font-size:15px;box-sizing:border-box"></label>
+<label><input type="checkbox" id="biliUseTranslatedKeyword"> 使用譯後關鍵字搜尋（未勾選用上方原文）</label>
+<div id="biliKeywordNote" style="font-size:13px;color:#555"></div>
+<label><input type="checkbox" id="biliTranslateResults" checked> 翻譯搜尋結果（標題／簡介／UP主批次翻譯＋快取去重；失敗保留原文）</label>
+<button id="biliToggleOriginal" style="display:none;width:100%;padding:10px;border-radius:8px;border:1px solid #ccc;background:#fff;cursor:pointer">切換原文／譯文</button>
 <button id="searchBilibili" class="big">搜尋 Bilibili（關鍵字會送到 Bilibili）</button>
 <div id="biliNote" style="background:#fef7e0;border-radius:8px;padding:10px;font-size:13px;margin-top:8px">Bilibili 搜尋走自寫 WBI 簽名、未登入查詢，不讀取/外傳 SESSDATA Cookie、不要求貼 Cookie；頁面本身已登入時只用頁面顯示內容。地區／會員／付費不繞過；412 風控會明示並給搜尋頁備援，不偽造指紋。字幕：播放頁官方 CC/AI 字幕優先翻譯，無字幕擷取播放音訊辨識，彈幕不會被當字幕。</div>
 <div id="biliHistory" style="margin-top:8px"></div>

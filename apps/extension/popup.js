@@ -3,14 +3,15 @@ const api=(typeof browser!=="undefined")?browser:chrome;const $=(id)=>document.g
 const LANGS=[["zh-TW","繁體中文"],["zh-CN","簡體中文"],["en","English"],["ja","日本語"],["ko","한국어"],["es","español"],["fr","français"],["de","Deutsch"],["vi","tiếng Việt"],["th","ภาษาไทย"],["id","Bahasa Indonesia"]];
 for(const[v,t]of LANGS){const o=document.createElement("option");o.value=v;o.textContent=t;$("targetLang").appendChild(o);}
 let settings={};
-async function load(){const got=await api.storage.local.get("settings");settings=Object.assign({enabled:true,bilingual:true,targetLang:"zh-TW",backend:"none"},got.settings||{});render();
+async function load(){const got=await api.storage.local.get("settings");settings=Object.assign({enabled:true,bilingual:true,targetLang:"zh-TW",backend:"none",refineEnabled:true,searchTranslateEnabled:true},got.settings||{});render();
 const r=await new Promise((res)=>{const p=api.runtime.sendMessage({type:"recommend"},res);if(p&&p.catch)p.catch(()=>res(null));});
 const rec=r&&r.recommend;const st=r&&r.status;const confList=st?[st.local.configured?"本地版":null,st.openai.configured?"雲端/本機相容":null].filter(Boolean):[];const conf=st?("\n已設定："+(confList.length?confList.join("＋"):"無")):"";$("status").textContent=rec?"推薦路徑："+rec.label+"\n"+rec.reason+conf+"\n下一步：開啟 YouTube／Twitch／Bilibili 影片，有字幕軌請開 CC（Bilibili 官方 CC/AI 字幕優先，無字幕擷取播放音訊）。":"尚未設定後端：點下方設定，選本地版或雲端。插件不能連 Muse。";}
-function render(){$("enabledBtn").textContent=settings.enabled?"字幕翻譯：開啟中（點按關閉）":"字幕翻譯：已關閉（點按開啟）";$("enabledBtn").classList.toggle("off",!settings.enabled);$("bilingual").checked=!!settings.bilingual;$("targetLang").value=settings.targetLang;}
+function render(){$("enabledBtn").textContent=settings.enabled?"字幕翻譯：開啟中（點按關閉）":"字幕翻譯：已關閉（點按開啟）";$("enabledBtn").classList.toggle("off",!settings.enabled);$("bilingual").checked=!!settings.bilingual;$("refineEnabled").checked=settings.refineEnabled!==false;$("biliTranslateResults").checked=settings.searchTranslateEnabled!==false;$("targetLang").value=settings.targetLang;}
 async function save(patch){const got=await api.storage.local.get("settings");settings=Object.assign({},got.settings||{},patch);await api.storage.local.set({settings});render();}
 document.querySelectorAll(".tabs button").forEach((b)=>b.addEventListener("click",()=>{document.querySelectorAll(".tabs button").forEach((x)=>x.classList.toggle("on",x===b));for(const t of["video","text","voice","search"])$("tab-"+t).classList.toggle("hidden",t!==b.dataset.tab);}));
 $("enabledBtn").addEventListener("click",()=>save({enabled:!settings.enabled}));
 $("bilingual").addEventListener("change",(e)=>save({bilingual:e.target.checked}));
+$("refineEnabled").addEventListener("change",(e)=>save({refineEnabled:e.target.checked}));
 $("targetLang").addEventListener("change",(e)=>save({targetLang:e.target.value}));
 $("textTranslate").addEventListener("click",async()=>{const text=$("textInput").value.trim();if(!text){$("textResult").textContent="請先貼上文字。";return;}$("textResult").textContent="翻譯中…";
 const r=await new Promise((res)=>{const p=api.runtime.sendMessage({type:"translate",text},res);if(p&&p.catch)p.catch((e)=>res({ok:false,error:String(e)}));});
@@ -126,34 +127,61 @@ async function biliHistoryAdd(keyword,type){
   hist.unshift({keyword,type,at:Date.now()});hist=hist.slice(0,20);
   await api.storage.local.set({bilibiliSearchHistory:hist});biliHistoryRender();
 }
+let biliLastResults=null,biliShowOriginal=false,biliTranslateNote="";
 function renderBilibiliResults(r){
   const box=$("searchResults");box.innerHTML="";
   $("biliNext").style.display=(r&&r.ok&&r.hasNext)?"block":"none";
   biliFallbackUrl=(r&&r.fallbackUrl)||"";
   $("biliFallback").style.display=(r&&r.canFallback&&biliFallbackUrl)?"block":"none";
+  $("biliToggleOriginal").style.display=(r&&r.ok&&r.results&&r.results.length)?"block":"none";
   if(!r){box.textContent="搜尋無回應。下一步：確認網路後再試，或開 Bilibili 搜尋頁。";return;}
   if(!r.ok){box.textContent="搜尋失敗："+(r.error||"未知錯誤");return;}
   const head=document.createElement("div");
   head.style.cssText="font-size:13px;background:#eef4ff;border-radius:8px;padding:10px;white-space:pre-wrap";
-  head.textContent="來源："+r.sourceLabel+"\n"+r.note;box.appendChild(head);
+  head.textContent="來源："+r.sourceLabel+"\n"+r.note+(biliTranslateNote?"\n"+biliTranslateNote:"");box.appendChild(head);
   if(!r.results||!r.results.length){
     const d=document.createElement("div");d.style.cssText="font-size:13px;padding:10px";
     d.textContent="沒有結果（番劇可能受地區限制）。下一步：換關鍵字、換類型，或開 Bilibili 搜尋頁確認。";
     box.appendChild(d);return;
   }
   for(const it of r.results){
+    const title=biliShowOriginal?it.title:(it.titleT||it.title);
+    const author=biliShowOriginal?it.author:(it.authorT||it.author);
+    const desc=biliShowOriginal?it.desc:(it.descT||it.desc);
     const b=document.createElement("button");
     b.style.cssText="display:block;width:100%;text-align:left;padding:10px;margin-top:6px;border:1px solid #ccc;border-radius:8px;background:#fff;cursor:pointer;font-size:14px;white-space:pre-wrap";
-    b.textContent=it.title+(it.author?"\n"+it.author:"")+(it.meta?"\n"+it.meta:"")+"\n"+it.url;
+    b.textContent=title+(author?"\n"+author:"")+(desc?"\n"+desc:"")+(it.meta?"\n"+it.meta:"")+"\n"+it.url;
     b.addEventListener("click",()=>window.open(it.url,"_blank"));
     box.appendChild(b);
   }
 }
+async function translateBilibiliResults(r){
+  // 標題/簡介/UP主批次翻譯＋去重快取（background 統計）；失敗保留原文。
+  biliTranslateNote="";
+  if(!r||!r.ok||!r.results||!r.results.length||!$("biliTranslateResults").checked)return r;
+  const texts=[];
+  for(const it of r.results){texts.push(it.title||"",it.desc||"",it.author||"");}
+  const tr=await sendMsg({type:"translateSearch",texts});
+  if(!tr||!tr.ok||!Array.isArray(tr.results)){
+    biliTranslateNote="搜尋結果翻譯失敗，已保留原文："+((tr&&tr.error)||"後端無回應")+"（檢查後端設定後重搜）";
+    return r;
+  }
+  r.results.forEach((it,i)=>{
+    const t=tr.results[i*3],d=tr.results[i*3+1],a=tr.results[i*3+2];
+    if(t&&t.ok&&t.translated)it.titleT=t.translated;
+    if(d&&d.ok&&d.translated)it.descT=d.translated;
+    if(a&&a.ok&&a.translated)it.authorT=a.translated;
+  });
+  const st=tr.stats||{};
+  biliTranslateNote="搜尋結果已批次翻譯（"+(tr.backend||"既有後端")+"）：共 "+st.total+" 則、去重後 "+st.unique+" 則（省 "+st.dedupSaved+"）、快取命中 "+st.cacheHits+"、實際送出 "+st.sent+"。點「切換原文／譯文」可看原文。";
+  return r;
+}
 async function runBilibiliSearch(page){
-  const q=$("searchQ").value.trim();const type=$("biliType").value;const order=$("biliOrder").value;
+  const useT=$("biliUseTranslatedKeyword").checked&&$("biliKeywordTranslated").value.trim();
+  const q=useT?$("biliKeywordTranslated").value.trim():$("searchQ").value.trim();
+  const type=$("biliType").value;const order=$("biliOrder").value;
   if(!q){$("searchResults").textContent="請先輸入關鍵字，或貼 BV/av/ep/ss/直播/b23 連結。";return;}
-  biliPage=page||1;
-  // b23 短連結先解析成目標再開頁，不送搜尋。
+  biliPage=page||1;biliShowOriginal=false;
   if(typeof AiltBilibili!=="undefined"){
     const parsed=AiltBilibili.parseBilibiliUrl(q);
     if(parsed&&parsed.kind==="short"){
@@ -161,17 +189,41 @@ async function runBilibiliSearch(page){
       const rr=await sendMsg({type:"bilibiliResolve",url:q});
       if(rr&&rr.ok){renderBilibiliResults({ok:true,sourceLabel:"b23 短連結解析",
         note:"已解析："+rr.parsed.label+"。點結果開啟頁面。",
-        results:[{title:rr.parsed.label,author:"",meta:"",url:rr.parsed.url}],
+        results:[{title:rr.parsed.label,author:"",desc:"",meta:"",url:rr.parsed.url}],
         hasNext:false,fallbackUrl:""});}
       else{$("searchResults").textContent="解析失敗："+((rr&&rr.error)||"無回應");}
       return;
     }
   }
-  $("searchResults").textContent="搜尋 Bilibili 中…（關鍵字送到 Bilibili，未登入查詢）";
+  $("searchResults").textContent="搜尋 Bilibili 中…（關鍵字送到 Bilibili，未登入查詢）"+(useT?"（使用譯後關鍵字："+q+"）":"");
   const r=await sendMsg({type:"bilibiliSearch",keyword:q,searchType:type,order,page:biliPage});
   if(r&&r.ok&&r.source!=="link")biliHistoryAdd(q,type);
-  renderBilibiliResults(r);
+  biliLastResults=await translateBilibiliResults(r);
+  renderBilibiliResults(biliLastResults);
 }
+$("biliToggleOriginal").addEventListener("click",()=>{
+  biliShowOriginal=!biliShowOriginal;
+  if(biliLastResults)renderBilibiliResults(biliLastResults);
+});
+$("biliTranslateResults").addEventListener("change",async(e)=>{
+  await save({searchTranslateEnabled:e.target.checked});
+  if(e.target.checked&&biliLastResults){biliLastResults=await translateBilibiliResults(biliLastResults);renderBilibiliResults(biliLastResults);}
+  else if(biliLastResults)renderBilibiliResults(biliLastResults);
+});
+$("biliKeywordTranslate").addEventListener("click",async()=>{
+  const q=$("searchQ").value.trim();const lang=$("biliKeywordLang").value;
+  if(!q){$("biliKeywordNote").textContent="請先輸入關鍵字。";return;}
+  if(!lang){$("biliKeywordNote").textContent="先選要翻成的語言（簡中／日文／英文），或不翻譯直接搜尋。";return;}
+  $("biliKeywordNote").textContent="翻譯關鍵字中…";
+  const r=await sendMsg({type:"translate",text:q,targetLang:lang,sourceLang:"auto",purpose:"keyword"});
+  if(r&&r.ok&&r.translated){
+    $("biliKeywordTranslated").value=r.translated.trim();
+    $("biliUseTranslatedKeyword").checked=true;
+    $("biliKeywordNote").textContent="譯後關鍵字已填入下方欄位，可自行修改；勾選「使用譯後關鍵字搜尋」時才會用它搜尋，取消勾選用原文。";
+  }else{
+    $("biliKeywordNote").textContent="關鍵字翻譯失敗，保留原文搜尋："+((r&&r.error)||"後端無回應");
+  }
+});
 function refreshSearchPlatform(){
   const platform=$("searchPlatform").value;const isBili=platform==="bilibili";
   $("biliControls").classList.toggle("hidden",!isBili);

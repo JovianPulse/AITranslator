@@ -1,4 +1,4 @@
-// 愛翻譯（AI 翻譯） — 公開直播聊天室翻譯（YouTube / Twitch，v0.5.0）
+// 愛翻譯（AI 翻譯） — 公開直播聊天室／彈幕翻譯（YouTube / Twitch / Bilibili 彈幕 v0.7.2）
 // 主路徑：讀頁面公開聊天 DOM（YouTube yt-live-chat 訊息元素、Twitch chat line）。
 //   YouTube 桌面版聊天在同源 iframe（live_chat）內，本檔以 all_frames 注入，
 //   iframe 內只解析並 postMessage 回頂層頁面顯示；頂層也直接掃描 DOM（行動版內嵌聊天）。
@@ -380,6 +380,14 @@
     });
     if (s.chatDisabled) return mk("none", "無聊天室", "此頁聊天已關閉，讀不到訊息，也不能發言。");
     if (s.membersOnly && !s.hasChat) return mk("none", "無聊天室（會員限定）", "聊天可能為會員限定，公開 DOM 讀不到；不會繞過限制。");
+    if (platform === "bilibili") {
+      if (s.isBilibiliLive)
+        return s.hasDanmaku
+          ? mk("live", "Bilibili 直播彈幕", "讀取頁面彈幕 DOM（聊天列表優先、浮動彈幕備援），依聊天預設語言偵測/去重/抽樣翻譯；Index 精修俚語經本地版代理。讀不到彈幕照實降級，不讀 Cookie、不連彈幕伺服器。")
+          : mk("unknown", "Bilibili 直播（未讀到彈幕）", "尚未讀到彈幕 DOM：請確認彈幕/聊天欄已開啟且有人發言；若頁面改版或彈幕關閉，插件照實降級、不產生假彈幕，也不讀 Cookie。");
+      if (s.hasDanmaku) return mk("replay", "Bilibili 彈幕（影片）", "讀取頁面彈幕 DOM 跟隨播放呈現翻譯；影片彈幕不能發言，發言請到直播頁。");
+      return mk("none", "無彈幕", "此 Bilibili 頁面未讀到彈幕 DOM（可能彈幕關閉、無人發言或頁面改版）；插件照實降級，不讀 Cookie、不連彈幕伺服器。");
+    }
     if (platform === "twitch" && /^\/videos\/\d+/.test(path)) {
       return s.hasChat
         ? mk("replay", "存檔聊天重播", "跟隨影片進度讀取頁面聊天重播 DOM；seek 後重新對齊。Twitch IRC 不適用重播。")
@@ -409,6 +417,7 @@
       // Twitch 無公開直播篩選參數：開搜尋頁後由使用者點「直播」分頁，或用面板「讀本頁結果」篩直播徽章。
       return "https://www.twitch.tv/search?term=" + q;
     }
+    if (platform === "bilibili") return "https://search.bilibili.com/video?keyword=" + q;
     // YouTube sp=EgJAAQ== 為平台搜尋的直播篩選參數；實際結果以平台搜尋頁為準。
     return "https://www.youtube.com/results?search_query=" + q + (liveOnly ? "&sp=EgJAAQ%3D%3D" : "");
   }
@@ -419,7 +428,7 @@
     for (const it of items || []) {
       if (!it || !it.href || !it.title) continue;
       let href = String(it.href);
-      try { href = new URL(href, platform === "twitch" ? "https://www.twitch.tv" : "https://www.youtube.com").href; } catch (e) { continue; }
+      try { href = new URL(href, platform === "twitch" ? "https://www.twitch.tv" : platform === "bilibili" ? "https://www.bilibili.com" : "https://www.youtube.com").href; } catch (e) { continue; }
       const badge = String(it.badge || "");
       let kind = "video";
       if (/直播中|live now|^\s*live\s*$/i.test(badge)) kind = "live";
@@ -441,6 +450,10 @@
               'yt-live-chat-message-input-renderer div[contenteditable="true"]',
               '#chat-input #input[contenteditable]',
               'yt-live-chat-message-input-renderer [contenteditable]'],
+    bilibili: ['textarea.chat-input', '.chat-input textarea',
+               'textarea[placeholder*="彈幕"]', 'textarea[placeholder*="弹幕"]',
+               'input[placeholder*="彈幕"]', 'input[placeholder*="弹幕"]',
+               '.danmaku-input textarea', '[class*="danmaku"] textarea'],
     twitch: ['textarea[data-a-target="chat-input"]',
              '[data-a-target="chat-input"]',
              'textarea[placeholder*="傳送訊息"]',
@@ -451,6 +464,7 @@
               '#send-button button',
               'button[aria-label*="傳送"]',
               'button[aria-label*="Send"]'],
+    bilibili: ['.chat-send-button', 'button[class*="send"]'],
     twitch: ['button[data-a-target="chat-send-button"]',
              '[data-a-target="chat-send-button"]']
   };
@@ -516,7 +530,7 @@
   const api = (typeof browser !== "undefined") ? browser : chrome;
   const isTop = window.top === window.self;
   const host = location.hostname;
-  const platform = host.includes("youtube") ? "youtube" : host.includes("twitch") ? "twitch" : "";
+  const platform = host.includes("youtube") ? "youtube" : host.includes("twitch") ? "twitch" : /(^|\.)bilibili\.com$/i.test(host) ? "bilibili" : "";
   if (!platform) return;
 
   const YT_SEL = "yt-live-chat-text-message-renderer,yt-live-chat-paid-message-renderer,yt-live-chat-membership-item-renderer,yt-live-chat-banner-renderer";
@@ -592,14 +606,14 @@
   let previewText = "", sendReqSeq = 0;
   const sendWaiters = new Map();
 
-  const SEND_LANGS = [["ja", "日本語"], ["en", "English"], ["ko", "한국어"], ["zh-TW", "繁體中文"], ["es", "español"], ["fr", "français"], ["de", "Deutsch"], ["vi", "Tiếng Việt"], ["th", "ไทย"], ["id", "Bahasa Indonesia"]];
+  const SEND_LANGS = [["ja", "日本語"], ["en", "English"], ["ko", "한국어"], ["zh-CN", "簡體中文"], ["zh-TW", "繁體中文"], ["es", "español"], ["fr", "français"], ["de", "Deutsch"], ["vi", "Tiếng Việt"], ["th", "ไทย"], ["id", "Bahasa Indonesia"]];
 
   function buildUI() {
     if (document.getElementById("ailt-chat-btn")) return;
     chatBtn = document.createElement("button");
     chatBtn.id = "ailt-chat-btn"; chatBtn.type = "button";
     chatBtn.textContent = "聊";
-    chatBtn.title = "聊天室翻譯開關（直播／存檔重播／發言／搜尋）";
+    chatBtn.title = platform === "bilibili" ? "Bilibili 彈幕翻譯開關（彈幕／發言草稿填框／搜尋）" : "聊天室翻譯開關（直播／存檔重播／發言／搜尋）";
     chatBtn.addEventListener("click", () => setEnabled(!enabled, true));
     document.documentElement.appendChild(chatBtn);
 
@@ -634,6 +648,7 @@
       '<details id="ailt-compose-box"><summary>發言翻譯（填入頁面聊天框）</summary>' +
       '<textarea id="ailt-compose" rows="2" placeholder="輸入中文，譯成直播語言後預覽確認再送出"></textarea>' +
       '<div class="ailt-row"><label>譯成 <select id="ailt-send-lang"></select></label>' +
+      '<label>語氣 <select id="ailt-compose-tone"><option value="polite">禮貌</option><option value="casual" selected>口語</option><option value="fan">粉絲語氣</option></select></label>' +
       '<button type="button" id="ailt-preview-btn">翻譯預覽</button></div>' +
       '<div id="ailt-preview"></div>' +
       '<div class="ailt-row"><button type="button" id="ailt-send-btn" disabled>確認送出</button>' +
@@ -684,7 +699,10 @@
       $("#ailt-overlay").checked = s.chatOverlay !== false;
       $("#ailt-opacity").value = s.chatOverlayOpacity != null ? s.chatOverlayOpacity : 0.82;
       panel.style.setProperty("--ailt-op", String($("#ailt-opacity").value));
-      sendLangEl.value = s.chatSendLang || (s.sourceLang && s.sourceLang !== "auto" ? s.sourceLang : "ja");
+      sendLangEl.value = platform === "bilibili" && !panel._sendLangTouched ? "zh-CN"
+        : (s.chatSendLang || (s.sourceLang && s.sourceLang !== "auto" ? s.sourceLang : "ja"));
+      const toneEl = panel.querySelector("#ailt-compose-tone");
+      if (toneEl && s.composeTone) toneEl.value = s.composeTone;
       $("#ailt-search-live").checked = s.searchLiveOnly !== false;
     };
     panel._applyPrefs = applyPrefs;
@@ -732,7 +750,13 @@
       sendBtn.disabled = fillBtn.disabled = $("#ailt-copy-btn").disabled = true;
     };
     composeEl.addEventListener("input", invalidatePreview);
+    panel.querySelector("#ailt-compose-tone").addEventListener("change", (e) => {
+      invalidatePreview();
+      if (settings) settings.composeTone = e.target.value;
+      send({ type: "setChatPrefs", composeTone: e.target.value });
+    });
     sendLangEl.addEventListener("change", () => {
+      panel._sendLangTouched = true;
       invalidatePreview();
       if (settings) settings.chatSendLang = sendLangEl.value;
       send({ type: "setChatPrefs", chatSendLang: sendLangEl.value });
@@ -747,10 +771,12 @@
         return;
       }
       composeNote.textContent = "翻譯中…";
-      const r = await send({ type: "translate", text, targetLang: sendLangEl.value, sourceLang: "zh-TW" });
+      const tone = panel.querySelector("#ailt-compose-tone").value;
+      const r = await send({ type: "composeDraft", text, targetLang: sendLangEl.value, tone });
       if (r.ok && r.translated) {
         previewText = r.translated.trim();
-        previewEl.textContent = "預覽（確認無誤再送出）：" + previewText;
+        previewEl.textContent = "預覽（" + ({ polite: "禮貌", casual: "口語", fan: "粉絲語氣" }[tone] || tone) +
+          "・" + (r.backend || "既有後端") + "，確認無誤再填入）：" + previewText;
         sendBtn.disabled = fillBtn.disabled = $("#ailt-copy-btn").disabled = !previewText;
         composeNote.textContent = "";
       } else {
@@ -770,6 +796,7 @@
 
   async function doSend(sendIt) {
     if (!previewText) { composeNote.textContent = "請先翻譯預覽，確認後再送出。"; return; }
+    if (platform === "bilibili") sendIt = false; // Bilibili 只填框/複製，不自動送出、不擷取 Cookie
     if (!chatState.canSend && chatState.state !== "unknown") {
       composeNote.textContent = chatState.state === "replay"
         ? "存檔重播不能發言；譯文可複製備用。"
@@ -778,8 +805,8 @@
     }
     composeNote.textContent = sendIt ? "送出中…" : "填入中…";
     let r = null;
-    if (platform === "twitch") {
-      r = fillAndMaybeSend(document, "twitch", previewText, sendIt);
+    if (platform === "bilibili" || platform === "twitch") {
+      r = fillAndMaybeSend(document, platform, previewText, sendIt);
     } else {
       // YouTube：先試同源聊天 iframe 文件，再試頂層（行動版內嵌），最後 postMessage 給 iframe 內插件
       const frame = document.querySelector("iframe#chatframe, iframe[src*='live_chat']");
@@ -873,6 +900,12 @@
         items.push({ href: a.href, title: (a.textContent || a.getAttribute("title") || "").trim(),
                      badge: badgeEl ? badgeEl.textContent.trim() : "" });
       });
+    } else if (platform === "bilibili") {
+      document.querySelectorAll("a[href*='bilibili.com/video/'], a[href*='live.bilibili.com/'], a[href*='/bangumi/play/']").forEach((a) => {
+        const title = (a.getAttribute("title") || a.textContent || "").trim();
+        if (title.length < 2) return;
+        items.push({ href: a.href, title, badge: /live\.bilibili/.test(a.href) ? "直播中" : "" });
+      });
     } else {
       document.querySelectorAll("a[href]").forEach((a) => {
         const card = a.closest ? a.closest("[data-a-target='preview-card'], article, div") : null;
@@ -922,6 +955,13 @@
 
   function gatherSignals() {
     const bodyText = (document.body && document.body.innerText || "").slice(0, 30000);
+    if (platform === "bilibili") {
+      const isLive = host === "live.bilibili.com" || /\/live\//.test(location.pathname);
+      const hasDanmaku = !!(document.querySelector("#chat-items .chat-item, .chat-item.danmaku-item, .danmaku-item, .bpx-player-dm, .bilibili-danmaku"));
+      return { platform, pathname: location.pathname, hasChat: hasDanmaku, hasReplay: false,
+               isLive, isBilibiliLive: isLive, hasDanmaku,
+               isWatchPage: false, isChannelPage: false, chatDisabled: false, membersOnly: false };
+    }
     const chatFrame = platform === "youtube" ? document.querySelector("iframe#chatframe, iframe[src*='live_chat']") : null;
     const hasReplay = !!(chatFrame && /live_chat_replay/.test(chatFrame.src || "")) ||
       /聊天室重播|chat replay/i.test(bodyText);
@@ -1078,7 +1118,7 @@
     translating = true;
     const protectedList = todo.map((m) => protectTokens(m.text));
     try {
-      const r = await send({ type: "translateBatch", texts: protectedList.map((p) => p.text) });
+      const r = await send({ type: "translateBatch", texts: protectedList.map((p) => p.text), purpose: platform === "bilibili" ? "danmaku" : "chat" });
       if (r.ok && Array.isArray(r.results)) {
         todo.forEach((m, i) => {
           const res = r.results[i] || { ok: false, error: "後端未回傳此則" };
@@ -1106,9 +1146,46 @@
     }
   }
 
+  const dmTextByEl = new WeakMap();
+  function scanBilibiliDanmaku() {
+    if (typeof AiltRefine === "undefined") {
+      connState = "彈幕模組未載入"; updateStatus("彈幕精修模組未載入，請重新載入插件；照實降級、不產生假彈幕。");
+      return;
+    }
+    // 聊天列表優先；列表無訊息才讀浮動彈幕（浮動元素會重用，以文字變化判定新彈幕）
+    let nodes = [];
+    for (const sel of AiltRefine.DANMAKU_ITEM_SELECTORS) {
+      nodes = Array.from(document.querySelectorAll(sel));
+      if (nodes.length) break;
+    }
+    const floating = !nodes.length;
+    if (floating) {
+      for (const sel of AiltRefine.DANMAKU_FLOAT_SELECTORS) {
+        nodes = Array.from(document.querySelectorAll(sel));
+        if (nodes.length) break;
+      }
+    }
+    if (!primedTop) {
+      nodes.forEach((el) => { seenEls.add(el); dmTextByEl.set(el, (el.textContent || "").trim()); });
+      if (nodes.length) primedTop = true;
+      return;
+    }
+    let fresh = 0;
+    nodes.forEach((el) => {
+      const cur = (el.textContent || "").trim();
+      const isNew = floating ? dmTextByEl.get(el) !== cur : !seenEls.has(el);
+      if (!isNew || !cur) return;
+      seenEls.add(el); dmTextByEl.set(el, cur);
+      const m = AiltRefine.parseBilibiliDanmaku(el);
+      if (m) { fresh += 1; ingest(m, floating ? "Bilibili 浮動彈幕 DOM" : "Bilibili 直播彈幕 DOM"); }
+    });
+    if (seenEls.size > 4000) seenEls = new Set(nodes);
+    if (fresh) updateStatus();
+  }
   function scanDOM() {
     if (!enabled) return;
     refreshState();
+    if (platform === "bilibili") { scanBilibiliDanmaku(); return; }
     const sel = platform === "youtube" ? YT_SEL : TW_SEL;
     const nodes = Array.from(document.querySelectorAll(sel));
     if (!primedTop) {
@@ -1163,6 +1240,8 @@
     if (chatState.state === "none") return chatState.hint;
     if (chatState.state === "replay")
       return "重播尚未讀到訊息：請確認播放中且聊天重播欄已開啟；備援不適用（Twitch IRC 只讀直播、YouTube 無 Innertube 備援）。";
+    if (platform === "bilibili")
+      return "尚未讀到彈幕 DOM：請確認在 Bilibili 直播頁、彈幕/聊天欄已開啟且有人發言。讀不到照實降級：不讀 Cookie、不連彈幕伺服器、不產生假彈幕。";
     if (platform === "youtube")
       return "尚未讀到聊天訊息：請先開啟播放頁的聊天室欄位；會員限定或聊天關閉時讀不到，不會繞過限制。";
     return "尚未讀到聊天訊息：請確認在直播頻道頁且聊天欄已開啟；將嘗試匿名 IRC 備援。";

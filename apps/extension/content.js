@@ -14,7 +14,11 @@
   let lastHref = location.href;
   const api = (typeof browser !== "undefined") ? browser : chrome;
   let settings = null;
-  let overlay, lineOrig, lineTrans, statusEl, toggleBtn;
+  let overlay, lineOrig, lineTrans, statusEl, toggleBtn, historyBtn, historyPanel;
+  // v0.7.2 雙軌精修：快速軌即時顯示；Index 精修批次回來只替換對應句（同元素換字不跳動），
+  // 原文/快速譯文/精修譯文/引擎/狀態保留在歷史面板可查。
+  let entries = [], entrySeq = 0, currentEntryId = null, refineQueue = [], refineTimer = null;
+  let refineNoteShown = "";
   let lastCaption = "", captionSeenAt = 0, startedAt = Date.now();
   let recorder = null, recording = false, chunkTimer = null, translating = false;
   let pendingCaption = "", inFlightChunks = 0, chunkSeq = 0, shownSeq = 0;
@@ -64,9 +68,11 @@
     overlay.innerHTML =
       '<div id="ailt-status">AI 翻譯字幕準備中…</div>' +
       '<div id="ailt-trans"></div>' +
-      '<div id="ailt-orig"></div>';
+      '<div id="ailt-orig"></div>' +
+      '<div id="ailt-history" style="display:none"></div>';
     document.documentElement.appendChild(overlay);
     statusEl = overlay.querySelector("#ailt-status");
+    historyPanel = overlay.querySelector("#ailt-history");
     lineTrans = overlay.querySelector("#ailt-trans");
     lineOrig = overlay.querySelector("#ailt-orig");
 
@@ -81,6 +87,98 @@
       if (on) stopRecording(); else maybeStartAudio();
     });
     document.documentElement.appendChild(toggleBtn);
+    historyBtn = document.createElement("button");
+    historyBtn.id = "ailt-history-btn"; historyBtn.type = "button";
+    historyBtn.textContent = "史"; historyBtn.title = "字幕歷史：原文／快速譯文／Index 精修與引擎狀態";
+    historyBtn.addEventListener("click", () => {
+      const show = historyPanel.style.display === "none";
+      historyPanel.style.display = show ? "" : "none";
+      overlay.style.pointerEvents = show ? "auto" : "none";
+      if (show) renderHistory();
+    });
+    document.documentElement.appendChild(historyBtn);
+  }
+  function entryLabel(e) {
+    return e.status === "refined" || e.status === "refined-retry" ? "✓精修（Index）"
+      : e.status === "pending" ? "快速譯文・精修中…"
+      : e.status === "unavailable" ? "快速譯文・精修不可用"
+      : e.status === "degraded" ? "快速譯文・精修降載保留"
+      : e.status === "kept-fast" ? "快速譯文・精修失敗保留"
+      : "快速譯文";
+  }
+  function renderHistory() {
+    if (!historyPanel) return;
+    historyPanel.innerHTML = "";
+    const head = document.createElement("div");
+    head.textContent = "字幕歷史（點一列看原文／快速／精修）" + (refineNoteShown ? "｜" + refineNoteShown : "");
+    historyPanel.appendChild(head);
+    for (const e of entries.slice(-15).reverse()) {
+      const row = document.createElement("div");
+      row.className = "ailt-hist-row";
+      row.textContent = "[" + entryLabel(e) + "・" + e.engine + "] " + (e.refined || e.fast || e.orig);
+      row.title = "原文：" + e.orig + "\n快速譯文（" + e.engine + "）：" + e.fast +
+        (e.refined ? "\n精修譯文（Index）：" + e.refined : "") + "\n狀態：" + entryLabel(e);
+      row.addEventListener("click", () => {
+        row.textContent = "原文：" + e.orig + "｜快速：" + e.fast +
+          (e.refined ? "｜精修：" + e.refined : "") + "｜" + entryLabel(e) + "・" + e.engine;
+      });
+      historyPanel.appendChild(row);
+    }
+    if (!entries.length) historyPanel.appendChild(document.createTextNode("尚無字幕紀錄。"));
+  }
+  function addEntry(orig, fast, engine, source) {
+    const e = { id: "s" + (++entrySeq), orig, fast, refined: "", engine: engine || "?",
+                source, status: "fast", ts: Date.now() };
+    entries.push(e); if (entries.length > 40) entries.shift();
+    currentEntryId = e.id;
+    showLines(orig, fast);
+    queueRefine(e);
+    if (historyPanel && historyPanel.style.display !== "none") renderHistory();
+    return e;
+  }
+  function queueRefine(e) {
+    if (!settings || settings.refineEnabled === false) { e.status = "fast"; return; }
+    if (!settings.indexTranslateEnabled || !settings.localUrl) {
+      e.status = "unavailable";
+      refineNoteShown = !settings.indexTranslateEnabled
+        ? "精修不可用：尚未啟用 Index 範本（設定頁套用並啟用），只顯示快速軌。"
+        : "精修不可用：未連 Windows 本地版（直連 Index 會被 WAF 412），只顯示快速軌。";
+      return;
+    }
+    e.status = "pending";
+    refineQueue.push(e);
+    if (refineQueue.length >= 6) flushRefine();
+    else if (!refineTimer) refineTimer = setTimeout(flushRefine, 4000);
+  }
+  async function flushRefine() {
+    if (refineTimer) { clearTimeout(refineTimer); refineTimer = null; }
+    const batch = refineQueue.splice(0, refineQueue.length);
+    if (!batch.length) return;
+    const ctx = entries.filter((x) => !batch.includes(x)).slice(-3).map((x) => x.orig);
+    const r = await send({ type: "refineBatch",
+      items: batch.map((e) => ({ id: e.id, orig: e.orig, fast: e.fast })), context: ctx });
+    if (r.refine && r.refine.reason) refineNoteShown = r.refine.reason;
+    if (!r.results) {
+      for (const e of batch) e.status = r.unavailable ? "unavailable" : "kept-fast";
+      if (r.error) refineNoteShown = r.error;
+    } else {
+      for (const res of r.results) {
+        const e = entries.find((x) => x.id === res.id);
+        if (!e) continue;
+        if (res.ok && res.refined) {
+          e.refined = res.refined; e.status = res.status || "refined";
+          // 只替換對應句：仍是目前顯示句才換字（同元素，不跳動）；已過句只更新歷史
+          if (currentEntryId === e.id) {
+            lineTrans.textContent = e.refined;
+            setStatus("✓精修（Index，經本地版代理）・快速軌引擎 " + e.engine + "｜" + diagSummary());
+          }
+        } else {
+          e.status = res.status || "kept-fast";
+          if (r.error) refineNoteShown = r.error;
+        }
+      }
+    }
+    if (historyPanel && historyPanel.style.display !== "none") renderHistory();
   }
 
   function applyStyle() {
@@ -104,12 +202,12 @@
     translating = true;
     let current = text;
     while (current) {
-      const r = await send({ type: "translate", text: current });
+      const r = await send({ type: "translate", text: current, fastTrack: true, purpose: "subtitle" });
       mergeDiag(r.diagnostics);
       if (r.ok) {
-        showLines(current, r.translated);
+        addEntry(current, r.translated, r.backend, "caption");
         diag.last_latency_ms = r.ms; diag.last_latency_s = Math.round(r.ms / 100) / 10;
-        setStatus((isBilibili ? "Bilibili 官方字幕（CC/AI）翻譯" : "字幕軌翻譯") + "・後端 " + r.backend + "・延遲約 " + diag.last_latency_s + " 秒｜" + diagSummary());
+        setStatus((isBilibili ? "Bilibili 官方字幕（CC/AI）翻譯" : "字幕軌翻譯") + "・快速軌後端 " + r.backend + "・延遲約 " + diag.last_latency_s + " 秒" + (refineNoteShown ? "｜" + refineNoteShown : "") + "｜" + diagSummary());
       } else {
         if (r.timeout) diag.translate_timeouts += 1;
         diag.last_error = r.error;
@@ -178,7 +276,7 @@
       const r = await send({ type: "transcribe", audioBase64: b64, mime: blob.type || "audio/webm" });
       mergeDiag(r.diagnostics);
       if (r.ok) {
-        if (r.text && seq >= shownSeq) { shownSeq = seq; showLines(r.text, r.translated); }
+        if (r.text && seq >= shownSeq) { shownSeq = seq; addEntry(r.text, r.translated, r.backend, "asr"); }
         diag.last_latency_ms = r.ms; diag.last_latency_s = Math.round(r.ms / 100) / 10;
         setStatus("音訊辨識翻譯・後端 " + r.backend + "・延遲約 " + diag.last_latency_s + " 秒" +
                   (r.text ? "" : "（本塊回傳 0 字）") + "｜" + diagSummary());
@@ -307,7 +405,7 @@
         lastHref = location.href;
         biliParsed = bili ? bili.parseBilibiliUrl(location.href) : null;
         lastCaption = ""; pendingCaption = ""; captionSeenAt = 0;
-        startedAt = Date.now(); showLines("", "");
+        startedAt = Date.now(); showLines("", ""); entries = []; refineQueue = []; currentEntryId = null;
         stopRecording(); maybeStartAudio();
       }, 1000);
     }

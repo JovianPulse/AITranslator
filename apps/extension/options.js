@@ -11,7 +11,7 @@ const DEFAULTS = {mode:"auto",backend:"none",fallbackOrder:"primary-first",provi
   visionEndpoint:"",visionModel:"",visionKey:"",
   localUrl:"http://192.168.1.10:8772",localToken:"",targetLang:"zh-TW",sourceLang:"auto",
   bilingual:true,fontSize:20,bgOpacity:0.65,enabled:true,chatLangMode:"skip-target",chatLangs:["ja","en","ko"],
-  indexTranslateEnabled:false,indexVisionEnabled:false,
+  indexTranslateEnabled:false,indexVisionEnabled:false,refineEnabled:true,refineGlossary:"",searchTranslateEnabled:true,composeTone:"casual",
   translateTimeoutSec:10,sttTimeoutSec:30,retryCount:0,temperature:0.2,streamEnabled:false,twitchClientId:""};
 let presets = {};
 function send(msg){return new Promise((res)=>{const p=api.runtime.sendMessage(msg,res);if(p&&p.catch)p.catch((e)=>res({ok:false,error:String(e)}));});}
@@ -22,6 +22,9 @@ function readForm(){
   s.bilingual=$("bilingual").checked;
   s.indexTranslateEnabled=$("indexTranslateEnabled").checked;
   s.indexVisionEnabled=$("indexVisionEnabled").checked;
+  s.refineEnabled=$("refineEnabled").checked;
+  s.refineGlossary=$("refineGlossary").value;
+  s.searchTranslateEnabled=$("searchTranslateEnabled").checked;
   s.chatLangs=Array.from(document.querySelectorAll(".chatLang")).filter((c)=>c.checked).map((c)=>c.value);
   s.streamEnabled=$("streamEnabled").checked;
   s.fallback=s.fallbackOrder==="none"?"none":"auto";
@@ -33,6 +36,9 @@ function fillForm(s){
   $("bilingual").checked=!!s.bilingual;
   $("indexTranslateEnabled").checked=!!s.indexTranslateEnabled;
   $("indexVisionEnabled").checked=!!s.indexVisionEnabled;
+  $("refineEnabled").checked=s.refineEnabled!==false;
+  $("refineGlossary").value=s.refineGlossary||"";
+  $("searchTranslateEnabled").checked=s.searchTranslateEnabled!==false;
   document.querySelectorAll(".chatLang").forEach((c)=>{c.checked=(s.chatLangs||["ja","en","ko"]).includes(c.value);});
   $("streamEnabled").checked=!!s.streamEnabled;
   showPresetNote();
@@ -54,6 +60,7 @@ async function refreshStatus(){
         +"實際順序："+(st.order.length?st.order.map((b)=>name[b]||b).join(" → "):"（無可用後端）")+"（備援："+st.fallbackOrder+"）\n"
         +"本地版："+(st.local.configured?("已設定 "+st.local.url+(st.local.hasToken?"（含 token）":"（未填 token）")):"未設定")+"\n"
         +"雲端/本機相容："+(st.openai.configured?("已設定 "+st.openai.endpoint+"｜翻譯 "+st.openai.translateModel+"｜辨識 "+(st.openai.sttModel||"未填")+"｜視覺 "+st.openai.visionModel+(st.openai.hasKey?"（含金鑰）":"（未填金鑰）")):"未設定")
+        +(st.refine?("\n雙軌精修："+st.refine.reason):"")
         +(st.index?("\nBilibili Index-Translate："+(st.index.enabled?("已啟用（經 Windows 本地版代理，免金鑰，文字/圖片送 Bilibili）"+(st.index.visionEnabled?"｜圖文視覺已同步":"｜圖文未同步")):"未啟用（非預設，按範本並啟用才用）")):"");
     }
   } else {

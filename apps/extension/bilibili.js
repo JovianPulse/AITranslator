@@ -144,6 +144,7 @@
         const live = Number(it.live_status) === 1;
         out.push({ kind: "live", id: String(roomid), title,
           author: stripTags(it.uname || ""),
+          desc: stripTags(it.description || it.desc || ""),
           meta: [live ? "🔴直播中" : "未開播",
                  live && it.online != null ? fmtCount(it.online) + " 人正在收看" : "",
                  stripTags(it.cate_name || ""), stripTags(it.area || "")]
@@ -158,6 +159,7 @@
         out.push({ kind: parsed ? parsed.kind : "ss",
           id: parsed ? parsed.id : String(sid || ""), title,
           author: stripTags(it.areas || ""),
+          desc: stripTags(it.desc || it.description || it.evaluate || ""),
           meta: [stripTags(it.styles || ""), stripTags(it.index_show || ""),
                  it.pubtime ? String(it.pubtime).slice(0, 10) : ""]
                 .filter(Boolean).join("・"),
@@ -169,6 +171,7 @@
         if (!url) continue;
         out.push({ kind: "video", id: bvid || ("av" + it.aid), title,
           author: stripTags(it.author || ""),
+          desc: stripTags(it.description || it.desc || ""),
           meta: [it.play != null ? "播放 " + fmtCount(it.play) : "",
                  it.duration ? "時長 " + it.duration : "",
                  stripTags(it.cate_name || ""),
