@@ -1,0 +1,84 @@
+package com.ailivetranslate.app;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
+
+import org.junit.Test;
+
+import java.util.List;
+
+// v1.6.20 斷句/字幕顯示純邏輯測試（對齊 iOS SentenceSegmenter 語意）。
+public class SubtitlePipelineTest {
+
+    @Test public void shortFragmentMerged() {
+        SubtitlePipeline.Segmenter seg = new SubtitlePipeline.Segmenter();
+        assertTrue(seg.ingest("今日は", true, 0).isEmpty());
+        List<SubtitlePipeline.Segment> out =
+                seg.ingest("いい天気ですね。", true, 1.0);
+        assertEquals(1, out.size());
+        assertEquals("今日はいい天気ですね。", out.get(0).text);
+    }
+
+    @Test public void continuationHeldUntilMaxWait() {
+        SubtitlePipeline.Segmenter seg = new SubtitlePipeline.Segmenter();
+        assertTrue(seg.ingest("彼は行くと言ったけど", true, 0).isEmpty());
+        assertTrue(seg.tick(1.0).isEmpty()); // 停頓但連接詞結尾不硬切
+        List<SubtitlePipeline.Segment> out = seg.tick(7.5);
+        assertEquals(1, out.size());
+        assertEquals("最長等待", out.get(0).reason);
+    }
+
+    @Test public void pauseAndPunctuation() {
+        SubtitlePipeline.Segmenter seg = new SubtitlePipeline.Segmenter();
+        assertTrue(seg.ingest("これはテストです", true, 0).isEmpty());
+        List<SubtitlePipeline.Segment> out = seg.tick(1.0);
+        assertEquals(1, out.size());
+        assertEquals("停頓", out.get(0).reason);
+        // 句中標點後接下一句立即定稿前句
+        SubtitlePipeline.Segmenter seg2 = new SubtitlePipeline.Segmenter();
+        List<SubtitlePipeline.Segment> out2 =
+                seg2.ingest("行きます。次は", true, 0);
+        assertEquals(1, out2.size());
+        assertEquals("行きます。", out2.get(0).text);
+        assertEquals("次は", seg2.partialText());
+    }
+
+    @Test public void partialNoForcedPeriodAndContext() {
+        SubtitlePipeline.Segmenter seg = new SubtitlePipeline.Segmenter();
+        seg.ingest("彼は来ました。", true, 0);
+        List<SubtitlePipeline.Segment> out =
+                seg.ingest("彼女も来ました。", true, 2.0);
+        assertEquals(1, out.size());
+        assertTrue(out.get(0).context.contains("彼は来ました"));
+        assertTrue(out.get(0).context.contains("只輸出新句"));
+        assertTrue(out.get(0).context.contains("不要在句尾加句點"));
+        // partial 去假句點後合併
+        SubtitlePipeline.Segmenter seg2 = new SubtitlePipeline.Segmenter();
+        seg2.ingest("今日は。", false, 0);
+        assertEquals("今日は", seg2.partialText());
+    }
+
+    @Test public void subtitlePunctuationDisplay() {
+        assertEquals("你好", SubtitlePipeline.SubtitlePunctuation
+                .display("你好。"));
+        assertEquals("真的嗎？", SubtitlePipeline.SubtitlePunctuation
+                .display("真的嗎？"));
+        assertEquals("太好了！", SubtitlePipeline.SubtitlePunctuation
+                .display("太好了！"));
+        assertEquals("等等…", SubtitlePipeline.SubtitlePunctuation
+                .display("等等…"));
+        assertEquals("3.5倍", SubtitlePipeline.SubtitlePunctuation
+                .display("3.5倍。"));
+        assertEquals("U.S.A", SubtitlePipeline.SubtitlePunctuation
+                .display("U.S.A."));
+        assertEquals("Hello", SubtitlePipeline.SubtitlePunctuation
+                .display("Hello."));
+    }
+
+    @Test public void wrapMaxTwoLines() {
+        String w = SubtitlePipeline.SubtitleWrap.wrap(
+                "這是一個很長的句子，需要在適當的地方斷行顯示給觀眾看清楚", 10);
+        assertTrue(w.split("\n").length <= 2);
+        assertEquals("短句", SubtitlePipeline.SubtitleWrap.wrap("短句", 10));
+    }
+}
