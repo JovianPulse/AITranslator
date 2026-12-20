@@ -6,12 +6,16 @@ import java.util.HashMap;
 import java.util.Map;
 
 /**
- * 簡體 → 繁體（台灣）轉換。
+ * 簡體 → 繁體（台灣）轉換（v1.6.20 集中後處理）。
  *
- * ML Kit 中文只有 "zh" 代碼，輸出偏簡體；目標選繁體中文時，
- * 譯文顯示前先經這裡轉換。優先用 Android ICU Transliterator
- * （Simplified-Traditional），裝置不支援或失敗時用內建常用字對照表備援。
- * 詞彙層級先做台灣用語替換（如 软件→軟體、差异→差異）。
+ * ML Kit 中文只有 "zh" 代碼、Index-Translate 等雲端模型也偏簡體；
+ * 目標選繁體中文時，所有翻譯路徑（快速/精修字幕、官方字幕、聊天/
+ * 彈幕、搜尋、圖文、對話、語音）譯文顯示前一律經 normalize() 轉換，
+ * 不靠 prompt 自覺。選簡體（zh-CN）不轉換，原文不經此處理。
+ * 優先用 Android ICU Transliterator（Simplified-Traditional），裝置
+ * 不支援或失敗時用內建常用字對照表備援；詞彙層級先做台灣用語替換
+ * （如 软件→軟體、视频→影片、网络→網路）。不引入 OpenCC 函式庫，
+ * 無第三方授權義務。
  */
 final class TraditionalChinese {
     private TraditionalChinese() {}
@@ -147,5 +151,29 @@ final class TraditionalChinese {
             out = sb.toString();
         }
         return out;
+    }
+
+    // 明顯簡體專用字（繁體不用這些字形）：轉換後殘留偵測用。
+    // 刻意只收無歧義字，避免「里/面/准」等繁簡共用字誤判。
+    private static final String SIMPLIFIED_ONLY =
+        "这这么们为国时过进远运还对开关门问间闻阅队阳阴阵阶际陆陈随隐难双"
+        + "种积称简体语说读谁课谢让给现见规视观觉设证评识记讲许论访"
+        + "该详询试诚话诞谣谤谦谨谩谪谬谭谯谱谴议译认题经应机脑"
+        + "统济场习师发会历医军战环境术学报调择结继别变关响况区"
+        + "农工业贸银价产费资长样湾软频络数质项标盘务录号码异么"
+        + "钟选续争环";
+
+    /** 目標 zh-TW 才轉換；zh-CN 或其他目標原樣回傳。 */
+    static String normalize(String text, String targetLang) {
+        if (text == null || !"zh-TW".equals(targetLang)) return text;
+        return convert(text);
+    }
+
+    /** 是否仍含明顯簡體專用字（轉換後殘留偵測，觸發強 prompt 重試）。 */
+    static boolean containsSimplifiedOnly(String text) {
+        if (text == null) return false;
+        for (int i = 0; i < text.length(); i++)
+            if (SIMPLIFIED_ONLY.indexOf(text.charAt(i)) >= 0) return true;
+        return false;
     }
 }
