@@ -13,9 +13,13 @@ from pathlib import Path
 BASE = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("AILT_DATA_DIR", BASE / "data"))
 TOOLS = BASE / "tools"
-VERSION = "1.6.5"
+VERSION = "1.6.6"
 SETTINGS_VERSION = 6
 CHANGELOG = [
+    {"version": "1.6.6", "date": "2026-12-21",
+     "items": ["Index-Translate 一鍵範本正式化：名稱「Bilibili Index-Translate（免費公開 API，免申請）」，一鍵只設定翻譯端點與模型，OCR/圖文視覺同步套用並標用途，不改 STT；免金鑰公開端點正式支援、不要求假金鑰。套用前後明示文字/圖片送 Bilibili、額度/限流/可用性無保證、失敗退回既有引擎；不自動預設",
+               "字幕/聊天彈幕/圖文分開 prompt：字幕繁中台灣用語、只輸出譯文、保留行數/順序/專名/術語表，批次行數不一致逐句重試或退回；連線測試一鍵驗證文字翻譯，圖文另報端點/模型狀態",
+               "新增插件可用 Index-Translate 代理端點 POST /api/extension/index-translate（區網 token 保護）：由本地版後端以自訂 UA 呼叫，插件不必直連被 extension Origin WAF 412 擋下；不移除 Origin、不繞風控，失敗退回既有引擎並明示"]},
     {"version": "1.6.5", "date": "2026-12-21",
      "items": ["修正 Bilibili Index-Translate 範本整合（依評估報告實測）：內建繁體中文（台灣用語）prompt 模板（只寫「中文」會輸出簡體）、temperature 0、chat_template_kwargs enable_thinking=false、自訂 User-Agent（urllib 預設 UA 會被 WAF 回 412）；併發 1、批次 15 句、失敗退回既有引擎。單句實測延遲 1.3–2.2 秒、批次 15 句約 6.5 秒；官方無限流/條款/SLA 明示，文字會送 Bilibili，非預設、不取代既有雲端模型，不能取得站內 AI 字幕或影片音訊"]},
     {"version": "1.6.4", "date": "2026-12-21",
@@ -23,7 +27,7 @@ CHANGELOG = [
                "Bilibili 搜尋：影片/直播/番劇/影視關鍵字搜尋（自寫最小 WBI 簽名、免登入免金鑰、快取＋自我限流、排序、下一頁、歷史、點結果播放；關鍵字會送到 Bilibili 並標示；412/風控/介面變更明示並給 Bilibili 搜尋頁備援，不顯示假結果）",
                "Bilibili 翻譯字幕：先查官方 CC/AI 字幕軌，匿名取得得到就解析時間軸翻譯（雙語/隱藏/延遲校正）；匿名查不到明示可能需登入主站，不要求貼 SESSDATA/Cookie，退回既有 yt-dlp/ffmpeg 公開音訊→STT→翻譯。官方播放器無可靠進度回報，字幕用可校正本地計時同步（開始/暫停/±5 秒/手動秒數），seek/暫停/切 P 重新對位",
                "登入邊界明示：不實作主站 Cookie 登入；官方 OAuth 不等於主站登入、不能解鎖大會員/付費/地區/字幕軌；不繞 DRM/地區/會員/付費/年齡/風控，不偽造指紋",
-               "可選翻譯供應商範本「Bilibili Index-Translate（免費公開 API，文字會送 Bilibili）」：預填 https://index-translate.bilibili.com/v1 與 Index-Translate-35B-A3B、免金鑰；非預設、不覆寫既有模型，免費公開服務無官方限流/條款/SLA、單句實測 1.3–2.2 秒，失敗退回既有引擎；只能翻譯文字，不能取得站內 AI 字幕或影片音訊"]},
+               "可選翻譯供應商範本「Bilibili Index-Translate（免費公開 API，免申請）」：預填 https://index-translate.bilibili.com/v1 與 Index-Translate-35B-A3B、免金鑰；非預設、不覆寫既有模型，免費公開服務無官方限流/條款/SLA、單句實測 1.3–2.2 秒，失敗退回既有引擎；只能翻譯文字，不能取得站內 AI 字幕或影片音訊"]},
     {"version": "1.6.3", "date": "2026-12-20",
      "items": ["同步 Android v1.6.15：Twitch 搜尋兩層——免金鑰公開目錄備援（精確頻道 user(login)／精確分類 game(name) 直播＋熱門與中／日／英／韓目錄首頁關鍵字過濾，明講非全站搜尋、零結果誠實提示並給官方登入引導入口）；searchFor 已被 integrity check 擋下，不偽造 integrity、不冒充登入、不繞驗證",
                "Twitch 官方登入（裝置代碼 device code，免 secret、免 redirect）：搜尋頁未設定時直接給逐步引導（註冊應用程式→複製 Client ID→貼回→twitch.tv/activate 輸入代碼），一般用戶照步驟做；登入後官方 Helix search/channels（live_only＋分頁 cursor）全站搜尋，token 與聊天發言共用、scope 最小只取 user:write:chat",
@@ -129,19 +133,19 @@ PROVIDER_TEMPLATES = {
                    "note": "雲端服務：文字/圖片會送到 OpenRouter 與其後端供應商，可能依用量收費。"
                            "模型名稱格式通常是「供應商/模型」，可按「取得模型清單」挑選或手填；"
                            "視覺 OCR 要選支援圖片輸入的模型。語音辨識不保證支援，STT 建議用本地引擎。"},
-    "bilibili-index": {"label": "Bilibili Index-Translate（免費公開 API，文字會送 Bilibili）",
+    "bilibili-index": {"label": "Bilibili Index-Translate（免費公開 API，免申請）",
                "endpoint": "https://index-translate.bilibili.com/v1",
                "key_required": False, "local": False,
                "suggest": {"cloud_translate_model": "Index-Translate-35B-A3B",
-                           "cloud_vision_model": "",
+                           "cloud_vision_model": "Index-Translate-35B-A3B",
                            "cloud_stt_model": ""},
-               "note": "Bilibili 官方開源 Index-Translate 的免費公開 OpenAI 相容 API，"
-                       "免金鑰、預填模型 Index-Translate-35B-A3B（翻譯欄已有模型時不覆寫，"
-                       "請自行確認改為此模型名）。文字會送到 Bilibili；免費公開服務"
-                       "無 SLA、可能限流/變更/停用，實測單句延遲 1.3–2.2 秒、批次 15 句約 6.5 秒，不適合當即時"
-                       "直播字幕主線，較適合官方字幕批次翻譯/聊天/文字。失敗依備援"
-                       "順序退回既有引擎。不是預設、不取代你既有雲端模型設定；"
-                       "它只能翻譯文字，不能取得站內 AI 字幕或影片音訊。"},
+               "note": "一鍵套用只設定翻譯端點 https://index-translate.bilibili.com/v1"
+                       "與模型 Index-Translate-35B-A3B，OCR/圖文視覺同步套用同一模型"
+                       "（用途：截圖圖文辨識/翻譯），不改 STT。免申請、免金鑰、"
+                       "不要求假金鑰。文字/圖片會送到 Bilibili；額度/限流/可用性"
+                       "無保證（官方無限流/條款/SLA 明示，可能限流/變更/停用），"
+                       "實測單句 1.3–2.2 秒、批次 15 句約 6.5 秒。失敗依備援順序"
+                       "退回既有引擎。不自動預設；它不能取得站內 AI 字幕或影片音訊。"},
     "custom": {"label": "自訂 OpenAI 相容端點", "endpoint": "",
                "key_required": False, "local": False,
                "suggest": {"cloud_translate_model": "", "cloud_vision_model": "",
@@ -833,6 +837,11 @@ def apply_provider_template(cfg, template_id):
     cfg["cloud_provider"] = template_id
     if tpl["endpoint"]:
         cfg["cloud_endpoint"] = tpl["endpoint"]
+    if template_id == "bilibili-index":
+        # 一鍵只設定翻譯端點+模型，OCR/圖文視覺同步套用；不改 STT/金鑰
+        cfg["cloud_translate_model"] = tpl["suggest"]["cloud_translate_model"]
+        cfg["cloud_vision_model"] = tpl["suggest"]["cloud_vision_model"]
+        return normalize_config(cfg)
     for k, v in tpl["suggest"].items():
         if v and not (cfg.get(k) or "").strip():
             cfg[k] = v
@@ -2684,19 +2693,29 @@ def is_index_translate(cfg):
             .hostname or "").lower()
     return host == INDEX_TRANSLATE_HOST
 
-def index_translate_system_prompt(target_lang, glossary=None):
-    """官方 prompt 只寫「中文」會輸出簡體；繁中必須明寫台灣用語。"""
+def index_translate_system_prompt(target_lang, glossary=None,
+                                  prompt_kind="subtitle"):
+    """官方 prompt 只寫「中文」會輸出簡體；繁中必須明寫台灣用語。
+    字幕/聊天彈幕/一般文字分開 prompt。"""
     if target_lang == "zh-TW":
-        system = ("請將以下文本翻譯為繁體中文（台灣用語，使用台灣慣用詞彙"
-                  "與標點，不要使用簡體字或中國大陸用語），直接輸出翻譯"
-                  "結果，不要進行任何解釋。保留專有名詞與編號格式。")
+        lang_rule = ("繁體中文（台灣用語，使用台灣慣用詞彙與標點，"
+                     "不要使用簡體字或中國大陸用語）")
     elif target_lang == "zh-CN":
-        system = ("请将以下文本翻译为简体中文，直接输出翻译结果，"
-                  "不要进行任何解释。保留专有名词与编号格式。")
+        lang_rule = "简体中文"
     else:
-        target_name = LANGS.get(target_lang, target_lang)
-        system = (f"請將以下文本翻譯為{target_name}，直接輸出翻譯結果，"
-                  "不要進行任何解釋。保留專有名詞與編號格式。")
+        lang_rule = LANGS.get(target_lang, target_lang)
+    if prompt_kind == "chat":
+        system = (f"你是直播聊天/彈幕翻譯。請將以下聊天訊息翻譯為{lang_rule}，"
+                  "保留口語語氣、表情符號與專有名詞，只輸出譯文，"
+                  "不要解釋、不要加引號。")
+    elif prompt_kind == "text":
+        system = (f"請將以下文本翻譯為{lang_rule}，直接輸出翻譯結果，"
+                  "不要進行任何解釋。保留專有名詞、段落與格式。")
+    else:  # subtitle
+        system = (f"你是字幕翻譯。請將以下字幕翻譯為{lang_rule}，"
+                  "只輸出譯文，不要解釋。保留專有名詞；若輸入是編號逐行，"
+                  "必須逐行對應、保留相同行數、順序與編號，不可合併、"
+                  "省略或新增行。")
     if glossary:
         system += " 術語表（必須照用）：" + "；".join(
             f"{x}→{y}" for x, y in glossary.items())
@@ -2758,7 +2777,7 @@ def _cloud_chat_attempts(payload, endpoint, headers, cfg, eff_timeout, retries):
             raise
     raise last_err  # pragma: no cover
 
-def translate_with_fallback(text, source_lang, target_lang, cfg, context=None, glossary=None):
+def translate_with_fallback(text, source_lang, target_lang, cfg, context=None, glossary=None, prompt_kind="subtitle"):
     # 依備援順序嘗試（預設本機/既有優先）；第一條失敗退回下一條並明示，不無聲切換、不假裝成功。
     # 回傳 (譯文, via, warning)；via: cloud / existing
     if not text: return "", "", ""
@@ -2775,7 +2794,7 @@ def translate_with_fallback(text, source_lang, target_lang, cfg, context=None, g
         try:
             if route == "cloud":
                 if is_index_translate(cfg):
-                    system = index_translate_system_prompt(target_lang, glossary)
+                    system = index_translate_system_prompt(target_lang, glossary, prompt_kind)
                 else:
                     system = f"你是翻譯。把使用者文字翻成{target_name}，只輸出譯文，不要解釋。保留專有名詞。"
                     if glossary:
@@ -2884,7 +2903,7 @@ def service_test(endpoint, key="", wanted=None, timeout=20, key_required=False, 
     return {"ok": checks["key"]["ok"] is not False, "endpoint": endpoint, "checks": checks,
             "models": ids, "models_count": len(ids), "note": note}
 
-def cloud_test(cfg):
+def cloud_test(cfg, text_test=True):
     tpl = PROVIDER_TEMPLATES.get(cfg.get("cloud_provider") or "custom", {})
     wanted = {"translate": cloud_model_for(cfg, "translate"),
               "vision": (cfg.get("cloud_vision_model") or "").strip(),
@@ -2895,6 +2914,34 @@ def cloud_test(cfg):
     result["model"] = wanted["translate"]
     tm = result["checks"]["models"].get("translate")
     result["model_found"] = tm["found"] if tm else None
+    if is_index_translate(cfg) and text_test:
+        # 一鍵連線測試：實際驗證文字翻譯；圖文只報端點/模型狀態（不送圖片省額度）
+        result["key_required"] = False
+        result["checks"]["key"] = {"ok": True,
+            "detail": "免金鑰公開端點（不要求假金鑰）"}
+        vm = result["checks"]["models"].get("vision")
+        result["vision_test"] = {
+            "ok": bool(vm and vm.get("found")),
+            "detail": ("圖文視覺模型在清單中（用途：截圖圖文辨識/翻譯；"
+                       "本次未送圖片測試）" if vm and vm.get("found") else
+                       "圖文視覺模型未確認在清單中（用途：截圖圖文辨識/翻譯）")}
+        try:
+            t0 = time.time()
+            sample = _cloud_chat([
+                {"role": "system", "content":
+                 index_translate_system_prompt("zh-TW", prompt_kind="text")},
+                {"role": "user", "content": "昨日の配信、超面白かった"}],
+                cfg, purpose="translate")
+            result["text_test"] = {"ok": bool(sample), "sample": sample,
+                "ms": int((time.time() - t0) * 1000),
+                "detail": f"文字翻譯測試成功（{int((time.time()-t0)*1000)} ms）：{sample}"}
+            result["note"] += ("；" + result["text_test"]["detail"]
+                               + "；" + result["vision_test"]["detail"]
+                               + "。文字/圖片會送 Bilibili，額度/限流/可用性無保證，失敗退回既有引擎。")
+        except Exception as e:
+            result["text_test"] = {"ok": False, "sample": "",
+                "detail": f"文字翻譯測試失敗：{e}（可能限流/WAF/服務變更；失敗時退回既有引擎）"}
+            result["note"] += "；" + result["text_test"]["detail"]
     if not result["ok"]:
         raise ServiceTestError(
             f"雲端連線測試失敗：{result['note']}。請依分項結果修正位址/金鑰/模型；"
@@ -2903,7 +2950,7 @@ def cloud_test(cfg):
 
 def cloud_models(cfg):
     """取得 /models 清單供挑選；失敗時拋 ServiceTestError（UI 仍可手填）。"""
-    result = cloud_test(cfg)
+    result = cloud_test(cfg, text_test=False)
     return {"ok": True, "models": result["models"], "models_count": result["models_count"],
             "checks": result["checks"],
             "note": (f"取得 {result['models_count']} 個模型，可從下拉清單挑選或手填。"
@@ -2972,11 +3019,18 @@ def ocr_cloud(image_bytes, mime, cfg):
                            " 或改用本機 tesseract：" + TESSERACT_INSTALL_HINT)
     mime = (mime or "image/png").split(";")[0].strip().lower()
     data_uri = f"data:{mime};base64," + base64.b64encode(image_bytes).decode()
+    if is_index_translate(cfg):
+        system = ("你是圖文辨識。只輸出圖片中的文字，保留原本行序與換行，"
+                  "不要解釋、不要翻譯、不要補字。圖片會送到 Bilibili 處理。")
+        user_text = "請辨識這張圖片的文字（中/日/韓/英自動），逐行輸出。"
+    else:
+        system = ("你是 OCR。只輸出圖片中的文字，保留換行，不要解釋、不要翻譯。"
+                  "文字可能是繁體中文、日文、韓文或英文，自動辨識。")
+        user_text = "請辨識這張圖片的文字（中/日/韓/英自動）。"
     return _cloud_chat([
-        {"role": "system", "content": "你是 OCR。只輸出圖片中的文字，保留換行，不要解釋、不要翻譯。"
-                                      "文字可能是繁體中文、日文、韓文或英文，自動辨識。"},
+        {"role": "system", "content": system},
         {"role": "user", "content": [
-            {"type": "text", "text": "請辨識這張圖片的文字（中/日/韓/英自動）。"},
+            {"type": "text", "text": user_text},
             {"type": "image_url", "image_url": {"url": data_uri}}]}], cfg, purpose="vision")
 
 def ocr_image(image_bytes, mime, cfg, mode="auto"):
@@ -4074,7 +4128,8 @@ class ChatPipeline:
         if self.translate_fn:
             return self.translate_fn(text, cfg)
         out, _via, _warn = translate_with_fallback(
-            text, "auto", cfg.get("target_lang") or "zh-TW", cfg)
+            text, "auto", cfg.get("target_lang") or "zh-TW", cfg,
+            prompt_kind="chat")
         return out
     def process_pending_once(self, cfg=None):
         with self.lock:
@@ -5619,7 +5674,7 @@ input,select,textarea{scroll-margin-bottom:45vh;font-size:16px}
 <option value="lmstudio">LM Studio（本地）</option>
 <option value="openai">OpenAI 相容（雲端）</option>
 <option value="openrouter">OpenRouter（雲端）</option>
-<option value="bilibili-index">Bilibili Index-Translate（免費公開 API，文字會送 Bilibili）</option>
+<option value="bilibili-index">Bilibili Index-Translate（免費公開 API，免申請）</option>
 <option value="custom">自訂 OpenAI 相容端點</option></select>
 <div id="templateNote" class="mut"></div>
 <label>端點</label><input id="cloud_endpoint" placeholder="http://127.0.0.1:11434/v1">
@@ -6151,7 +6206,11 @@ async function applyTemplate(){const id=document.getElementById('cloud_provider'
  if(!providerTemplates){try{providerTemplates=(await api('/api/cloud/templates')).templates}catch(e){}}
  const t=providerTemplates&&providerTemplates[id];updateTemplateNote();if(!t)return;
  if(t.endpoint)document.getElementById('cloud_endpoint').value=t.endpoint;
- Object.entries(t.suggest||{}).forEach(([k,v])=>{
+ if(id==='bilibili-index'){
+  // 一鍵只設定翻譯端點+模型，OCR/圖文視覺同步套用，不改 STT/金鑰
+  document.getElementById('cloud_translate_model').value=t.suggest.cloud_translate_model;
+  document.getElementById('cloud_vision_model').value=t.suggest.cloud_vision_model;
+ }else Object.entries(t.suggest||{}).forEach(([k,v])=>{
   const el=document.getElementById(k);if(el&&v&&!el.value)el.value=v});
  saveSettings(true)}
 async function fetchCloudModels(){const msg=document.getElementById('cloudMsg');
@@ -6697,6 +6756,69 @@ def make_handler(app):
                                "translate_provider": cfg.get("translate_provider"),
                                "diagnostics": EXT_DIAG.snapshot(),
                                "ms": int((time.time() - t0) * 1000)})
+        def _ext_index_translate(self, body, cfg):
+            """插件 Index-Translate 代理：插件直連會被 extension Origin
+            WAF 412 擋下，改由本地版後端以自訂 UA 呼叫（不移除 Origin、
+            不繞風控；區網 token 保護）。文字會送 Bilibili。"""
+            try:
+                cfg = self._ext_cfg(body, cfg)
+            except ValueError as e:
+                return self._json({"error": str(e)}, 400)
+            if body.get("ping"):
+                return self._json({"ok": True, "endpoint":
+                    "https://index-translate.bilibili.com/v1",
+                    "model": "Index-Translate-35B-A3B", "key_required": False,
+                    "note": "代理就緒：文字會送 Bilibili，額度/限流/可用性"
+                            "無保證，失敗退回既有引擎。"})
+            texts = body.get("texts")
+            if isinstance(texts, list):
+                texts = [str(t).strip() for t in texts if str(t).strip()][:20]
+            else:
+                text = (body.get("text") or "").strip()
+                texts = [text] if text else []
+            if not texts:
+                return self._json({"error": "沒有要翻譯的文字"}, 400)
+            prompt_kind = body.get("prompt_kind") or "subtitle"
+            if prompt_kind not in ("subtitle", "chat", "text"):
+                prompt_kind = "subtitle"
+            index_cfg = apply_provider_template(dict(cfg), "bilibili-index")
+            index_cfg["target_lang"] = cfg["target_lang"]
+            index_cfg["source_lang"] = cfg["source_lang"]
+            index_cfg["fallback_order"] = "cloud_only"
+            t0 = time.time()
+            try:
+                if len(texts) == 1:
+                    translated = [translate_with_fallback(
+                        texts[0], cfg["source_lang"], cfg["target_lang"],
+                        index_cfg, prompt_kind=prompt_kind)[0]]
+                else:
+                    translated = TRANSLATOR.translate_batch(texts, index_cfg)
+                via, warning = "index-translate", ""
+            except Exception as e:
+                if is_index_translate(cfg) or not translate_available(cfg):
+                    return self._json({"ok": False,
+                        "error": f"Index-Translate 代理翻譯失敗：{e}。"
+                                 "額度/限流/可用性無保證；請稍後再試或在"
+                                 "本地版設定既有翻譯引擎作備援。"}, 502)
+                try:
+                    translated = [translate_with_fallback(
+                        t, cfg["source_lang"], cfg["target_lang"], cfg,
+                        prompt_kind=prompt_kind)[0] for t in texts]
+                except Exception as e2:
+                    return self._json({"ok": False,
+                        "error": f"Index-Translate 失敗（{e}），退回既有"
+                                 f"引擎也失敗：{e2}"}, 502)
+                via = "existing"
+                warning = f"Index-Translate 失敗（{e}），已退回既有引擎"
+            return self._json({"ok": True, "translated": translated[0]
+                               if len(translated) == 1 else translated,
+                               "translations": translated, "via": via,
+                               "warning": warning,
+                               "target_lang": cfg["target_lang"],
+                               "note": "文字已送 Bilibili Index-Translate"
+                                       "（免金鑰公開 API，額度/限流/可用性無保證）"
+                                       if via == "index-translate" else "",
+                               "ms": int((time.time() - t0) * 1000)})
         def _ext_transcribe(self, body, cfg):
             try: cfg = effective_stt_cfg(self._ext_cfg(body, cfg))
             except ValueError as e: return self._json({"error": str(e)}, 400)
@@ -7037,7 +7159,7 @@ def make_handler(app):
                 return self._json({"error": "請先輸入要翻譯的文字"}, 400)
             try:
                 source, target = self._lang_pair(body, cfg)
-                translated, via, warning = translate_with_fallback(text, source, target, cfg)
+                translated, via, warning = translate_with_fallback(text, source, target, cfg, prompt_kind="text")
             except ValueError as e:
                 return self._json({"error": str(e)}, 400)
             except Exception as e:
@@ -7067,7 +7189,7 @@ def make_handler(app):
                                    "target_lang": target,
                                    "note": "沒有辨識到語音：請靠近麥克風、說大聲一點再錄一次。"})
             try:
-                translated, via, warning = translate_with_fallback(text, source, target, cfg)
+                translated, via, warning = translate_with_fallback(text, source, target, cfg, prompt_kind="text")
             except Exception as e:
                 return self._json({"ok": False, "text": text, "error": str(e),
                                    "next_step": TRANSLATE_SETUP_HINT}, 502)
@@ -7096,7 +7218,7 @@ def make_handler(app):
             if text and body.get("translate", True):
                 if translate_available(cfg):
                     try:
-                        translated, via, warning = translate_with_fallback(text, source, target, cfg)
+                        translated, via, warning = translate_with_fallback(text, source, target, cfg, prompt_kind="text")
                     except Exception as e:
                         warning = f"OCR 已完成但翻譯失敗：{e}。可編輯上方文字後按「翻譯文字」重試。"
                 else:
@@ -7108,6 +7230,7 @@ def make_handler(app):
         def do_POST(self):
             u = urllib.parse.urlparse(self.path); qs = urllib.parse.parse_qs(u.query)
             if u.path in ("/api/extension/translate", "/api/extension/transcribe",
+                          "/api/extension/index-translate",
                           "/api/extension/stream/start", "/api/extension/stream/stop",
                           "/api/extension/chat/start", "/api/extension/chat/stop",
                           "/api/extension/chat/position"):
@@ -7116,6 +7239,8 @@ def make_handler(app):
                 body = self._body(); cfg = load_config()
                 if u.path == "/api/extension/translate":
                     return self._ext_translate(body, cfg)
+                if u.path == "/api/extension/index-translate":
+                    return self._ext_index_translate(body, cfg)
                 if u.path == "/api/extension/stream/start":
                     return self._ext_stream_start(body, cfg)
                 if u.path == "/api/extension/stream/stop":

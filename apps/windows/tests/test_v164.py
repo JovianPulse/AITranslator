@@ -20,8 +20,8 @@ app.BILI_MIN_INTERVAL = 0
 
 class TestVersion(unittest.TestCase):
     def test_version(self):
-        self.assertEqual(app.VERSION, "1.6.5")
-        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.5")
+        self.assertEqual(app.VERSION, "1.6.6")
+        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.6")
         self.assertTrue(CFG["bilibili_danmaku"])
 
 
@@ -243,8 +243,9 @@ class TestIndexTranslateTemplate(unittest.TestCase):
         self.assertEqual(tpl["endpoint"],
                          "https://index-translate.bilibili.com/v1")
         self.assertFalse(tpl["key_required"])
-        self.assertIn("文字會送 Bilibili", tpl["label"])
-        self.assertIn("無 SLA", tpl["note"])
+        self.assertEqual(tpl["label"], "Bilibili Index-Translate（免費公開 API，免申請）")
+        self.assertIn("文字/圖片會送到 Bilibili", tpl["note"])
+        self.assertIn("可用性無保證", tpl["note"])
         self.assertIn("不能取得站內 AI 字幕", tpl["note"])
         self.assertNotEqual(app.DEFAULTS["cloud_provider"], "bilibili-index")
         cfg = app.apply_provider_template(dict(CFG), "bilibili-index")
@@ -252,8 +253,14 @@ class TestIndexTranslateTemplate(unittest.TestCase):
                          "Index-Translate-35B-A3B")
         self.assertTrue(app.cloud_configured(cfg))
         cfg2 = app.apply_provider_template(
-            {**CFG, "cloud_translate_model": "my-model"}, "bilibili-index")
-        self.assertEqual(cfg2["cloud_translate_model"], "my-model")
+            {**CFG, "cloud_translate_model": "my-model",
+             "cloud_stt_model": "whisper-1"}, "bilibili-index")
+        # 一鍵設定翻譯+圖文視覺模型，不改 STT
+        self.assertEqual(cfg2["cloud_translate_model"],
+                         "Index-Translate-35B-A3B")
+        self.assertEqual(cfg2["cloud_vision_model"],
+                         "Index-Translate-35B-A3B")
+        self.assertEqual(cfg2["cloud_stt_model"], "whisper-1")
 
 
 class TestHtmlAndEndpoints(unittest.TestCase):
@@ -263,7 +270,7 @@ class TestHtmlAndEndpoints(unittest.TestCase):
                        'id="danmakuBtn"', "toggleDanmaku",
                        "loadBiliSubtitles", "/api/bilibili/subtitles",
                        "計時開始", "不要貼 SESSDATA",
-                       "Bilibili Index-Translate（免費公開 API，文字會送 Bilibili）",
+                       "Bilibili Index-Translate（免費公開 API，免申請）",
                        "關鍵字會送到 Bilibili"):
             self.assertIn(marker, h, marker)
 
@@ -357,3 +364,46 @@ class TestIndexTranslateIntegration(unittest.TestCase):
         self.assertFalse(app.is_index_translate(
             {"cloud_endpoint": "https://api.openai.com/v1",
              "cloud_provider": "openai"}))
+
+
+class TestIndexProxyAndPrompts(unittest.TestCase):
+    def test_prompt_kinds(self):
+        sub = app.index_translate_system_prompt("zh-TW", prompt_kind="subtitle")
+        chat = app.index_translate_system_prompt("zh-TW", prompt_kind="chat")
+        self.assertIn("保留相同行數", sub)
+        self.assertIn("聊天/彈幕", chat)
+        self.assertNotEqual(sub, chat)
+
+    def test_proxy_endpoint_mock(self):
+        tmp = tempfile.TemporaryDirectory()
+        old = app.DATA
+        app.DATA = Path(tmp.name)
+        server = app.make_server("127.0.0.1", 0)
+        port = server.server_address[1]
+        th = threading.Thread(target=server.serve_forever, daemon=True)
+        th.start()
+        try:
+            def call(body):
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/extension/index-translate",
+                    data=json.dumps(body).encode(),
+                    headers={"Content-Type": "application/json",
+                             "Origin": "chrome-extension://abc"})
+                with urllib.request.urlopen(req, timeout=10) as r:
+                    return r.status, json.loads(r.read().decode())
+            code, d = call({"ping": True})
+            self.assertEqual(code, 200)
+            self.assertFalse(d["key_required"])
+            with mock.patch.object(
+                    app, "_http_json",
+                    return_value={"choices": [{"message":
+                                               {"content": "超好看。"}}]}):
+                code, d = call({"text": "超面白かった", "target_lang": "zh-TW",
+                                "prompt_kind": "chat"})
+            self.assertEqual(code, 200)
+            self.assertEqual(d["translated"], "超好看。")
+            self.assertEqual(d["via"], "index-translate")
+        finally:
+            server.shutdown()
+            app.DATA = old
+            tmp.cleanup()

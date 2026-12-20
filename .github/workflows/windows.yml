@@ -79,12 +79,12 @@ jobs:
             - 解壓縮後雙擊 `AILiveTranslate/start.bat`，瀏覽器開啟 `http://127.0.0.1:8772`；黑色視窗不要關。
             - 手機連區網：`start.bat --lan`，用主控台顯示的含 token 網址開啟，勿外流 token。
 
-            ## 本版內容（v1.6.5 Index-Translate 範本修正；含 v1.6.4 Bilibili）
+            ## 本版內容（v1.6.6 Index-Translate 一鍵範本正式化；含 v1.6.4 Bilibili）
             - 連結解析：BV/av、b23.tv 短連結公開重定向、多 P（p/cid）、番劇/影視 ep/ss、直播房間、分享文字夾帶連結；官方外鏈播放器 player.bilibili.com/player.html（bvid/aid/cid/p/t/danmaku）與官方直播嵌入 live.bilibili.com/blanc 播放，彈幕可開關且翻譯字幕疊在 iframe 外層不被遮住；地區/大會員/付費/下架由官方播放器如實顯示，不繞過。
             - 搜尋：影片/直播/番劇/影視關鍵字搜尋（自寫最小 WBI 簽名、免登入免金鑰、快取＋自我限流、排序、下一頁、歷史、點結果播放；關鍵字會送到 Bilibili 並標示；412/風控/介面變更明示並給 Bilibili 搜尋頁備援，不顯示假結果；未用 GPL bilibili-api-python）。
             - 翻譯字幕：先查官方 CC/AI 字幕軌，匿名取得得到就解析時間軸翻譯（雙語/隱藏/延遲校正）；匿名查不到明示可能需登入主站，不要求貼 SESSDATA/Cookie，退回既有 yt-dlp/ffmpeg 公開音訊→STT→翻譯。官方播放器無可靠進度回報，官方字幕用可校正本地計時同步（開始/暫停/±5 秒/手動秒數），seek/暫停/切 P/切集重新對位。
             - 登入邊界：不實作主站 Cookie 登入；官方 OAuth 不等於主站登入、不能解鎖大會員/付費/地區/字幕軌；不繞 DRM/地區/會員/付費/年齡/風控，不偽造指紋。
-            - 可選翻譯範本「Bilibili Index-Translate（免費公開 API，文字會送 Bilibili）」：預填 https://index-translate.bilibili.com/v1 與 Index-Translate-35B-A3B、免金鑰；非預設、不覆寫既有模型，內建繁體中文（台灣用語）prompt、temperature 0、enable_thinking=false、自訂 UA（預設 UA 會 412）、併發 1/批次 15 句，官方無限流/條款/SLA，單句實測 1.3–2.2 秒，失敗退回既有引擎；只能翻譯文字，不能取得站內 AI 字幕或影片音訊。
+            - 一鍵範本「Bilibili Index-Translate（免費公開 API，免申請）」：只設定翻譯端點 https://index-translate.bilibili.com/v1 與模型 Index-Translate-35B-A3B，OCR/圖文視覺同步套用並標用途，不改 STT；免金鑰、不要求假金鑰、不自動預設，文字/圖片送 Bilibili、額度/限流/可用性無保證，字幕/聊天彈幕/圖文分開 prompt，連線測試一鍵驗證文字翻譯；新增插件代理端點 POST /api/extension/index-translate（區網 token 保護，後端自訂 UA 呼叫，不移除 Origin、不繞風控），內建繁體中文（台灣用語）prompt、temperature 0、enable_thinking=false、自訂 UA（預設 UA 會 412）、併發 1/批次 15 句，官方無限流/條款/SLA，單句實測 1.3–2.2 秒，失敗退回既有引擎；只能翻譯文字，不能取得站內 AI 字幕或影片音訊。
             - 沿用 v1.6.3 Twitch 兩層搜尋與官方登入、v1.6.2 字幕隱藏開關與頁面順序、v1.6.1 聊天三狀態/重播與免金鑰 YouTube 搜尋。
 
             ## 未驗證
