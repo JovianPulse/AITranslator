@@ -8,7 +8,7 @@ import app  # noqa: E402
 
 class TestV150Units(unittest.TestCase):
     def test_version_catalog_and_state_machine(self):
-        self.assertEqual(app.VERSION, "1.6.0")
+        self.assertEqual(app.VERSION, "1.6.1")
         ids = [m["id"] for m in app.MODEL_CATALOG]
         for mid in ("breeze-asr-25", "sensevoice-int8", "moonshine-base-ja", "zipformer-8lang"):
             self.assertIn(mid, ids)
@@ -104,7 +104,7 @@ class TestV150Server(unittest.TestCase):
     def test_ui_flow_markers(self):
         code, body = self.req("/")
         self.assertEqual(code, 200)
-        for marker in ("v1.6.0", "只推薦一個來源", "其他方式", "上傳 SRT/VTT",
+        for marker in ("v1.6.1", "只推薦一個來源", "其他方式", "上傳 SRT/VTT",
                        "診斷（延遲分段", "常用設定", "模型目錄", "更新紀錄",
                        "術語表", "Vulkan（實驗"):
             self.assertIn(marker, body)

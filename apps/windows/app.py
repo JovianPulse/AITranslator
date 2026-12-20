@@ -13,9 +13,16 @@ from pathlib import Path
 BASE = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("AILT_DATA_DIR", BASE / "data"))
 TOOLS = BASE / "tools"
-VERSION = "1.6.0"
+VERSION = "1.6.1"
 SETTINGS_VERSION = 6
 CHANGELOG = [
+    {"version": "1.6.1", "date": "2026-12-20",
+     "items": ["同步 Android v1.6.12/v1.6.13：聊天三狀態（直播中聊天／直播存檔聊天重播／一般影片無聊天室），重播跟隨播放進度、seek 跳對應位置、跟隨/全部載入瀏覽切換",
+               "聊天介面改善：作者/時間/原文/譯文層次、重要訊息醒目、自動跟隨＋上滑暫停＋回最新、字體與面板高度、空狀態白話下一步",
+               "發言三條路：複製譯文、複製並開啟官方平台為預設；登入發言本版未內建，明講並引導複製貼上或瀏覽器插件（不內建共用 Client ID）",
+               "免金鑰搜尋補齊：YouTube Innertube 搜尋優先、只看直播預設開、排序、下一頁、搜尋歷史可點、點結果直接播放並連聊天（含存檔重播）",
+               "全螢幕聊天疊加：本頁全螢幕按鈕開啟半透明聊天疊加，可調透明度與字體、不擋播放器控制、字幕縮寬避開、退出還原",
+               "聊天輪詢端點支援重播：回應含 chat_kind 與每則 video_offset_ms/offset_label，新增 position 端點供空間/App/插件回報播放位置"]},
     {"version": "1.6.0", "date": "2026-12-20",
      "items": ["新增 YouTube＋Twitch 公開直播聊天室翻譯（免登入、免金鑰；自寫最小 Innertube continuation 輪詢＋Twitch 匿名 IRC 唯讀）",
                "每則先偵測語系：已是目標語言只顯示原文、其他語系才翻（簡中直接轉繁）；可改只翻選定語系或全翻",
@@ -67,6 +74,11 @@ DEFAULTS = {
     # v1.6.0 聊天翻譯（四版統一預設）：auto 只翻非目標語系；selected 只翻選定語系；all 全翻
     "chat_translate_mode": "auto", "chat_translate_langs": "ja,en,ko",
     "chat_only_translated": False,
+    # v1.6.1 聊天介面/重播/疊加（同步 Android v1.6.12/v1.6.13）
+    "chat_font_size": 15, "chat_panel_height": 440,
+    "chat_replay_mode": "follow",  # follow 跟隨播放進度 / browse 全部載入瀏覽
+    "chat_overlay_enabled": False, "chat_overlay_opacity": 0.85,
+    "chat_overlay_font_size": 14, "chat_send_lang": "ja",
 }
 # v1.4.1 供應商預設範本：套用只填端點與建議模型（模型欄已有值不覆寫），金鑰永遠自己填。
 # 本地範本（Ollama/LM Studio）免費離線、資料不離開電腦；雲端範本會送出文字/圖片/音訊、
@@ -680,6 +692,15 @@ def normalize_config(cfg):
     cfg["chat_translate_langs"] = cfg.get("chat_translate_langs") \
         if isinstance(cfg.get("chat_translate_langs"), str) else "ja,en,ko"
     cfg["chat_only_translated"] = bool(cfg.get("chat_only_translated"))
+    cfg["chat_font_size"] = int(_clamp_num(cfg.get("chat_font_size"), 12, 24, 15, float))
+    cfg["chat_panel_height"] = int(_clamp_num(cfg.get("chat_panel_height"), 0, 900, 440, float))
+    if cfg.get("chat_replay_mode") not in ("follow", "browse"):
+        cfg["chat_replay_mode"] = "follow"
+    cfg["chat_overlay_enabled"] = bool(cfg.get("chat_overlay_enabled"))
+    cfg["chat_overlay_opacity"] = _clamp_num(cfg.get("chat_overlay_opacity"), 0.2, 1.0, 0.85, float)
+    cfg["chat_overlay_font_size"] = int(_clamp_num(cfg.get("chat_overlay_font_size"), 11, 22, 14, float))
+    if cfg.get("chat_send_lang") not in LANGS:
+        cfg["chat_send_lang"] = "ja"
     for k in ("cloud_endpoint", "cloud_translate_model", "cloud_vision_model", "cloud_stt_model"):
         cfg[k] = (cfg.get(k) or "").strip() if isinstance(cfg.get(k), str) else cfg.get(k) or ""
     if cfg["cloud_translate_model"]:
@@ -934,12 +955,22 @@ def parse_youtube_html(html):
                 live = any("LIVE" in (b or "").upper() for b in badges) or \
                     bool(v.get("thumbnailOverlays") and "LIVE" in json.dumps(v["thumbnailOverlays"]).upper())
                 thumbs = v.get("thumbnail", {}).get("thumbnails", [])
+                viewers = _runs_text(v.get("viewCountText", {}))
+                published = _runs_text(v.get("publishedTimeText", {}))
+                length = _runs_text(v.get("lengthText", {}))
+                if "正在收看" in viewers or "watching" in viewers.lower():
+                    live = True
+                meta_parts = (["🔴直播中"] if live else []) + \
+                    [x for x in (viewers, published, "" if live else length) if x]
                 results.append({
                     "platform": "youtube", "id": v["videoId"],
-                    "title": _runs_text(v.get("title", {})),
+                    "title": _runs_text(v.get("title", {})) or "（無標題）",
                     "channel": _runs_text(v.get("ownerText", {})) or _runs_text(v.get("longBylineText", {})),
-                    "live": live,
-                    "viewers": _runs_text(v.get("viewCountText", {})),
+                    "live": live, "viewers": viewers,
+                    "published": published, "length": length,
+                    "meta": "・".join(meta_parts),
+                    "viewers_count": parse_view_count(viewers),
+                    "age_minutes": -1 if live else parse_age_minutes(published),
                     "thumbnail": thumbs[-1]["url"] if thumbs else "",
                     "url": f"https://www.youtube.com/watch?v={v['videoId']}",
                 })
@@ -964,6 +995,116 @@ def parse_twitch_html(html):
                         "url": f"https://www.twitch.tv/{ch}"})
         if len(results) >= 30: break
     return results
+
+def parse_view_count(text):
+    """「6,910 人正在收看」「觀看次數：466,899次」「1.2萬」「3.4M」→ 數字，未知 -1。"""
+    t = (text or "").replace(",", "").replace("，", "")
+    m = re.search(r"([0-9]+(?:\.[0-9]+)?)\s*([萬万億亿KMBkmb]?)", t)
+    if not m:
+        return -1
+    v = float(m.group(1)); unit = m.group(2)
+    mult = {"萬": 10000, "万": 10000, "億": 100000000, "亿": 100000000}.get(unit)
+    if mult:
+        v *= mult
+    elif unit.upper() == "K":
+        v *= 1000
+    elif unit.upper() == "M":
+        v *= 1000000
+    elif unit.upper() == "B":
+        v *= 1000000000
+    return int(v)
+
+def parse_age_minutes(text):
+    """「4 小時前」「5 天前」「3 個月前」→ 約略分鐘，未知 -1。"""
+    t = (text or "").lower()
+    m = re.search(r"([0-9]+)\s*(分鐘|分|小時|天|週|星期|個月|月|年|minute|hour|day|week|month|year)", t)
+    if not m:
+        return -1
+    n, unit = int(m.group(1)), m.group(2)
+    if unit.startswith("分") or unit.startswith("minute"):
+        return n
+    if unit.startswith("小時") or unit.startswith("hour"):
+        return n * 60
+    if unit.startswith("天") or unit.startswith("day"):
+        return n * 1440
+    if unit.startswith(("週", "星期", "week")):
+        return n * 10080
+    if "月" in unit or unit.startswith("month"):
+        return n * 43200
+    return n * 525600
+
+def youtube_search_sp(live_only, sort):
+    """YouTube 搜尋篩選/排序 sp 參數（與 Android v1.6.13 同值，真連線驗證過）：
+    EgJAAQ== 只看直播；CAM= 觀看次數排序；最新改客戶端依發布時間排序。"""
+    if live_only:
+        return "EgJAAQ=="
+    if sort == "views":
+        return "CAM="
+    return ""
+
+def sort_search_results(results, sort):
+    """客戶端排序：views 收看/觀看多→少；date 最新（直播優先）；relevance 保持伺服器順序。"""
+    if sort == "views":
+        return sorted(results, key=lambda r: -(r.get("viewers_count") or -1))
+    if sort == "date":
+        return sorted(results, key=lambda r: (0 if r.get("live") else 1,
+                                              r.get("age_minutes") if (r.get("age_minutes") or -1) >= 0 else 10 ** 12))
+    return list(results)
+
+def parse_youtube_search_data(data):
+    """從 ytInitialData / Innertube search 回應收集 videoRenderer 與下一頁 continuation。"""
+    results, seen, continuation = [], set(), ""
+    def walk(o):
+        nonlocal continuation
+        if isinstance(o, dict):
+            v = o.get("videoRenderer")
+            if isinstance(v, dict) and v.get("videoId") and v["videoId"] not in seen:
+                seen.add(v["videoId"])
+                badges = [b.get("metadataBadgeRenderer", {}).get("label", "") for b in v.get("badges", [])]
+                live = any("LIVE" in (b or "").upper() for b in badges) or \
+                    bool(v.get("thumbnailOverlays") and "LIVE" in json.dumps(v["thumbnailOverlays"]).upper())
+                thumbs = v.get("thumbnail", {}).get("thumbnails", [])
+                viewers = _runs_text(v.get("viewCountText", {}))
+                published = _runs_text(v.get("publishedTimeText", {}))
+                length = _runs_text(v.get("lengthText", {}))
+                if "正在收看" in viewers or "watching" in viewers.lower():
+                    live = True
+                meta_parts = (["🔴直播中"] if live else []) + \
+                    [x for x in (viewers, published, "" if live else length) if x]
+                results.append({
+                    "platform": "youtube", "id": v["videoId"],
+                    "title": _runs_text(v.get("title", {})) or "（無標題）",
+                    "channel": _runs_text(v.get("ownerText", {})) or _runs_text(v.get("longBylineText", {})),
+                    "live": live, "viewers": viewers, "published": published,
+                    "length": length, "meta": "・".join(meta_parts),
+                    "viewers_count": parse_view_count(viewers),
+                    "age_minutes": -1 if live else parse_age_minutes(published),
+                    "thumbnail": thumbs[-1]["url"] if thumbs else "",
+                    "url": f"https://www.youtube.com/watch?v={v['videoId']}",
+                })
+            cir = o.get("continuationItemRenderer")
+            if isinstance(cir, dict) and not continuation:
+                token = (((cir.get("continuationEndpoint") or {}).get("continuationCommand") or {})
+                         .get("token") or "")
+                if token:
+                    continuation = token
+            for x in o.values():
+                walk(x)
+        elif isinstance(o, list):
+            for x in o:
+                walk(x)
+    walk(data or {})
+    return {"results": results, "continuation": continuation}
+
+def parse_youtube_search_page(html):
+    """搜尋結果頁：結果＋下一頁 continuation＋Innertube 金鑰/版本（下一頁用）。"""
+    data = _extract_js_json(html or "", "var ytInitialData")
+    page = parse_youtube_search_data(data) if data else {"results": [], "continuation": ""}
+    key_m = re.search(r'"INNERTUBE_API_KEY":"([^"]+)"', html or "")
+    ver_m = re.search(r'"INNERTUBE_CLIENT_VERSION":"([^"]+)"', html or "")
+    page["api_key"] = key_m.group(1) if key_m else ""
+    page["client_version"] = ver_m.group(1) if ver_m else "2.20240601.00.00"
+    return page
 
 # ---------- 元件偵測 ----------
 def find_tool(name):
@@ -1566,20 +1707,82 @@ def search_official(query, platform, live_only, sort, cfg):
              "thumbnail": i.get("thumbnail_url", ""), "url": f"https://www.twitch.tv/{i['broadcaster_login']}"}
             for i in d.get("data", [])]
 
-def do_search(query, platform, live_only, sort, cfg):
+def search_youtube_innertube(query, live_only, sort, continuation=None, api_key="", client_version=""):
+    """免金鑰 YouTube 搜尋（自寫最小 Innertube，與 Android v1.6.13 同路線，不碰 GPL）：
+    第一頁讀公開搜尋頁 ytInitialData；下一頁用 continuation 打 youtubei/v1/search。
+    失效就拋錯由呼叫端明講，不假裝結果。回傳 {results, continuation, api_key, client_version}。"""
+    if continuation:
+        if not api_key:
+            raise RuntimeError("下一頁缺少 Innertube 金鑰，請重新搜尋一次")
+        body = json.dumps({"context": {"client": {"clientName": "WEB",
+                           "clientVersion": client_version or "2.20240601.00.00",
+                           "hl": "zh-TW", "gl": "TW"}},
+                           "continuation": continuation}).encode()
+        resp = _yt_fetch("https://www.youtube.com/youtubei/v1/search"
+                         f"?key={urllib.parse.quote(api_key)}&prettyPrint=false",
+                         data=body, headers={"Content-Type": "application/json"})
+        page = parse_youtube_search_data(json.loads(resp))
+        page.update(api_key=api_key, client_version=client_version)
+    else:
+        sp = youtube_search_sp(live_only, sort)
+        url = "https://www.youtube.com/results?search_query=" + urllib.parse.quote(query)
+        if sp:
+            url += "&sp=" + urllib.parse.quote(sp)
+        page = parse_youtube_search_page(_yt_fetch(url))
+    results = page["results"]
+    if live_only:
+        live = [r for r in results if r["live"]]
+        # 只看直播篩選偶爾混入非直播：有直播結果時只留直播；全非直播就明講不假裝
+        if live:
+            results = live
+        elif results:
+            raise RuntimeError("搜尋頁有結果但都不是直播中（只看直播篩選未生效或目前無直播），"
+                               "請換關鍵字或切「全部影片」")
+    if not results:
+        raise RuntimeError("Innertube 搜尋解析不到結果（平台可能改版或擋自動化）")
+    page["results"] = sort_search_results(results, sort)
+    return page
+
+def do_search(query, platform, live_only, sort, cfg, continuation=None, api_key="", client_version=""):
     attempts = []
-    for name, fn in [("yt-dlp", lambda: (search_ytdlp(query, platform, live_only, sort), "yt-dlp")),
-                     ("無頭瀏覽器", lambda: search_headless(query, platform, live_only, sort, cfg)),
-                     ("官方 API", lambda: (search_official(query, platform, live_only, sort, cfg), "官方 API"))]:
+    if continuation:
+        # 下一頁只走免金鑰 Innertube continuation；失效明講，不退回第一頁假裝下一頁
+        if platform != "youtube":
+            return {"results": [], "engine": None, "attempts": attempts, "continuation": "",
+                    "error": "Twitch 免金鑰搜尋沒有下一頁；請換關鍵字，或在設定填 Twitch Client ID/Secret 用官方 API。"}
         try:
-            results, engine = fn()
+            page = search_youtube_innertube(query, live_only, sort, continuation,
+                                            api_key, client_version)
+            return {"results": page["results"], "engine": "免金鑰 Innertube（下一頁）",
+                    "attempts": attempts, "continuation": page["continuation"],
+                    "api_key": page["api_key"], "client_version": page["client_version"]}
+        except Exception as e:
+            return {"results": [], "engine": None, "attempts": [f"免金鑰 Innertube 下一頁：{e}"],
+                    "continuation": "",
+                    "error": "下一頁載入失敗（continuation 可能已失效）。請重新搜尋，或直接貼直播連結。"}
+    layers = []
+    if platform == "youtube":
+        layers.append(("免金鑰 Innertube", lambda: _innertube_layer(query, live_only, sort)))
+    layers += [("yt-dlp", lambda: (search_ytdlp(query, platform, live_only, sort), "yt-dlp", {})),
+               ("無頭瀏覽器", lambda: (*search_headless(query, platform, live_only, sort, cfg), {})),
+               ("官方 API", lambda: (search_official(query, platform, live_only, sort, cfg), "官方 API", {}))]
+    for name, fn in layers:
+        try:
+            results, engine, extra = fn()
             if results:
-                return {"results": results, "engine": engine, "attempts": attempts}
+                return {"results": sort_search_results(results, sort), "engine": engine,
+                        "attempts": attempts, "continuation": extra.get("continuation", ""),
+                        "api_key": extra.get("api_key", ""),
+                        "client_version": extra.get("client_version", "")}
             attempts.append(f"{name}：無結果")
         except Exception as e:
             attempts.append(f"{name}：{e}")
-    return {"results": [], "engine": None, "attempts": attempts,
-            "error": "三層搜尋都沒有結果。請看下方原因，或直接貼直播連結。"}
+    return {"results": [], "engine": None, "attempts": attempts, "continuation": "",
+            "error": "搜尋都沒有結果（各層原因如下）。請換關鍵字，或直接貼直播連結；不會顯示假結果。"}
+
+def _innertube_layer(query, live_only, sort):
+    page = search_youtube_innertube(query, live_only, sort)
+    return page["results"], "免金鑰 Innertube", page
 
 # ---------- STT / 翻譯供應商 ----------
 _fw_model = {}
@@ -2697,57 +2900,107 @@ def _find_key_values(obj, key, out=None):
             _find_key_values(x, key, out)
     return out
 
-def _continuation_of(conts):
+CHAT_KIND_LABELS = {"live": "直播中聊天", "replay": "直播存檔・聊天重播",
+                    "none": "此影片沒有聊天室", "twitch": "Twitch 直播聊天",
+                    "unknown": "聊天狀態確認中"}
+
+def _typed_continuation(conts, kind):
     for c in conts or []:
-        if not isinstance(c, dict):
-            continue
-        for kind in ("timedContinuationData", "invalidationContinuationData",
-                     "reloadContinuationData"):
-            if kind in c and isinstance(c[kind], dict) and c[kind].get("continuation"):
-                return c[kind]["continuation"], c[kind].get("timeoutMs") or 5000
+        if isinstance(c, dict) and isinstance(c.get(kind), dict) \
+                and c[kind].get("continuation"):
+            return c[kind]["continuation"], c[kind].get("timeoutMs") or 5000
     return "", 5000
 
+def _continuation_of(conts):
+    # 依類型挑選，避免重播回應誤拿 playerSeekContinuationData 當下一頁（Android v1.6.12 同邏輯）
+    for kind in ("invalidationContinuationData", "liveChatReplayContinuationData",
+                 "timedContinuationData", "reloadContinuationData"):
+        cont, timeout_ms = _typed_continuation(conts, kind)
+        if cont:
+            return cont, timeout_ms
+    return "", 5000
+
+def format_video_time(ms):
+    """影片時間戳：59:59 以內 m:ss，超過 h:mm:ss。"""
+    sec = max(0, int(ms or 0)) // 1000
+    h, m, sec = sec // 3600, (sec % 3600) // 60, sec % 60
+    return f"{h}:{m:02d}:{sec:02d}" if h else f"{m}:{sec:02d}"
+
+def count_up_to_offset(sorted_offsets, time_ms):
+    """已排序 offset 清單中 offset <= time_ms 的數量（upper bound）。"""
+    lo, hi = 0, len(sorted_offsets or [])
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if 0 <= sorted_offsets[mid] <= time_ms:
+            lo = mid + 1
+        else:
+            hi = mid
+    return lo
+
+def is_seek_jump(prev_ms, now_ms, threshold_ms=10000):
+    """播放進度跳動判定：差超過門檻視為 seek（暫停時時間不動、正常播放約 1 秒/秒）。"""
+    return prev_ms is not None and prev_ms >= 0 and now_ms is not None \
+        and now_ms >= 0 and abs(now_ms - prev_ms) > threshold_ms
+
 def youtube_chat_bootstrap(html, video_id=""):
-    """從 watch 頁面取 Innertube 金鑰/版本與聊天 initial continuation。
-    讀不到時依頁面狀態白話說明（會員限定/私人/非直播/聊天關閉），不繞限制。"""
+    """從 watch 頁面取 Innertube 金鑰/版本與聊天 initial continuation，並判三狀態：
+    live 直播中聊天／replay 已結束存檔聊天重播（liveChatRenderer.isReplay）／
+    none 一般影片無聊天室（或存檔無公開重播）。會員/私人/機器人確認仍拋
+    ChatSourceError 白話明講，不繞限制；none 不拋錯，回 kind=none 讓介面明示。"""
     html = html or ""
     key_m = re.search(r'"INNERTUBE_API_KEY":"([^"]+)"', html)
     ver_m = re.search(r'"INNERTUBE_CLIENT_VERSION":"([^"]+)"', html)
     if not key_m:
         raise ChatSourceError("讀不到 YouTube 頁面資訊（可能被平台限制或網路問題）。"
-                              "下一步：確認連結是公開直播，稍後重試。")
+                              "下一步：確認連結是公開直播或公開存檔，稍後重試。")
     data = _extract_js_json(html, "var ytInitialData")
     renderers = _find_key_values(data, "liveChatRenderer") if data else []
-    cont, timeout_ms = "", 5000
+    cont, timeout_ms, is_replay, initial = "", 5000, False, []
     for r in renderers:
         if isinstance(r, dict):
-            cont, timeout_ms = _continuation_of(r.get("continuations"))
-            if cont:
+            c, t = _continuation_of(r.get("continuations"))
+            if c:
+                cont, timeout_ms = c, t
+                is_replay = bool(r.get("isReplay"))
+                initial = parse_youtube_chat_actions(r.get("actions") or [])
                 break
-    if not cont:
-        player = _extract_js_json(html, "var ytInitialPlayerResponse") or {}
-        status = ((player.get("playabilityStatus") or {}).get("status") or "")
-        reason = ((player.get("playabilityStatus") or {}).get("reason") or "")
-        details = player.get("videoDetails") or {}
-        low = (reason + " " + status).lower()
-        if "member" in low or "會員" in reason:
-            raise ChatSourceError("這場直播是會員限定，公開方式讀不到聊天室。"
-                                  "本程式不登入、不繞會員限制；請換公開直播。")
-        if "not a bot" in low or "機器人" in reason:
-            raise ChatSourceError("YouTube 要求登入確認不是機器人（自動化存取限制），"
-                                  "公開聊天暫時讀不到。本程式不自動化登入繞過；"
-                                  "下一步：稍後重試，或換一場公開直播。")
-        if status == "LOGIN_REQUIRED" or "private" in low or "私人" in reason:
-            raise ChatSourceError("這支影片是私人或需要登入，公開方式讀不到聊天室。"
-                                  "本程式不自動化登入；請換公開直播。")
-        if not details.get("isLive"):
-            raise ChatSourceError("這支影片目前不是直播中（已結束或一般影片），沒有即時聊天室。"
-                                  "下一步：貼正在直播中的公開連結。")
+    player = _extract_js_json(html, "var ytInitialPlayerResponse") or {}
+    details = player.get("videoDetails") or {}
+    base = {"api_key": key_m.group(1),
+            "client_version": ver_m.group(1) if ver_m else "2.20240601.00.00",
+            "continuation": cont, "timeout_ms": timeout_ms, "video_id": video_id,
+            "is_replay": is_replay, "initial_messages": initial,
+            "title": details.get("title") or "",
+            "length_seconds": int(details.get("lengthSeconds") or 0)
+            if str(details.get("lengthSeconds") or "").isdigit() else 0}
+    if cont:
+        base["kind"] = "replay" if is_replay else "live"
+        return base
+    status = ((player.get("playabilityStatus") or {}).get("status") or "")
+    reason = ((player.get("playabilityStatus") or {}).get("reason") or "")
+    low = (reason + " " + status).lower()
+    if "member" in low or "會員" in reason:
+        raise ChatSourceError("這場直播是會員限定，公開方式讀不到聊天室。"
+                              "本程式不登入、不繞會員限制；請換公開直播或公開存檔。")
+    if "not a bot" in low or "機器人" in reason:
+        raise ChatSourceError("YouTube 要求登入確認不是機器人（自動化存取限制），"
+                              "公開聊天暫時讀不到。本程式不自動化登入繞過；"
+                              "下一步：稍後重試，或換一場公開直播。")
+    if status == "LOGIN_REQUIRED" or "private" in low or "私人" in reason:
+        raise ChatSourceError("這支影片是私人或需要登入，公開方式讀不到聊天室。"
+                              "本程式不自動化登入；請換公開直播或公開存檔。")
+    if details.get("isLive"):
         raise ChatSourceError("直播中但讀不到公開聊天室（聊天可能已關閉或僅限會員）。"
                               "本程式不繞限制；請確認聊天室在 YouTube 頁面上公開可見後重試。")
-    return {"api_key": key_m.group(1),
-            "client_version": ver_m.group(1) if ver_m else "2.20240601.00.00",
-            "continuation": cont, "timeout_ms": timeout_ms, "video_id": video_id}
+    base["kind"] = "none"
+    if details.get("isLiveContent"):
+        base["none_reason"] = ("這是已結束的直播存檔，但沒有公開聊天重播"
+                               "（主播可能未開啟聊天重播，或聊天已關閉）。"
+                               "下一步：換一支有聊天重播的存檔，或貼直播中的連結。")
+    else:
+        base["none_reason"] = ("這是一般影片，沒有聊天室。"
+                               "下一步：貼直播中的連結，或已結束但有聊天重播的直播存檔。")
+    return base
 
 _YT_HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                              "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
@@ -2816,16 +3069,32 @@ def _yt_renderer_message(renderer_name, r):
     return {"id": r.get("id") or "", "platform": "youtube",
             "author": ((r.get("authorName") or {}).get("simpleText") or ""),
             "text": text, "emotes": emotes, "ts": ts or time.time(),
-            "kind": kind, "priority": priority}
+            "kind": kind, "priority": priority, "video_offset_ms": -1}
 
-def parse_youtube_live_chat(data):
-    """解析 get_live_chat 回應：回傳 (訊息清單, 下一個 continuation, timeout_ms)。"""
-    lc = ((data or {}).get("continuationContents") or {}).get("liveChatContinuation") or {}
+def _parse_offset_ms(v):
+    try:
+        return int(str(v).strip())
+    except (TypeError, ValueError):
+        return -1
+
+def parse_youtube_chat_actions(actions):
+    """解析 chat actions：一般/Super Chat/會員/置頂，加上重播的
+    replayChatItemAction（videoOffsetTimeMsec 對齊影片時間）與 replaceChatItemAction。"""
     messages = []
-    for action in lc.get("actions") or []:
+    for action in actions or []:
         if not isinstance(action, dict):
             continue
+        replay = action.get("replayChatItemAction")
+        if isinstance(replay, dict):
+            offset = _parse_offset_ms(replay.get("videoOffsetTimeMsec"))
+            for msg in parse_youtube_chat_actions(replay.get("actions") or []):
+                if msg.get("video_offset_ms", -1) < 0:
+                    msg["video_offset_ms"] = offset
+                messages.append(msg)
+            continue
         item = ((action.get("addChatItemAction") or {}).get("item") or {})
+        if not item:
+            item = ((action.get("replaceChatItemAction") or {}).get("replacementItem") or {})
         for name, renderer in item.items():
             msg = _yt_renderer_message(name, renderer)
             if msg:
@@ -2837,17 +3106,45 @@ def parse_youtube_live_chat(data):
             if msg:
                 msg.update(kind="pinned", priority=True)
                 messages.append(msg)
+    return messages
+
+def parse_youtube_chat_response(data):
+    """get_live_chat / get_live_chat_replay 回應：
+    {messages, next_continuation, seek_continuation, timeout_ms}。
+    seek_continuation＝playerSeekContinuationData，搭配 playerOffsetMs 跳窗。"""
+    lc = ((data or {}).get("continuationContents") or {}).get("liveChatContinuation") or {}
     cont, timeout_ms = _continuation_of(lc.get("continuations"))
-    return messages, cont, timeout_ms
+    seek_cont, _ = _typed_continuation(lc.get("continuations"),
+                                       "playerSeekContinuationData")
+    return {"messages": parse_youtube_chat_actions(lc.get("actions") or []),
+            "next_continuation": cont, "seek_continuation": seek_cont,
+            "timeout_ms": timeout_ms}
+
+def parse_youtube_live_chat(data):
+    """解析 get_live_chat 回應：回傳 (訊息清單, 下一個 continuation, timeout_ms)。"""
+    r = parse_youtube_chat_response(data)
+    return r["messages"], r["next_continuation"], r["timeout_ms"]
+
+def _yt_chat_post(boot, endpoint, continuation, player_offset_ms=None):
+    body = {"context": {"client": {"clientName": "WEB",
+                    "clientVersion": boot["client_version"], "hl": "en", "gl": "US"}},
+            "continuation": continuation}
+    if player_offset_ms is not None:
+        body["currentPlayerState"] = {"playerOffsetMs": str(int(player_offset_ms))}
+    resp = _yt_fetch(f"https://www.youtube.com/youtubei/v1/live_chat/{endpoint}"
+                     f"?key={urllib.parse.quote(boot['api_key'])}&prettyPrint=false",
+                     data=json.dumps(body).encode(),
+                     headers={"Content-Type": "application/json"})
+    return json.loads(resp)
 
 def youtube_live_chat_poll(boot, continuation):
-    body = json.dumps({"context": {"client": {"clientName": "WEB",
-                       "clientVersion": boot["client_version"], "hl": "en", "gl": "US"}},
-                       "continuation": continuation}).encode()
-    resp = _yt_fetch("https://www.youtube.com/youtubei/v1/live_chat/get_live_chat"
-                     f"?key={urllib.parse.quote(boot['api_key'])}&prettyPrint=false",
-                     data=body, headers={"Content-Type": "application/json"})
-    return json.loads(resp)
+    return _yt_chat_post(boot, "get_live_chat", continuation)
+
+def youtube_live_chat_replay_poll(boot, continuation, player_offset_ms=0):
+    """聊天重播逐頁/跳窗：live_chat_replay continuation +
+    currentPlayerState.playerOffsetMs 對齊播放位置（seek 時用 seek continuation）。"""
+    return _yt_chat_post(boot, "get_live_chat_replay", continuation,
+                         player_offset_ms=max(0, int(player_offset_ms or 0)))
 
 def twitch_channel_from_url(url):
     p = urllib.parse.urlparse(url or "")
@@ -2936,7 +3233,9 @@ class ChatPipeline:
     QUEUE_CAP = 40
     BATCH_SIZE = 8
     MERGE_WINDOW = 120.0
-    MAX_LINES = 500
+    MAX_LINES = 2000
+    REPLAY_STORE_CAP = 30000
+    REPLAY_EMIT_CAP = 80  # 跟隨模式一次補發上限（優先訊息除外），其餘計抽樣丟棄
     def __init__(self):
         self.lock = threading.Lock()
         self.running = False; self.paused = False
@@ -2952,13 +3251,29 @@ class ChatPipeline:
         self.stop_event = threading.Event()
         self.translate_fn = None  # 測試注入；正式走 translate_with_fallback
         self._source_thread = None; self._worker_thread = None
+        # v1.6.1 三狀態與聊天重播
+        self.chat_kind = "unknown"  # live/replay/none/twitch/unknown
+        self.replay_mode = "follow"  # follow 跟隨播放 / browse 全部載入瀏覽
+        self.player_offset_ms = 0
+        self._prev_offset_ms = -1
+        self.replay_store = []       # 已載入重播訊息（依 offset 排序）
+        self._replay_seen = set()
+        self._replay_emitted = set()  # 已發出 store index 對應 id/序號
+        self._replay_emit_seq = 0
+        self.replay_loaded_up_to_ms = -1
+        self.replay_complete = False
+        self.replay_seek_cont = ""
+        self._replay_seek_request = None  # 待跳窗 offset_ms
+        self.epoch = 0  # seek/重開時遞增，客戶端看到變化就清空重讀
+        self.video_title = ""; self.length_seconds = 0
     # -- 生命週期 --
-    def start(self, url, cfg):
+    def start(self, url, cfg, offset_ms=0, replay_mode=None):
         platform = detect_platform(url or "")
         if platform == "youtube" and not youtube_id(url):
             raise ChatSourceError("YouTube 連結裡找不到影片 ID。下一步：貼 watch／live 連結。")
         if platform == "twitch" and not twitch_channel_from_url(url):
-            raise ChatSourceError("Twitch 連結裡找不到頻道名稱。下一步：貼 twitch.tv/頻道 連結。")
+            raise ChatSourceError("Twitch 連結裡找不到頻道名稱（VOD 存檔聊天重播目前不支援）。"
+                                  "下一步：貼 twitch.tv/頻道 直播連結。")
         if platform not in ("youtube", "twitch"):
             raise ChatSourceError("聊天室翻譯目前支援 YouTube 與 Twitch 公開直播。"
                                   "HLS／其他平台沒有公開聊天來源可讀；請貼 YouTube 或 Twitch 連結。")
@@ -2976,6 +3291,21 @@ class ChatPipeline:
             self.seen_ids = {}; self.pending = []; self.recv_times = []
             self.stats = {k: 0 for k in self.stats}
             self.stop_event = threading.Event()
+            self.chat_kind = "twitch" if platform == "twitch" else "unknown"
+            self.replay_mode = replay_mode if replay_mode in ("follow", "browse") \
+                else (cfg.get("chat_replay_mode") if (cfg or {}).get("chat_replay_mode")
+                      in ("follow", "browse") else "follow")
+            try:
+                self.player_offset_ms = max(0, int(offset_ms or 0))
+            except (TypeError, ValueError):
+                self.player_offset_ms = 0
+            self._prev_offset_ms = self.player_offset_ms
+            self.replay_store = []; self._replay_seen = set()
+            self._replay_emitted = set(); self._replay_emit_seq = 0
+            self.replay_loaded_up_to_ms = -1; self.replay_complete = False
+            self.replay_seek_cont = ""; self._replay_seek_request = None
+            self.epoch += 1
+            self.video_title = ""; self.length_seconds = 0
             session = self.session
         self._worker_thread = threading.Thread(target=self._worker_loop, daemon=True)
         self._worker_thread.start()
@@ -3027,10 +3357,23 @@ class ChatPipeline:
                     for k in list(self.seen_ids)[:1000]:
                         self.seen_ids.pop(k, None)
             merge_key = re.sub(r"\s+", " ", text.lower())
+            offset_ms = msg.get("video_offset_ms", -1)
+            try:
+                offset_ms = int(offset_ms)
+            except (TypeError, ValueError):
+                offset_ms = -1
             for line in reversed(self.lines[-100:]):
-                if line["_merge_key"] == merge_key and now - line["ts"] <= self.MERGE_WINDOW:
+                if line["_merge_key"] != merge_key:
+                    continue
+                # 重播以影片時間軸判合併窗；直播以牆鐘時間
+                if offset_ms >= 0 and line.get("video_offset_ms", -1) >= 0:
+                    within = abs(offset_ms - line["video_offset_ms"]) <= self.MERGE_WINDOW * 1000
+                else:
+                    within = now - line["ts"] <= self.MERGE_WINDOW
+                if within:
                     line["repeat_count"] += 1
-                    line["ts"] = now
+                    if offset_ms < 0:
+                        line["ts"] = now
                     self.rev += 1; line["rev"] = self.rev
                     self.stats["merged"] += 1
                     return line
@@ -3046,6 +3389,11 @@ class ChatPipeline:
                     "priority": bool(msg.get("priority")),
                     "repeat_count": 1, "emotes": msg.get("emotes") or [],
                     "status": "pending", "note": decision["reason"],
+                    "video_offset_ms": offset_ms,
+                    "offset_label": format_video_time(offset_ms) if offset_ms >= 0 else "",
+                    "time_label": (format_video_time(offset_ms) if offset_ms >= 0
+                                   else time.strftime("%H:%M:%S",
+                                                      time.localtime(msg.get("ts") or now))),
                     "_merge_key": merge_key}
             self.index_seq += 1
             if decision["converted"]:
@@ -3087,6 +3435,87 @@ class ChatPipeline:
                     line["status"] = "deleted"
                     line["note"] = "已被版主刪除"
                     self.rev += 1; line["rev"] = self.rev
+    # -- 聊天重播：載入 store、跟隨發出、seek 跳窗 --
+    def replay_add(self, messages):
+        """把一頁重播訊息放進 store（去重、依 offset 排序）。回傳新增數。"""
+        added = 0
+        with self.lock:
+            for msg in messages or []:
+                key = msg.get("id") or f"{msg.get('video_offset_ms')}|{msg.get('author')}|{msg.get('text')}"
+                if key in self._replay_seen:
+                    continue
+                self._replay_seen.add(key)
+                msg = dict(msg); msg["_store_key"] = key
+                self.replay_store.append(msg)
+                added += 1
+            if added:
+                self.replay_store.sort(key=lambda m: (m.get("video_offset_ms", -1),
+                                                      m.get("ts") or 0))
+                if len(self.replay_store) > self.REPLAY_STORE_CAP:
+                    self.replay_store = self.replay_store[-self.REPLAY_STORE_CAP:]
+                offsets = [m.get("video_offset_ms", -1) for m in self.replay_store]
+                self.replay_loaded_up_to_ms = max(offsets) if offsets else -1
+        if added and self.replay_mode == "browse":
+            self._replay_emit()
+        return added
+    def _replay_emit(self):
+        """依模式發出：browse 全部已載入；follow 只發 offset <= 播放位置。
+        一次補發太多（seek/快轉）時保留優先訊息＋最新 REPLAY_EMIT_CAP 則，
+        其餘計入抽樣丟棄明示，不讓翻譯佇列被歷史訊息淹沒。"""
+        with self.lock:
+            limit = None if self.replay_mode == "browse" else self.player_offset_ms
+            todo = [m for m in self.replay_store
+                    if m["_store_key"] not in self._replay_emitted
+                    and (limit is None or 0 <= m.get("video_offset_ms", -1) <= limit)]
+            if self.replay_mode == "follow" and len(todo) > self.REPLAY_EMIT_CAP:
+                keep = [m for m in todo if m.get("priority")]
+                rest = [m for m in todo if not m.get("priority")]
+                keep += rest[-(self.REPLAY_EMIT_CAP - min(len(keep), self.REPLAY_EMIT_CAP)):] \
+                    if len(keep) < self.REPLAY_EMIT_CAP else []
+                keep_ids = {id(m) for m in keep}
+                dropped = [m for m in todo if id(m) not in keep_ids]
+                for m in dropped:
+                    self._replay_emitted.add(m["_store_key"])
+                self.stats["received"] += len(dropped)
+                self.stats["dropped"] += len(dropped)
+                todo = sorted(keep, key=lambda m: m.get("video_offset_ms", -1))
+            for m in todo:
+                self._replay_emitted.add(m["_store_key"])
+        for m in todo:
+            self.ingest({k: v for k, v in m.items() if not k.startswith("_")})
+        return len(todo)
+    def set_position(self, offset_ms, mode=None):
+        """播放位置回報（本機 UI / 空間/App/插件）：更新跟隨位置；
+        seek 跳動時清空已顯示、要求載入執行緒用 seek continuation 跳窗，
+        再依新位置重發附近訊息。回傳 snapshot 摘要 dict。"""
+        try:
+            offset_ms = max(0, int(offset_ms or 0))
+        except (TypeError, ValueError):
+            raise ChatSourceError("offset_ms 必須是整數毫秒")
+        seek = False
+        with self.lock:
+            if mode in ("follow", "browse") and mode != self.replay_mode:
+                self.replay_mode = mode
+                if mode == "browse":
+                    seek = False
+            prev = self._prev_offset_ms
+            self.player_offset_ms = offset_ms
+            if self.chat_kind == "replay" and self.replay_mode == "follow" \
+                    and is_seek_jump(prev, offset_ms):
+                seek = True
+                self.lines = []; self.pending = []; self.seen_ids = {}
+                self._replay_emitted = set()
+                self.epoch += 1; self.rev += 1
+                # store 沒涵蓋新位置附近時，請載入執行緒跳窗抓該段
+                near = any(abs((m.get("video_offset_ms", -1)) - offset_ms) <= 120000
+                           for m in self.replay_store)
+                if not near and not self.replay_complete:
+                    self._replay_seek_request = offset_ms
+            self._prev_offset_ms = offset_ms
+        if self.chat_kind == "replay":
+            self._replay_emit()
+        return {"offset_ms": offset_ms, "mode": self.replay_mode,
+                "seek": seek, "epoch": self.epoch, "chat_kind": self.chat_kind}
     # -- 翻譯 worker --
     def _translate_one(self, text, cfg):
         if self.translate_fn:
@@ -3182,7 +3611,21 @@ class ChatPipeline:
                     continue
                 self._fail(f"連不上 YouTube 聊天室：{e}。下一步：確認網路後重新開啟聊天室翻譯。")
                 return
-        self._set_state("已連線", next_step="聊天翻譯中；Super Chat／會員／置頂／版主訊息優先翻譯。")
+        with self.lock:
+            self.chat_kind = boot.get("kind") or "live"
+            self.video_title = boot.get("title") or ""
+            self.length_seconds = boot.get("length_seconds") or 0
+        if boot.get("kind") == "none":
+            # 三狀態之三：一般影片無聊天室／存檔無公開重播，白話明示不假裝等待
+            self.running = False
+            self.stop_event.set()
+            self._set_state(CHAT_KIND_LABELS["none"],
+                            next_step=boot.get("none_reason") or "此影片沒有聊天室。")
+            return
+        if boot.get("kind") == "replay":
+            return self._run_youtube_replay(boot)
+        self._set_state("已連線（直播中聊天）",
+                        next_step="聊天翻譯中；Super Chat／會員／置頂／版主訊息優先翻譯。")
         cont, retries, first_poll = boot["continuation"], 0, True
         while self.running and not self.stop_event.is_set():
             try:
@@ -3213,6 +3656,49 @@ class ChatPipeline:
                 return
             cont = next_cont
             self.stop_event.wait(max(1.0, min((timeout_ms or 5000) / 1000, 6.0)))
+    def _run_youtube_replay(self, boot):
+        """已結束存檔聊天重播：逐頁載入 store，跟隨模式依播放位置發出、
+        瀏覽模式全部發出；seek 時用 playerSeekContinuationData 跳到該段。"""
+        self._set_state("已連線（直播存檔・聊天重播）",
+                        next_step="重播跟隨播放進度顯示；可切「全部載入瀏覽」一次看已載入的全部。")
+        if boot.get("initial_messages"):
+            self.replay_add(boot["initial_messages"])
+        cont, retries = boot["continuation"], 0
+        while self.running and not self.stop_event.is_set():
+            with self.lock:
+                seek_req, seek_cont = self._replay_seek_request, self.replay_seek_cont
+                offset = self.player_offset_ms
+            use_cont, use_offset = cont, offset
+            if seek_req is not None and seek_cont:
+                use_cont, use_offset = seek_cont, seek_req
+            try:
+                data = youtube_live_chat_replay_poll(boot, use_cont, use_offset)
+                parsed = parse_youtube_chat_response(data)
+                retries = 0
+            except Exception as e:
+                retries += 1
+                if retries >= 3:
+                    self._fail(f"聊天重播載入中斷：{e}。下一步：重新開啟聊天室翻譯；"
+                               "已載入的部分仍可瀏覽。")
+                    return
+                self.stop_event.wait(min(2 * retries, 6))
+                continue
+            with self.lock:
+                if parsed["seek_continuation"]:
+                    self.replay_seek_cont = parsed["seek_continuation"]
+                if seek_req is not None:
+                    self._replay_seek_request = None
+            self.replay_add(parsed["messages"])
+            if self.replay_mode == "follow":
+                self._replay_emit()
+            cont = parsed["next_continuation"]
+            if not cont:
+                with self.lock:
+                    self.replay_complete = True
+                self._set_state("聊天重播已全部載入",
+                                next_step="跟隨模式會依播放進度顯示；也可切「全部載入瀏覽」。")
+                return
+            self.stop_event.wait(0.3)
     # -- 來源：Twitch --
     def _run_twitch(self):
         channel = self.channel
@@ -3292,7 +3778,8 @@ class ChatPipeline:
             stats = dict(self.stats)
             stats.update(msgs_per_minute=per_min, queue_len=len(self.pending),
                          queue_cap=self.QUEUE_CAP)
-            plain = (f"聊天室：{source_label}"
+            kind_label = CHAT_KIND_LABELS.get(self.chat_kind, CHAT_KIND_LABELS["unknown"])
+            plain = (f"聊天室：{source_label}｜{kind_label}"
                      + (f"（{self.channel}）" if self.channel else "")
                      + f"｜{self.status}｜每分鐘約 {per_min} 則｜抽樣丟棄 {stats['dropped']} 則"
                      + (f"｜錯誤：{self.error}" if self.error else "")
@@ -3309,6 +3796,24 @@ class ChatPipeline:
                     "provider_available": provider_ok,
                     "provider_note": "" if provider_ok else
                         "尚未設定翻譯供應商，聊天只顯示原文。" + TRANSLATE_SETUP_HINT,
+                    "chat_kind": self.chat_kind, "chat_kind_label": kind_label,
+                    "epoch": self.epoch, "video_title": self.video_title,
+                    "length_seconds": self.length_seconds,
+                    "official_url": self.url,
+                    "replay": {"mode": self.replay_mode,
+                               "player_offset_ms": self.player_offset_ms,
+                               "player_offset_label": format_video_time(self.player_offset_ms),
+                               "loaded_count": len(self.replay_store),
+                               "loaded_up_to_ms": self.replay_loaded_up_to_ms,
+                               "loaded_up_to_label": format_video_time(
+                                   self.replay_loaded_up_to_ms)
+                               if self.replay_loaded_up_to_ms >= 0 else "",
+                               "complete": self.replay_complete,
+                               "seek_available": bool(self.replay_seek_cont)},
+                    "send": {"copy": True, "copy_and_open_official": True,
+                             "login_send": False,
+                             "login_send_note": "登入發言本版未內建（不內建共用 Client ID）；"
+                                                "請用複製譯文貼到官方平台，或用瀏覽器插件發言。"},
                     "stats": stats, "next": self.rev}
     def messages_since(self, cursor):
         with self.lock:
@@ -3319,7 +3824,12 @@ class ChatPipeline:
                     lines.append({k: v for k, v in line.items()
                                   if not k.startswith("_")})
             lines.sort(key=lambda l: l["index"])
-            return {"lines": lines, "next": self.rev, "reset": reset}
+            return {"lines": lines, "next": self.rev, "reset": reset,
+                    "epoch": self.epoch, "chat_kind": self.chat_kind,
+                    "chat_kind_label": CHAT_KIND_LABELS.get(
+                        self.chat_kind, CHAT_KIND_LABELS["unknown"]),
+                    "player_offset_ms": self.player_offset_ms,
+                    "replay_mode": self.replay_mode}
 
 CHAT = ChatPipeline()
 
@@ -3361,13 +3871,26 @@ button{min-height:52px;touch-action:manipulation}
 details.card summary{cursor:pointer;font-size:16px;padding:6px 0;min-height:44px}
 textarea{font-size:17px}select,input{min-height:50px}
 .recording{background:#c0392b!important}
-#chatList{max-height:440px;overflow-y:auto}
-.chatmsg{padding:8px 0;border-bottom:1px solid #2a3752;word-break:break-word}
+#chatList{max-height:440px;overflow-y:auto;font-size:15px}
+.chatmsg{padding:8px 6px;border-bottom:1px solid #2a3752;word-break:break-word;border-radius:6px}
+.chatmsg.priority{background:rgba(255,183,71,.13);border-left:4px solid #ffb747}
+.chatmsg .meta{font-size:.82em;color:var(--mut);margin-bottom:2px}
 .chatmsg .author{color:#8fc3ff;font-weight:600}
+.chatmsg .ctime{color:#7d90ad;margin-right:6px;font-variant-numeric:tabular-nums}
 .chatmsg .langtag{background:#2a3752;border-radius:6px;padding:1px 6px;font-size:12px;color:#cfe3ff}
 .chatmsg .pri{background:#7a4b00;border-radius:6px;padding:1px 6px;font-size:12px;color:#ffd98a}
-.chatmsg .orig{color:var(--mut);font-size:14px}
+.chatmsg .orig{color:var(--mut);font-size:.9em;margin-top:2px}
+.chatmsg .pending{color:#ffd98a;font-size:.85em}
 .chatmsg .repeat{color:#ffd98a;font-size:13px}
+#chatEmpty{padding:14px;background:#111827;border-radius:10px}
+#chatOverlay{position:absolute;top:8px;right:8px;bottom:72px;width:min(38%,340px);
+ background:rgba(8,12,20,.85);border-radius:12px;padding:10px;overflow:hidden;
+ pointer-events:none;display:none;z-index:4;font-size:14px;line-height:1.4}
+#chatOverlay .chatmsg{border-bottom:1px solid rgba(255,255,255,.14);padding:5px 2px}
+#playerWrap.overlay-on #subtitle{right:41%}
+#playerWrap:fullscreen{aspect-ratio:auto;width:100%;height:100%}
+.histchip{display:inline-block;background:#2a3752;border-radius:999px;padding:4px 10px;margin:2px;cursor:pointer}
+.sendcard{background:#111827;border-radius:10px;padding:10px;margin:8px 0}
 @media(max-width:640px){.row{flex-wrap:wrap}.row>*{flex:1 1 140px}main{padding:0 10px 40px}}
 </style></head><body>
 <header><h1>愛翻譯（AI 翻譯）</h1><div class="sub">本地版 v__VERSION__ · 四個功能（影片含聊天室翻譯）：影片即時翻譯、對話翻譯、語音翻譯、畫面/截圖/文字翻譯。本地版不能直連 Muse 內建模型，也沒有內建 OCR；需本地或雲端模型（設定頁），未設定會就地告訴你下一步。</div></header>
@@ -3399,7 +3922,9 @@ textarea{font-size:17px}select,input{min-height:50px}
    </div>
    <button style="width:100%" onclick="doSearch()">搜尋（免金鑰優先）</button>
    <div id="searchMsg" class="mut"></div><div id="results"></div>
-   <div class="mut">搜尋歷史：<span id="searchHist"></span></div>
+   <button class="ghost hidden" id="searchNextBtn" style="width:100%" onclick="searchNextPage()">載入下一頁</button>
+   <div class="mut">搜尋歷史（點一下重新搜尋）：<span id="searchHist"></span></div>
+   <p class="mut">點結果會直接播放並自動連聊天：直播中連即時聊天、已結束存檔連聊天重播、一般影片會明講沒有聊天室。</p>
   </div>
   <div id="panePaste" class="hidden">
    <input id="url" placeholder="貼上 YouTube / Twitch 直播連結或 HLS .m3u8">
@@ -3416,7 +3941,13 @@ textarea{font-size:17px}select,input{min-height:50px}
  </div>
  <div class="card">
   <div id="playerWrap"><div id="player" style="display:grid;place-items:center;height:100%" class="mut">尚未載入直播</div>
+  <div id="chatOverlay" aria-label="全螢幕聊天疊加"></div>
   <div id="subtitle"><span id="subText">字幕會顯示在這裡</span></div></div>
+  <div class="row" style="margin-top:8px">
+   <button class="ghost" onclick="togglePlayerFullscreen()">⛶ 全螢幕＋聊天疊加</button>
+   <button class="ghost" id="overlayToggleBtn" onclick="toggleChatOverlay()">聊天疊加：關</button>
+  </div>
+  <p class="mut">全螢幕請用上方按鈕（整個播放區全螢幕，聊天疊加才看得到）；用 YouTube 播放器內的全螢幕按鈕時，疊加層在跨來源 iframe 外面、無法顯示。疊加層不擋播放器控制（點擊穿透），字幕會縮寬避開，退出全螢幕自動還原。</p>
   <div class="row" style="margin-top:10px">
    <div><label>目標語言</label><select id="targetLang"></select></div>
    <div><label>模式</label><select id="mode"><option value="fast">快速</option><option value="accurate">準確</option></select></div>
@@ -3429,26 +3960,80 @@ textarea{font-size:17px}select,input{min-height:50px}
   <div id="providerInfo" class="mut"></div>
  </div>
  <div class="card" id="chatCard">
-  <h3>聊天室翻譯（YouTube／Twitch 公開直播）</h3>
-  <p class="mut">貼上或搜尋點選直播連結後開啟：電腦直接讀公開聊天（免登入、免金鑰），
-  每則先偵測語系，已是目標語言只顯示原文、其他語系才翻。會員限定／私人／聊天關閉讀不到，不繞限制。
-  Twitch 置頂訊息不經匿名 IRC 傳送，無法顯示置頂標記。</p>
+  <h3>聊天室翻譯（YouTube／Twitch 公開直播與直播存檔重播）</h3>
+  <p class="mut">貼上或搜尋點選連結後開啟：電腦直接讀公開聊天（免登入、免金鑰），
+  每則先偵測語系，已是目標語言只顯示原文、其他語系才翻。三種狀態會明示：
+  <b>直播中聊天</b>／<b>直播存檔・聊天重播</b>（跟隨播放進度）／<b>此影片沒有聊天室</b>。
+  會員限定／私人／聊天關閉讀不到，不繞限制。Twitch 置頂訊息不經匿名 IRC 傳送，無法顯示置頂標記。</p>
   <button id="chatToggleBtn" class="bigbtn" onclick="toggleChat()">開啟聊天室翻譯</button>
   <div id="chatStatus" class="mut" style="margin:8px 0">聊天室：未連接。貼 YouTube／Twitch 連結後開啟。</div>
   <div class="row">
    <button class="ghost" id="chatPauseBtn" onclick="toggleChatPause()">暫停接收</button>
    <div><label>顯示方式</label><select id="chatOnlyTranslated" onchange="chatDisplayChanged()">
     <option value="0">原文＋譯文雙行</option><option value="1">只看譯文</option></select></div>
+   <button class="ghost hidden" id="chatBackBtn" onclick="chatBackToLatest()">回最新</button>
   </div>
-  <div class="row">
-   <div><label>翻譯範圍</label><select id="chatMode" onchange="chatSettingsChanged()">
-    <option value="auto">自動：只翻非目標語系（預設）</option>
-    <option value="selected">只翻選定語系</option>
-    <option value="all">全翻</option></select></div>
-   <div><label>選定語系（逗號分隔，例 ja,en,ko）</label>
-    <input id="chatLangs" onchange="chatSettingsChanged()"></div>
+  <div id="replayBar" class="hidden">
+   <div class="row">
+    <button class="ghost" id="replayFollowBtn" onclick="setReplayMode('follow')">跟隨播放進度</button>
+    <button class="ghost" id="replayBrowseBtn" onclick="setReplayMode('browse')">全部載入瀏覽</button>
+   </div>
+   <div id="replayInfo" class="mut">聊天重播載入中…</div>
+   <div class="row">
+    <div><label>手動同步位置（秒，播放器時間讀不到時用）</label>
+    <input id="replayPosSec" type="number" min="0" step="1" placeholder="例如 3600"></div>
+    <button class="ghost" onclick="manualReplayPosition()">同步到這個位置</button>
+   </div>
   </div>
-  <div id="chatList"><div class="mut">聊天訊息會顯示在這裡（原文＋譯文、語系標籤、刷屏合併 ×N）。</div></div>
+  <div id="chatList" onscroll="chatListScrolled()">
+   <div id="chatEmpty" class="mut">還沒有聊天訊息。下一步：貼上直播或直播存檔連結，按「開啟聊天室翻譯」；
+   若是一般影片會明講沒有聊天室，不會一直空白等待。</div>
+  </div>
+  <details><summary>聊天設定（翻譯範圍／字體／面板／疊加）</summary>
+   <div class="row">
+    <div><label>翻譯範圍</label><select id="chatMode" onchange="chatSettingsChanged()">
+     <option value="auto">自動：只翻非目標語系（預設）</option>
+     <option value="selected">只翻選定語系</option>
+     <option value="all">全翻</option></select></div>
+    <div><label>選定語系（逗號分隔，例 ja,en,ko）</label>
+     <input id="chatLangs" onchange="chatSettingsChanged()"></div>
+   </div>
+   <div class="row">
+    <div><label>聊天字體大小</label><input id="chatFontSize" type="number" min="12" max="24" onchange="chatUiSettingsChanged()"></div>
+    <div><label>面板高度</label><select id="chatPanelHeight" onchange="chatUiSettingsChanged()">
+     <option value="260">小</option><option value="440">中</option>
+     <option value="640">大</option><option value="0">收合（只看狀態）</option></select></div>
+   </div>
+   <div class="row">
+    <div><label>全螢幕聊天疊加</label><select id="chatOverlayEnabled" onchange="chatUiSettingsChanged()">
+     <option value="0">關</option><option value="1">開</option></select></div>
+    <div><label>疊加透明度（0.2–1）</label><input id="chatOverlayOpacity" type="number" min="0.2" max="1" step="0.05" onchange="chatUiSettingsChanged()"></div>
+    <div><label>疊加字體大小</label><input id="chatOverlayFontSize" type="number" min="11" max="22" onchange="chatUiSettingsChanged()"></div>
+   </div>
+  </details>
+  <details><summary>發言（把你的話翻好送進聊天室）</summary>
+   <p class="mut">三條路分清楚：<b>①複製譯文</b>（免登入，自己貼到官方聊天室）；
+   <b>②複製並開啟官方平台</b>（免登入，複製後開新分頁到該直播，貼上送出）為預設主要方式；
+   <b>③登入發言</b>：本版未內建（不內建共用 Client ID、也不自動化登入），
+   需要直接在這裡發言請用瀏覽器插件，或先用①②複製貼上。</p>
+   <div class="row">
+    <div><label>我寫的語言</label><select id="chatSendSource"></select></div>
+    <div><label>翻成</label><select id="chatSendLang" onchange="chatUiSettingsChanged()"></select></div>
+   </div>
+   <label>要說的話</label>
+   <textarea id="chatSendText" rows="2" placeholder="例如：大家好，今天的直播很精彩！"></textarea>
+   <button class="ghost" style="width:100%" onclick="translateChatSend()">翻譯預覽</button>
+   <label>譯文（可編輯）</label>
+   <textarea id="chatSendTranslated" rows="2" placeholder="譯文會出現在這裡，可修改後再複製"></textarea>
+   <div class="row">
+    <button onclick="copyChatSend()">① 複製譯文</button>
+    <button onclick="copyAndOpenOfficial()">② 複製並開啟官方平台</button>
+   </div>
+   <div id="chatSendMsg" class="mut"></div>
+   <div class="sendcard mut">③ 登入發言：本版未內建。自建 Client ID 登入發言需要你自己在
+   Google／Twitch 主控台建立 OAuth 用戶端，設定步驟較多；本版先不做，避免把共用
+   Client ID 內建進程式。請用①②複製貼上，或用瀏覽器插件在官方頁面發言。</div>
+  </details>
  </div>
  <details class="card"><summary>進階：字幕顯示</summary>
   <div class="row">
@@ -3728,12 +4313,21 @@ async function init(){const s=await api('/api/status');cfg=s.config;
   `輪詢協定：GET /api/extension/stream/subtitles?since=N（帶 X-Lan-Token）→ lines[{index,source,translated,latency_ms}]、next、running、diagnostics；POST /api/extension/stream/start {url,target_lang,source_lang} 可由空間版遠端開始`;
  document.getElementById('space_stream_enabled').value=cfg.space_stream_enabled===false?'0':'1';
  const h=await api('/api/history');
- document.getElementById('searchHist').textContent=h.history.filter(x=>x.kind==='search').slice(0,8).map(x=>x.query).join('、')||'（無）';
+ renderSearchHistory(h.history);
  if(s.pipeline&&s.pipeline.diagnostics)document.getElementById('diag').textContent=s.pipeline.diagnostics.summary;
  if(s.features)renderFeatureStatus(s.features);
  document.getElementById('chatMode').value=cfg.chat_translate_mode||'auto';
  document.getElementById('chatLangs').value=cfg.chat_translate_langs||'ja,en,ko';
  document.getElementById('chatOnlyTranslated').value=cfg.chat_only_translated?'1':'0';
+ document.getElementById('chatFontSize').value=cfg.chat_font_size||15;
+ document.getElementById('chatPanelHeight').value=String(cfg.chat_panel_height??440);
+ document.getElementById('chatOverlayEnabled').value=cfg.chat_overlay_enabled?'1':'0';
+ document.getElementById('chatOverlayOpacity').value=cfg.chat_overlay_opacity??0.85;
+ document.getElementById('chatOverlayFontSize').value=cfg.chat_overlay_font_size||14;
+ const sendSrc=document.getElementById('chatSendSource'),sendLang=document.getElementById('chatSendLang');
+ sendSrc.innerHTML=langOpts;sendSrc.value=cfg.target_lang||'zh-TW';
+ sendLang.innerHTML=langOpts;sendLang.value=cfg.chat_send_lang||'ja';
+ applyChatUiSettings();
  pollChatStatus();
  connectSSE()}
 function applyDisplay(){const st=document.getElementById('subtitle');
@@ -3746,26 +4340,61 @@ async function saveDisplay(){await api('/api/settings',{method:'POST',body:JSON.
  font_size:+document.getElementById('fontSize').value,delay:+document.getElementById('delay').value,
  position:document.getElementById('position').value,bg_opacity:+document.getElementById('bgOpacity').value,target_lang:document.getElementById('targetLang').value,
  mode:document.getElementById('mode').value})});applyDisplay();alert('已儲存')}
+let searchState={continuation:'',apiKey:'',clientVersion:'',query:'',seen:new Set()};
+function renderSearchHistory(history){
+ const qs=[...new Set((history||[]).filter(x=>x.kind==='search').map(x=>x.query))].slice(0,8);
+ document.getElementById('searchHist').innerHTML=qs.length
+  ?qs.map(q=>`<span class="histchip" onclick="searchFromHistory('${q.replace(/'/g,"\\'")}')">${escapeHtml(q)}</span>`).join('')
+  :'（無）'}
+function searchFromHistory(q){document.getElementById('q').value=q;doSearch()}
+function searchParams(){return{query:document.getElementById('q').value.trim(),
+ platform:document.getElementById('platform').value,sort:document.getElementById('sort').value,
+ live_only:document.getElementById('liveOnly').value==='1'}}
+function resultHtml(r){
+ const badge=r.live?'<span class="badge">LIVE 直播中</span> '
+  :(r.platform==='youtube'?'<span class="badge" style="background:#446">影片／存檔</span> ':'');
+ return `<div class="result" onclick="pick('${r.url.replace(/'/g,"")}')">
+  ${r.thumbnail?`<img src="${escapeHtml(r.thumbnail)}">`:''}<div><div>${badge}${escapeHtml(r.title)}</div>
+  <div class="mut">${escapeHtml(r.channel||'')}${r.meta?' · '+escapeHtml(r.meta):(r.viewers?' · '+escapeHtml(r.viewers):'')}</div></div></div>`}
 async function doSearch(){const q=document.getElementById('q').value.trim();if(!q)return;
- const msg=document.getElementById('searchMsg');msg.textContent='搜尋中…';
- try{const d=await api('/api/search',{method:'POST',body:JSON.stringify({query:q,
-  platform:document.getElementById('platform').value,sort:document.getElementById('sort').value,
-  live_only:document.getElementById('liveOnly').value==='1'})});
-  msg.innerHTML=d.results.length?`引擎：${d.engine}，${d.results.length} 筆`
-   :`<span class="err">${d.error||'無結果'}</span><br>`+(d.attempts||[]).join('<br>');
-  document.getElementById('results').innerHTML=d.results.map(r=>
-   `<div class="result" onclick="pick('${r.url.replace(/'/g,"")}')">
-    ${r.thumbnail?`<img src="${r.thumbnail}">`:''}<div><div>${r.live?'<span class="badge">LIVE</span> ':''}${escapeHtml(r.title)}</div>
-    <div class="mut">${escapeHtml(r.channel||'')} ${r.viewers?'· '+escapeHtml(r.viewers):''}</div></div></div>`).join('');
+ const msg=document.getElementById('searchMsg');msg.textContent='搜尋中…（免金鑰優先）';
+ searchState={continuation:'',apiKey:'',clientVersion:'',query:q,seen:new Set()};
+ try{const d=await api('/api/search',{method:'POST',body:JSON.stringify(searchParams())});
+  msg.innerHTML=d.results.length?`引擎：${escapeHtml(d.engine||'')}，${d.results.length} 筆。點結果直接播放並連聊天。`
+   :`<span class="err">${escapeHtml(d.error||'無結果')}</span><br>`+(d.attempts||[]).map(escapeHtml).join('<br>');
+  d.results.forEach(r=>searchState.seen.add(r.platform+':'+r.id));
+  document.getElementById('results').innerHTML=d.results.map(resultHtml).join('');
+  searchState.continuation=d.continuation||'';searchState.apiKey=d.api_key||'';
+  searchState.clientVersion=d.client_version||'';
+  document.getElementById('searchNextBtn').classList.toggle('hidden',!searchState.continuation);
+  const h=await api('/api/history');renderSearchHistory(h.history);
+ }catch(e){msg.innerHTML='<span class="err">'+escapeHtml(e.message)+'</span>'}}
+async function searchNextPage(){if(!searchState.continuation)return;
+ const msg=document.getElementById('searchMsg');msg.textContent='載入下一頁…';
+ try{const d=await api('/api/search',{method:'POST',body:JSON.stringify(
+   {...searchParams(),continuation:searchState.continuation,
+    api_key:searchState.apiKey,client_version:searchState.clientVersion})});
+  if(!d.results.length){msg.innerHTML='<span class="err">'+escapeHtml(d.error||'下一頁無結果')+'</span><br>'
+   +(d.attempts||[]).map(escapeHtml).join('<br>');
+   document.getElementById('searchNextBtn').classList.add('hidden');return}
+  const fresh=d.results.filter(r=>!searchState.seen.has(r.platform+':'+r.id));
+  fresh.forEach(r=>searchState.seen.add(r.platform+':'+r.id));
+  document.getElementById('results').insertAdjacentHTML('beforeend',fresh.map(resultHtml).join(''));
+  searchState.continuation=d.continuation||'';searchState.apiKey=d.api_key||searchState.apiKey;
+  searchState.clientVersion=d.client_version||searchState.clientVersion;
+  document.getElementById('searchNextBtn').classList.toggle('hidden',!searchState.continuation);
+  msg.textContent=`已載入下一頁，新增 ${fresh.length} 筆。`;
  }catch(e){msg.innerHTML='<span class="err">'+escapeHtml(e.message)+'</span>'}}
 function escapeHtml(s){return (s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
-function pick(url){currentUrl=url;document.getElementById('url').value=url;tab('paste');loadPlayer();
+function pick(url){currentUrl=url;document.getElementById('url').value=url;tab('paste');
+ loadPlayer().then(()=>{if(detectChatPlatform(url))startChat()});
  window.scrollTo({top:0,behavior:'smooth'})}
 async function loadPlayer(){const url=document.getElementById('url').value.trim()||currentUrl;currentUrl=url;
  const d=await api('/api/embed',{method:'POST',body:JSON.stringify({url})});
  const p=document.getElementById('player');
  document.getElementById('embedNote').textContent=d.embed_note||'';
- if(d.embed){p.innerHTML=`<iframe src="${d.embed}" allowfullscreen allow="autoplay;encrypted-media" referrerpolicy="strict-origin-when-cross-origin"></iframe>`}
+ if(d.embed){p.innerHTML=`<iframe id="ytPlayerFrame" src="${d.embed}" allowfullscreen allow="autoplay;encrypted-media" referrerpolicy="strict-origin-when-cross-origin"></iframe>`;
+  setupYtPlayer()}
  else if(d.platform==='hls'){p.innerHTML='<video id="hlsv" controls autoplay playsinline></video>';
   const v=document.getElementById('hlsv');
   if(window.Hls&&Hls.isSupported()){const h=new Hls();h.loadSource(url);h.attachMedia(v)}
@@ -4139,22 +4768,31 @@ async function applyRecommendation(){if(!currentRec)return;
  await saveSettings();
  document.getElementById('recommendBox').innerHTML+='<br><span class="ok">已套用並儲存。</span>'+escapeHtml(currentRec.next_step)}
 
-// ---------- v1.6.0 聊天室翻譯 ----------
+// ---------- v1.6.1 聊天室翻譯（直播/重播/無聊天室三狀態） ----------
 let chatCursor=0,chatLines=new Map(),chatRunning=false,chatPaused=false,chatTimer=null;
+let chatEpoch=-1,chatKind='unknown',chatFollow=true,chatPendingNew=0,replayMode='follow';
+let ytPlayer=null,ytApiReady=false,lastPositionSent=0,lastPositionMs=-1;
 function detectChatPlatform(url){url=(url||'').toLowerCase();
  if(url.includes('youtube.com')||url.includes('youtu.be'))return'YouTube';
  if(url.includes('twitch.tv'))return'Twitch';return''}
 function updateChatHint(url){const plat=detectChatPlatform(url);
  const el=document.getElementById('chatStatus');
- if(!chatRunning)el.textContent=plat?`已辨識為 ${plat} 連結，按「開啟聊天室翻譯」開始讀公開聊天（免登入、免金鑰）。`
-  :'聊天室翻譯支援 YouTube／Twitch 公開直播；目前連結辨識不到這兩個平台。'}
+ if(!chatRunning)el.textContent=plat?`已辨識為 ${plat} 連結，按「開啟聊天室翻譯」開始讀公開聊天（免登入、免金鑰）。直播中連即時聊天、已結束存檔連聊天重播、一般影片會明講沒有聊天室。`
+  :'聊天室翻譯支援 YouTube／Twitch 公開直播與直播存檔；目前連結辨識不到這兩個平台。'}
 async function toggleChat(){if(chatRunning){await stopChat()}else{await startChat()}}
+function playerTimeMs(){try{
+  if(ytPlayer&&ytPlayer.getCurrentTime)return Math.round(ytPlayer.getCurrentTime()*1000);
+  const v=document.getElementById('hlsv');if(v)return Math.round(v.currentTime*1000);
+ }catch(e){}return 0}
 async function startChat(){const url=document.getElementById('url').value.trim()||currentUrl;
  if(!url){alert('請先搜尋點選直播，或在「貼連結」貼上 YouTube／Twitch 連結');return}
- if(!detectChatPlatform(url)){alert('聊天室翻譯支援 YouTube／Twitch 公開直播，請確認連結');return}
+ if(!detectChatPlatform(url)){alert('聊天室翻譯支援 YouTube／Twitch 公開直播與存檔，請確認連結');return}
  await saveDisplaySilent();await chatSettingsChanged(true);
- try{const d=await api('/api/chat/start',{method:'POST',body:JSON.stringify({url})});
-  chatCursor=0;chatLines.clear();document.getElementById('chatList').innerHTML='';
+ try{const d=await api('/api/chat/start',{method:'POST',body:JSON.stringify(
+   {url,offset_ms:playerTimeMs(),replay_mode:replayMode})});
+  chatCursor=0;chatEpoch=-1;chatLines.clear();chatFollow=true;chatPendingNew=0;
+  document.getElementById('chatList').innerHTML=
+   '<div id="chatEmpty" class="mut">連接中…確認是直播中聊天、存檔重播，還是沒有聊天室。</div>';
   chatRunning=true;chatPaused=false;updateChatButtons();renderChatStatus(d.chat);
   clearInterval(chatTimer);chatTimer=setInterval(pollChat,2000);pollChat()}
  catch(e){document.getElementById('chatStatus').innerHTML='<span class="err">'+escapeHtml(e.message)+'</span>'}}
@@ -4173,41 +4811,173 @@ async function chatSettingsChanged(silent){try{await api('/api/settings',{method
   if(chatRunning&&!silent)document.getElementById('chatStatus').textContent+='（翻譯範圍已更新，之後的新訊息適用；已顯示的不重翻）'}
  catch(e){if(!silent)alert(e.message)}}
 function chatDisplayChanged(){chatSettingsChanged(true);renderAllChat()}
-function renderChatStatus(c){if(!c)return;chatRunning=c.running;chatPaused=c.paused;updateChatButtons();
- const st=c.stats||{};
+async function chatUiSettingsChanged(){applyChatUiSettings();
+ try{await api('/api/settings',{method:'POST',body:JSON.stringify({
+  chat_font_size:+document.getElementById('chatFontSize').value||15,
+  chat_panel_height:+document.getElementById('chatPanelHeight').value,
+  chat_overlay_enabled:document.getElementById('chatOverlayEnabled').value==='1',
+  chat_overlay_opacity:+document.getElementById('chatOverlayOpacity').value||0.85,
+  chat_overlay_font_size:+document.getElementById('chatOverlayFontSize').value||14,
+  chat_send_lang:document.getElementById('chatSendLang').value})})}catch(e){}}
+function applyChatUiSettings(){
+ const list=document.getElementById('chatList');
+ list.style.fontSize=(+document.getElementById('chatFontSize').value||15)+'px';
+ const h=+document.getElementById('chatPanelHeight').value;
+ list.style.display=h===0?'none':'';list.style.maxHeight=(h||440)+'px';
+ const ov=document.getElementById('chatOverlay');
+ ov.style.background=`rgba(8,12,20,${+document.getElementById('chatOverlayOpacity').value||0.85})`;
+ ov.style.fontSize=(+document.getElementById('chatOverlayFontSize').value||14)+'px';
+ updateOverlayVisibility()}
+function overlayWanted(){return document.getElementById('chatOverlayEnabled').value==='1'}
+function updateOverlayVisibility(){
+ const ov=document.getElementById('chatOverlay'),wrap=document.getElementById('playerWrap');
+ const show=overlayWanted();
+ ov.style.display=show?'block':'none';
+ wrap.classList.toggle('overlay-on',show);
+ document.getElementById('overlayToggleBtn').textContent='聊天疊加：'+(show?'開':'關');
+ if(show)renderOverlay()}
+function toggleChatOverlay(){const el=document.getElementById('chatOverlayEnabled');
+ el.value=el.value==='1'?'0':'1';chatUiSettingsChanged()}
+async function togglePlayerFullscreen(){
+ const wrap=document.getElementById('playerWrap');
+ if(document.fullscreenElement){await document.exitFullscreen();return}
+ document.getElementById('chatOverlayEnabled').value='1';chatUiSettingsChanged();
+ try{await wrap.requestFullscreen()}catch(e){
+  document.getElementById('embedNote').textContent='瀏覽器不允許全螢幕：'+e.message+'。聊天疊加仍可在播放區顯示。'}}
+document.addEventListener('fullscreenchange',()=>{
+ // 退出全螢幕還原：疊加回到依開關顯示、字幕寬度由 overlay-on 控制
+ updateOverlayVisibility()});
+function renderChatStatus(c){if(!c)return;chatKind=c.chat_kind||'unknown';
+ if(c.running!==undefined&&!c.running&&chatKind==='none')chatRunning=false;
+ else if(c.running)chatRunning=true;
+ chatPaused=c.paused;updateChatButtons();
+ const st=c.stats||{},rp=c.replay||{};
  document.getElementById('chatStatus').innerHTML=
-  `來源：${escapeHtml(c.source)}${c.channel?'（'+escapeHtml(c.channel)+'）':''}｜連線：${escapeHtml(c.status)}`+
+  `<b>${escapeHtml(c.chat_kind_label||'聊天狀態確認中')}</b>｜來源：${escapeHtml(c.source)}${c.channel?'（'+escapeHtml(c.channel)+'）':''}｜連線：${escapeHtml(c.status)}`+
   `｜每分鐘約 ${st.msgs_per_minute||0} 則｜抽樣丟棄 ${st.dropped||0} 則｜刷屏合併 ${st.merged||0} 則`+
   (c.provider_note?'<br><span class="err">'+escapeHtml(c.provider_note)+'</span>':'')+
   (c.error?'<br><span class="err">錯誤：'+escapeHtml(c.error)+'</span>':'')+
-  '<br>下一步：'+escapeHtml(c.next_step||'')}
+  '<br>下一步：'+escapeHtml(c.next_step||'');
+ const bar=document.getElementById('replayBar');
+ bar.classList.toggle('hidden',chatKind!=='replay');
+ if(chatKind==='replay'){replayMode=rp.mode||replayMode;
+  document.getElementById('replayFollowBtn').className=replayMode==='follow'?'':'ghost';
+  document.getElementById('replayBrowseBtn').className=replayMode==='browse'?'':'ghost';
+  document.getElementById('replayInfo').textContent=
+   `播放位置 ${rp.player_offset_label||'0:00'}｜已載入 ${rp.loaded_count||0} 則`+
+   (rp.loaded_up_to_label?`（到 ${rp.loaded_up_to_label}）`:'')+
+   (rp.complete?'｜已全部載入':'｜載入中…')+
+   (replayMode==='follow'?'｜跟隨播放進度，seek 會跳到對應位置':'｜全部載入瀏覽，不跟隨播放')}
+ const empty=document.getElementById('chatEmpty');
+ if(empty&&chatLines.size===0){
+  empty.textContent=chatKind==='none'
+   ?(c.next_step||'此影片沒有聊天室。下一步：換直播中或有聊天重播的存檔連結。')
+   :chatKind==='replay'?'聊天重播載入中，訊息會依播放進度出現；也可切「全部載入瀏覽」。'
+   :chatRunning?'已連線，等待聊天訊息…（冷門台可能要等一下；翻譯中的訊息會先顯示原文）'
+   :'還沒有聊天訊息。下一步：貼上直播或直播存檔連結，按「開啟聊天室翻譯」。'}}
 async function pollChatStatus(){try{const d=await api('/api/chat/status');renderChatStatus(d.chat)}catch(e){}}
-async function pollChat(){try{const d=await api('/api/chat/messages?since='+chatCursor);
-  if(d.reset){chatLines.clear();document.getElementById('chatList').innerHTML=''}
-  chatCursor=d.next;renderChatStatus(d.chat);
-  (d.lines||[]).forEach(l=>{chatLines.set(l.index,l);renderChatLine(l)});
-  if(!d.chat.running&&chatRunning){chatRunning=false;clearInterval(chatTimer);updateChatButtons()}}
- catch(e){document.getElementById('chatStatus').innerHTML='<span class="err">聊天狀態讀取失敗：'+escapeHtml(e.message)+'</span>'}}
+async function pollChat(){try{
+  // 重播跟隨：回報播放位置（seek 立即送、一般每 2 秒）
+  if(chatKind==='replay'&&replayMode==='follow'){
+   const ms=playerTimeMs(),now=Date.now();
+   if(ms>0&&(Math.abs(ms-lastPositionMs)>10000||now-lastPositionSent>=2000)){
+    lastPositionSent=now;lastPositionMs=ms;
+    api('/api/chat/position',{method:'POST',body:JSON.stringify({offset_ms:ms,mode:'follow'})}).catch(()=>{})}}
+  const d=await api('/api/chat/messages?since='+chatCursor);
+  if(d.reset||(chatEpoch>=0&&d.epoch!==chatEpoch)){
+   chatLines.clear();document.getElementById('chatList').innerHTML=
+    '<div id="chatEmpty" class="mut">已跳到新的播放位置，聊天重新對齊中…</div>';
+   chatFollow=true;chatPendingNew=0;updateBackButton()}
+  chatEpoch=d.epoch;chatCursor=d.next;renderChatStatus(d.chat);
+  (d.lines||[]).forEach(l=>{const isNew=!chatLines.has(l.index);
+   chatLines.set(l.index,l);renderChatLine(l,isNew)});
+  if(!d.chat.running&&chatRunning&&d.chat.chat_kind!=='replay'){
+   chatRunning=false;clearInterval(chatTimer);updateChatButtons()}
+ }catch(e){document.getElementById('chatStatus').innerHTML='<span class="err">聊天狀態讀取失敗：'+escapeHtml(e.message)+'</span>'}}
 function chatLineHtml(l){const only=document.getElementById('chatOnlyTranslated').value==='1';
  const pri=l.kind_label?`<span class="pri">${escapeHtml(l.kind_label)}</span> `:'';
  const repeat=l.repeat_count>1?` <span class="repeat">×${l.repeat_count}</span>`:'';
  const tag=l.lang_label?`<span class="langtag">[${escapeHtml(l.lang_label)}]</span> `:'';
+ const time=l.time_label||l.offset_label||'';
  let main='',orig='';
  if(l.status==='deleted'){main='<span class="mut">（已被版主刪除）</span>'}
  else if(l.translated){main=tag+escapeHtml(l.translated);
-  if(!only)orig=`<div class="orig">${escapeHtml(l.text)}</div>`}
+  if(!only&&l.text!==l.translated)orig=`<div class="orig">${escapeHtml(l.text)}</div>`}
  else{main=escapeHtml(l.text);
-  if(l.note)orig=`<div class="orig">${escapeHtml(l.note)}</div>`}
- return `<span class="author">${escapeHtml(l.author||'')}</span> ${pri}${main}${repeat}${orig}`}
-function renderChatLine(l){const list=document.getElementById('chatList');
- const nearBottom=list.scrollHeight-list.scrollTop-list.clientHeight<120;
+  if(l.status==='pending')orig='<div class="pending">翻譯中…先看原文</div>';
+  else if(l.note)orig=`<div class="orig">${escapeHtml(l.note)}</div>`}
+ return `<div class="meta"><span class="ctime">${escapeHtml(time)}</span>`+
+  `<span class="author">${escapeHtml(l.author||'')}</span> ${pri}${repeat}</div>${main}${orig}`}
+function renderChatLine(l,isNew){const list=document.getElementById('chatList');
+ const empty=document.getElementById('chatEmpty');if(empty)empty.remove();
  let el=document.getElementById('chatmsg-'+l.index);
- if(!el){el=document.createElement('div');el.className='chatmsg';el.id='chatmsg-'+l.index;
-  list.appendChild(el);
-  while(list.children.length>200)list.removeChild(list.firstChild)}
+ if(!el){el=document.createElement('div');el.id='chatmsg-'+l.index;list.appendChild(el);
+  while(list.children.length>300)list.removeChild(list.firstChild)}
+ el.className='chatmsg'+(l.priority?' priority':'');
  el.innerHTML=chatLineHtml(l);
- if(nearBottom)list.scrollTop=list.scrollHeight}
-function renderAllChat(){[...chatLines.values()].sort((a,b)=>a.index-b.index).forEach(renderChatLine)}
+ if(chatFollow){list.scrollTop=list.scrollHeight}
+ else if(isNew){chatPendingNew++;updateBackButton()}
+ renderOverlay()}
+function renderAllChat(){const list=document.getElementById('chatList');list.innerHTML='';
+ [...chatLines.values()].sort((a,b)=>a.index-b.index).forEach(l=>renderChatLine(l,false));
+ if(chatFollow)list.scrollTop=list.scrollHeight}
+function chatListScrolled(){const list=document.getElementById('chatList');
+ const nearBottom=list.scrollHeight-list.scrollTop-list.clientHeight<120;
+ chatFollow=nearBottom;
+ if(nearBottom){chatPendingNew=0}
+ updateBackButton()}
+function updateBackButton(){const btn=document.getElementById('chatBackBtn');
+ btn.classList.toggle('hidden',chatFollow);
+ btn.textContent=chatPendingNew>0?`回最新（${chatPendingNew}則）`:'回最新'}
+function chatBackToLatest(){const list=document.getElementById('chatList');
+ chatFollow=true;chatPendingNew=0;list.scrollTop=list.scrollHeight;updateBackButton()}
+function renderOverlay(){const ov=document.getElementById('chatOverlay');
+ if(ov.style.display==='none')return;
+ const lines=[...chatLines.values()].sort((a,b)=>a.index-b.index).slice(-30);
+ ov.innerHTML=lines.length?lines.map(l=>
+  `<div class="chatmsg${l.priority?' priority':''}">${chatLineHtml(l)}</div>`).join('')
+  :'<div class="mut">聊天疊加：等待訊息…</div>';
+ ov.scrollTop=ov.scrollHeight}
+async function setReplayMode(mode){replayMode=mode;
+ try{const d=await api('/api/chat/position',{method:'POST',
+   body:JSON.stringify({offset_ms:playerTimeMs(),mode})});
+  renderChatStatus(d.chat);chatCursor=0;pollChat()}catch(e){alert(e.message)}}
+async function manualReplayPosition(){
+ const sec=+document.getElementById('replayPosSec').value;
+ if(isNaN(sec)||sec<0){alert('請填秒數，例如 3600');return}
+ try{const d=await api('/api/chat/position',{method:'POST',
+   body:JSON.stringify({offset_ms:Math.round(sec*1000),mode:replayMode})});
+  lastPositionMs=Math.round(sec*1000);renderChatStatus(d.chat);pollChat()}
+ catch(e){alert(e.message)}}
+// YouTube IFrame API：讀播放時間供重播跟隨/seek 對齊（讀不到就用手動同步）
+function setupYtPlayer(){ytPlayer=null;
+ const frame=document.getElementById('ytPlayerFrame');if(!frame)return;
+ if(!window.YT||!YT.Player){const tag=document.createElement('script');
+  tag.src='https://www.youtube.com/iframe_api';document.head.appendChild(tag);
+  window.onYouTubeIframeAPIReady=()=>setupYtPlayer();return}
+ try{ytPlayer=new YT.Player('ytPlayerFrame',{events:{onReady:()=>{}}})}catch(e){ytPlayer=null}}
+// 發言三條路：①複製譯文 ②複製並開啟官方平台 ③登入發言本版未內建（見卡片說明）
+async function translateChatSend(){const text=document.getElementById('chatSendText').value.trim();
+ const msg=document.getElementById('chatSendMsg');
+ if(!text){msg.textContent='請先輸入要說的話。';return}
+ msg.textContent='翻譯中…';
+ try{const d=await api('/api/text/translate',{method:'POST',body:JSON.stringify(
+   {text,source_lang:document.getElementById('chatSendSource').value,
+    target_lang:document.getElementById('chatSendLang').value})});
+  document.getElementById('chatSendTranslated').value=d.translated||'';
+  msg.textContent='譯文完成，可編輯後按「複製譯文」或「複製並開啟官方平台」。'+(d.warning||'')}
+ catch(e){msg.innerHTML='<span class="err">'+escapeHtml(e.message)+'</span>'}}
+async function copyChatSend(){const t=document.getElementById('chatSendTranslated').value.trim()
+  ||document.getElementById('chatSendText').value.trim();
+ if(!t){document.getElementById('chatSendMsg').textContent='還沒有譯文，請先翻譯預覽。';return false}
+ await copyText(t);
+ document.getElementById('chatSendMsg').textContent='已複製譯文，貼到官方聊天室送出即可。';
+ return true}
+async function copyAndOpenOfficial(){const url=document.getElementById('url').value.trim()||currentUrl;
+ if(!url){alert('請先貼上或搜尋點選直播連結');return}
+ if(await copyChatSend()){window.open(url,'_blank','noopener');
+  document.getElementById('chatSendMsg').textContent=
+   '已複製並開啟官方平台新分頁，在官方聊天室貼上送出即可（免登入本程式）。'}}
 
 
 init().catch(e=>document.getElementById('pipeStatus').textContent='初始化失敗：'+e.message);
@@ -4232,7 +5002,8 @@ def make_handler(app):
                                  "/api/extension/stream/stop",
                                  "/api/extension/chat/start",
                                  "/api/extension/chat/messages",
-                                 "/api/extension/chat/stop"}
+                                 "/api/extension/chat/stop",
+                                 "/api/extension/chat/position"}
         def _cors_origin(self):
             origin = self.headers.get("Origin") or ""
             if not origin:
@@ -4479,6 +5250,11 @@ def make_handler(app):
                                "running": snap["running"], "paused": snap["paused"],
                                "status": snap["status"], "error": snap["error"],
                                "next": result["next"], "reset": result["reset"],
+                               "epoch": result["epoch"],
+                               "chat_kind": result["chat_kind"],
+                               "chat_kind_label": result["chat_kind_label"],
+                               "player_offset_ms": result["player_offset_ms"],
+                               "replay_mode": result["replay_mode"],
                                "lines": result["lines"], "stats": snap["stats"],
                                "chat": snap})
         def _chat_start(self, body, cfg, extension=False):
@@ -4492,11 +5268,29 @@ def make_handler(app):
                                    "error": "已有一場聊天翻譯進行中，請先停止後再開始",
                                    "session_id": CHAT.session, "chat": CHAT.snapshot()}, 409)
             try:
-                session = CHAT.start(url, cfg)
+                session = CHAT.start(url, cfg, offset_ms=body.get("offset_ms") or 0,
+                                     replay_mode=body.get("replay_mode"))
             except ChatSourceError as e:
                 return self._json({"ok": False, "error": str(e)}, 400)
             add_history("chat", url=url)
-            return self._json({"ok": True, "session_id": session, "chat": CHAT.snapshot()})
+            snap = CHAT.snapshot()
+            return self._json({"ok": True, "session_id": session, "chat": snap,
+                               "chat_kind": snap["chat_kind"],
+                               "chat_kind_label": snap["chat_kind_label"]})
+        def _chat_position(self, body, extension=False):
+            # 重播播放位置回報：{offset_ms, mode: follow|browse, session_id?}
+            if extension and not load_config().get("space_stream_enabled", True):
+                return self._json({"ok": False,
+                                   "error": "本地串流已在本地版「配對」頁關閉，請開啟後再回報播放位置"}, 403)
+            session_id = body.get("session_id") or ""
+            if session_id and CHAT.session and session_id != CHAT.session:
+                return self._json({"ok": False,
+                                   "error": "找不到這個聊天工作階段（session_id 不符），請重新開始"}, 404)
+            try:
+                result = CHAT.set_position(body.get("offset_ms"), body.get("mode"))
+            except ChatSourceError as e:
+                return self._json({"ok": False, "error": str(e)}, 400)
+            return self._json({"ok": True, **result, "chat": CHAT.snapshot()})
         def _chat_stop(self, body, extension=False):
             session_id = body.get("session_id") or ""
             if extension:
@@ -4707,7 +5501,8 @@ def make_handler(app):
             u = urllib.parse.urlparse(self.path); qs = urllib.parse.parse_qs(u.query)
             if u.path in ("/api/extension/translate", "/api/extension/transcribe",
                           "/api/extension/stream/start", "/api/extension/stream/stop",
-                          "/api/extension/chat/start", "/api/extension/chat/stop"):
+                          "/api/extension/chat/start", "/api/extension/chat/stop",
+                          "/api/extension/chat/position"):
                 if not self._ext_authed():
                     return self._json({"error": "區網 token 錯誤或未填：請把本地版以 --lan 啟動時主控台顯示的 token 填入 App／插件設定的 localToken"}, 401)
                 body = self._body(); cfg = load_config()
@@ -4721,6 +5516,8 @@ def make_handler(app):
                     return self._chat_start(body, cfg, extension=True)
                 if u.path == "/api/extension/chat/stop":
                     return self._chat_stop(body, extension=True)
+                if u.path == "/api/extension/chat/position":
+                    return self._chat_position(body, extension=True)
                 return self._ext_transcribe(body, cfg)
             if not self._authed(qs):
                 return self._json({"error": "需要區網 token"}, 401)
@@ -4799,9 +5596,13 @@ def make_handler(app):
                     query = (body.get("query") or "").strip()
                     if not query: return self._json({"error": "請輸入關鍵字"}, 400)
                     platform = body.get("platform") if body.get("platform") in ("youtube", "twitch") else "youtube"
-                    add_history("search", query=query)
+                    if not body.get("continuation"):
+                        add_history("search", query=query)
                     return self._json(do_search(query, platform, bool(body.get("live_only", True)),
-                                                body.get("sort", "relevance"), cfg))
+                                                body.get("sort", "relevance"), cfg,
+                                                continuation=body.get("continuation") or None,
+                                                api_key=body.get("api_key") or "",
+                                                client_version=body.get("client_version") or ""))
                 if u.path == "/api/embed":
                     url = body.get("url") or ""
                     if not valid_url(url): return self._json({"error": "連結格式不正確"}, 400)
@@ -4830,6 +5631,8 @@ def make_handler(app):
                     return self._chat_start(body, cfg)
                 if u.path == "/api/chat/stop":
                     return self._chat_stop(body)
+                if u.path == "/api/chat/position":
+                    return self._chat_position(body)
                 if u.path == "/api/chat/pause":
                     CHAT.set_paused(bool(body.get("paused")))
                     return self._json({"ok": True, "chat": CHAT.snapshot()})

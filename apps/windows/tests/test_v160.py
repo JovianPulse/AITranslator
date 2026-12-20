@@ -17,9 +17,9 @@ def msg(text, author="user", mid="", kind="normal", priority=False, emotes=None,
 
 class TestVersionAndSettings(unittest.TestCase):
     def test_version_and_defaults(self):
-        self.assertEqual(app.VERSION, "1.6.0")
-        self.assertIn("v1.6.0", app.HTML)
-        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.0")
+        self.assertEqual(app.VERSION, "1.6.1")
+        self.assertIn("v1.6.1", app.HTML)
+        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.1")
         cfg = app.normalize_config({})
         self.assertEqual(cfg["chat_translate_mode"], "auto")
         self.assertFalse(cfg["chat_only_translated"])
@@ -90,9 +90,9 @@ class TestYouTubeParsing(unittest.TestCase):
             '{"contents":{}}')
         html += ('<script>var ytInitialPlayerResponse = {"playabilityStatus":{"status":"OK"},'
                  '"videoDetails":{"isLiveContent":true,"title":"ended"}};var x=1;</script>')
-        with self.assertRaises(app.ChatSourceError) as cm:
-            app.youtube_chat_bootstrap(html, "vid123")
-        self.assertIn("不是直播中", str(cm.exception))
+        boot = app.youtube_chat_bootstrap(html, "vid123")
+        self.assertEqual(boot["kind"], "none")
+        self.assertIn("沒有公開聊天重播", boot["none_reason"])
 
     def test_bootstrap_members_only(self):
         html = ('<script>var ytInitialData = {"contents":{}};</script>'
@@ -369,9 +369,9 @@ class TestChatEndpoints(unittest.TestCase):
         self.assertEqual(code, 204)
 
     def test_ui_markers(self):
-        for marker in ("聊天室翻譯（YouTube／Twitch 公開直播）", "開啟聊天室翻譯",
+        for marker in ("聊天室翻譯（YouTube／Twitch 公開直播與直播存檔重播）", "開啟聊天室翻譯",
                        "只看譯文", "只翻選定語系", "原文＋譯文雙行",
-                       "暫停接收", "抽樣丟棄", "v1.6.0"):
+                       "暫停接收", "抽樣丟棄", "v1.6.1"):
             self.assertIn(marker, app.HTML)
         # 其他三入口不要求直播連結（既有文案不變）
         self.assertIn("對話翻譯", app.HTML)

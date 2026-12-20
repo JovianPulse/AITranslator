@@ -345,7 +345,7 @@ class TestV141Server(unittest.TestCase):
     def test_home_settings_ui_markers(self):
         code, body = self.req("/")
         self.assertEqual(code, 200)
-        for marker in ("v1.6.0", "供應商範本", "Ollama（本地，推薦先試）", "OpenRouter",
+        for marker in ("v1.6.1", "供應商範本", "Ollama（本地，推薦先試）", "OpenRouter",
                        "LM Studio", "翻譯模型", "視覺 OCR 模型", "語音辨識模型",
                        "取得模型清單", "連線測試（位址/金鑰/模型分項）",
                        "逾時（秒", "失敗重試次數", "溫度", "串流回傳", "備援順序",
@@ -370,7 +370,7 @@ class TestV141Server(unittest.TestCase):
         self.assertIn("stt_engines", d["features"])
         code, body = self.req("/api/features/status")
         f = json.loads(body)
-        self.assertEqual(f["version"], "1.6.0")
+        self.assertEqual(f["version"], "1.6.1")
         self.assertEqual(f["cloud"]["translate_model"], "qwen2.5:7b")
         self.assertTrue(f["translate"]["configured"])
 

@@ -7,7 +7,7 @@
 | 平台 | 目錄 | 目前版本 | Tag | Release 資產 |
 |---|---|---|---|---|
 | Android App | `apps/android` | 1.5.9（versionCode 15） | `android-v1.5.9` | `AITranslator-android-v1.5.9.apk` |
-| Windows 本地版 | `apps/windows` | 1.2.0 | `windows-v1.2.0` | `AITranslator-windows-v1.2.0.zip` |
+| Windows 本地版 | `apps/windows` | 1.6.1 | `windows-v1.6.1` | `AILiveTranslate-windows-v1.6.1.zip` |
 | 瀏覽器插件 | `apps/extension` | 0.2.1 | `extension-v0.2.1` | `AITranslator-extension-v0.2.1.zip` / `.xpi` |
 | 空間版 | `apps/space` | 待定版 | `space-vX.Y.Z` | 無安裝檔，Release 只記變更與規格快照 |
 | 共用規格 | `shared` | spec 1.0（建議） | 不單獨發 Release | 字幕格式、診斷欄位、串流 API 協定 |

@@ -24,7 +24,7 @@ def make_ffmpeg_zip(path, with_license=True):
 
 class TestV142FfmpegLicense(unittest.TestCase):
     def test_version_and_download_source_is_lgpl(self):
-        self.assertEqual(app.VERSION, "1.6.0")
+        self.assertEqual(app.VERSION, "1.6.1")
         url = app.DOWNLOADS["ffmpeg"]["url"]
         self.assertIn("FFmpeg-Builds", url)
         self.assertIn("win64-lgpl-shared", url)
@@ -109,7 +109,7 @@ class TestV142FfmpegLicense(unittest.TestCase):
                        "THIRD_PARTY_NOTICES.md", "LGPL-3.0-or-later"):
             self.assertIn(needle, html)
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("v1.6.0", readme)
+        self.assertIn("v1.6.1", readme)
         self.assertIn("win64-lgpl-shared", readme)
         self.assertIn("THIRD_PARTY_NOTICES.md", readme)
         self.assertNotIn("ffmpeg-release-essentials.zip（gyan.dev 官方", readme)
