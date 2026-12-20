@@ -45,7 +45,6 @@ struct AITranslatorApp: App {
 }
 
 // ChatAuthService 需要 SettingsStore；以 holder 避免 @StateObject 互依。
-@MainActor
 final class ChatAuthServiceHolder {
     static let shared = ChatAuthServiceHolder()
     let settings = SettingsStore()

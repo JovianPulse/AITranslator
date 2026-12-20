@@ -224,7 +224,7 @@ final class ChatViewModel: ObservableObject {
         seenKeys[key] = 1
         if seenKeys.count > 400 { seenKeys.removeAll() }
         let detected = LiveChatCore.detectLang(msg.text)
-        var display = DisplayChatMessage(
+        let display = DisplayChatMessage(
             id: msg.id.isEmpty ? UUID().uuidString : msg.id,
             author: msg.author, original: msg.text, badge: msg.badge)
         messages.append(display)
@@ -243,7 +243,6 @@ final class ChatViewModel: ObservableObject {
                 queueRefine(id: id, text: msg.text)
             }
         }
-        _ = display
     }
 
     // 雙軌精修：快速譯文先顯示，Index 批次回來只替換對應句。
@@ -717,12 +716,14 @@ struct SearchSection: View {
                     page += 1
                     continuation = page <= r.numPages ? "next" : nil
                 default:
+                    var state = ytState
                     let r = try await SearchService(
                         settings: settings, auth: auth).searchYouTube(
                         keyword: kw, liveOnly: settings.searchLiveOnly,
                         sortIdx: settings.searchSortIdx,
                         continuation: reset ? nil : continuation,
-                        state: &ytState)
+                        state: &state)
+                    ytState = state
                     found = r.page; source = r.source
                     continuation = r.page.continuation
                 }
