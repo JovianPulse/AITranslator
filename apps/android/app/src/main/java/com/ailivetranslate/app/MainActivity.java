@@ -2949,6 +2949,20 @@ public class MainActivity extends Activity {
         row2.addView(save); row2.addView(test);
         advancedSection.addView(row2);
 
+        // v1.6.14 頁面順序（上到下）重排：舊順序搜尋大區塊在播放器之前，
+        // 播放畫面被推到首屏外要捲很久。新順序以觀看體感為準：
+        // 標題→四入口→(語音/文字區，影片時隱藏)→直播連結→貼上工具→
+        // 播放器→開始翻譯→字幕控制→聊天→狀態→就緒/模型→翻譯方式→
+        // 搜尋（預設收合）→三步說明→音量/診斷→語言設定→進階設定。
+        // 四入口順序維持影片→對話→語音→畫面截圖文字（定案不改）。
+        if (root.getChildCount() == 29) {
+            int[] order = {0,1,3,4,5,6,7,8,13,19,20,21,14,15,10,11,12,
+                    16,17,18,9,2,22,23,24,25,26,27,28};
+            java.util.List<View> kids = new ArrayList<>();
+            for (int i = 0; i < root.getChildCount(); i++) kids.add(root.getChildAt(i));
+            root.removeAllViews();
+            for (int idx : order) root.addView(kids.get(idx));
+        }
         root.setLayoutParams(new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         ScrollView scroll = new ScrollView(this);
@@ -3487,7 +3501,7 @@ public class MainActivity extends Activity {
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setLayoutParams(new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        searchCollapseBtn = btn(prefs.getBoolean("searchCollapsed", false) ? "展開" : "收合");
+        searchCollapseBtn = btn(prefs.getBoolean("searchCollapsed", true) ? "展開" : "收合");
         searchCollapseBtn.setMinWidth(0); searchCollapseBtn.setMinHeight(dp(48));
         searchCollapseBtn.setPadding(dp(10), dp(6), dp(10), dp(6));
         searchCollapseBtn.setOnClickListener(v -> {
@@ -3501,7 +3515,7 @@ public class MainActivity extends Activity {
 
         searchBody = new LinearLayout(this);
         searchBody.setOrientation(LinearLayout.VERTICAL);
-        searchBody.setVisibility(prefs.getBoolean("searchCollapsed", false)
+        searchBody.setVisibility(prefs.getBoolean("searchCollapsed", true)
                 ? View.GONE : View.VISIBLE);
         searchSection.addView(searchBody);
 
@@ -3932,16 +3946,16 @@ public class MainActivity extends Activity {
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.VERTICAL);
             row.setBackground(rounded(C_CARD, 12, C_STROKE, 1));
-            row.setPadding(dp(12), dp(10), dp(12), dp(10));
-            row.setMinimumHeight(dp(56));
+            row.setPadding(dp(10), dp(7), dp(10), dp(7));
+            row.setMinimumHeight(dp(48));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             lp.topMargin = dp(8); row.setLayoutParams(lp);
             TextView title = new TextView(this);
             title.setText(r.title);
-            title.setTextSize(15); title.setTextColor(C_TEXT);
+            title.setTextSize(14); title.setTextColor(C_TEXT);
             title.setTypeface(Typeface.DEFAULT_BOLD);
-            title.setMaxLines(2);
+            title.setMaxLines(1);
             title.setEllipsize(android.text.TextUtils.TruncateAt.END);
             TextView meta = new TextView(this);
             meta.setText((r.meta.isEmpty() ? "" : r.meta + "・")
@@ -6797,12 +6811,24 @@ public class MainActivity extends Activity {
     }
 
     // ---------- 播放 ----------
+    // v1.6.14 播放後自動收合搜尋、捲到播放器，播放畫面首屏可見
+    private void collapseSearchAndShowStage() {
+        if (searchBody != null) {
+            searchBody.setVisibility(View.GONE);
+            prefs.edit().putBoolean("searchCollapsed", true).apply();
+            if (searchCollapseBtn != null) searchCollapseBtn.setText("展開");
+        }
+        if (mainScroll != null && stage != null)
+            mainScroll.postDelayed(() -> mainScroll.smoothScrollTo(
+                    0, Math.max(0, stage.getTop() - dp(12))), 250);
+    }
     private void playUrl(String url) {
         if (url.isEmpty()) { toast("先貼上直播連結，或按「貼上連結」"); updateReadyInfo(); return; }
         saveSettings();
         currentUrl = url;
         prefs.edit().putString("recentUrl", url).apply();
         chatOnUrl(url); // v1.6.9 自動辨識平台連公開聊天（免登入免金鑰）
+        collapseSearchAndShowStage();
         updateReadyInfo();
         String ytId = youtubeId(url);
         playingYtId = ytId;
