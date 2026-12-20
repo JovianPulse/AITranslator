@@ -1,4 +1,4 @@
-// 愛翻譯（AI 翻譯） — 公開直播聊天室翻譯（YouTube / Twitch，v0.4.0）
+// 愛翻譯（AI 翻譯） — 公開直播聊天室翻譯（YouTube / Twitch，v0.5.0）
 // 主路徑：讀頁面公開聊天 DOM（YouTube yt-live-chat 訊息元素、Twitch chat line）。
 //   YouTube 桌面版聊天在同源 iframe（live_chat）內，本檔以 all_frames 注入，
 //   iframe 內只解析並 postMessage 回頂層頁面顯示；頂層也直接掃描 DOM（行動版內嵌聊天）。
@@ -59,9 +59,11 @@
     else if (authorType === "moderator") priorityLabel = "版主";
     else if (authorType === "owner") priorityLabel = "頻道主";
     else if (authorType === "member") priorityLabel = "會員";
+    const tsEl = q(el, "#timestamp") || q(el, '[id="timestamp"]');
     return {
       id: attr(el, "id") || "",
       platform: "youtube",
+      timeLabel: extractRuns(tsEl), // 直播時鐘或重播影片時間戳（DOM 有才顯示）
       author: author || (kind === "pinned" ? "置頂訊息" : "（未知作者）"),
       text, kind,
       priority: !!priorityLabel, priorityLabel
@@ -103,9 +105,11 @@
         else if (/\bvip\b/i.test(label)) priorityLabel = "VIP";
       }
     }
+    const tsEl = q(el, ".chat-line__timestamp") || q(el, '[data-a-target="chat-timestamp"]');
     return {
       id: attr(el, "data-id") || attr(el, "id") || "",
       platform: "twitch",
+      timeLabel: extractRuns(tsEl), // 直播時鐘或 VOD 重播影片時間戳（DOM 有才顯示）
       author: author || "（未知作者）",
       text,
       kind: priorityLabel === "置頂" ? "pinned" : "text",
@@ -137,9 +141,13 @@
     else if (/broadcaster\//.test(badges)) priorityLabel = "實況主";
     else if (/subscriber\//.test(badges) || tags.subscriber === "1") priorityLabel = "訂閱者";
     else if (/vip\//.test(badges)) priorityLabel = "VIP";
+    let timeLabel = "";
+    const sentTs = Number(tags["tmi-sent-ts"]);
+    if (sentTs > 0) { const d = new Date(sentTs); timeLabel = String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0"); }
     return {
       id: tags.id || "",
       platform: "twitch",
+      timeLabel,
       author: tags["display-name"] || m[1],
       text,
       kind: "text",
@@ -356,8 +364,151 @@
     };
   }
 
+
+  // ---------- v0.5.0：聊天三狀態 / 搜尋 / 發言填框（純函式，fixture 可測） ----------
+
+  // 三狀態判定：live（直播中）/ replay（已結束存檔聊天重播）/ none（無聊天室）/ unknown（訊號不足）
+  // signals 由瀏覽器端從頁面 DOM 蒐集；本函式只做判定，不猜測不存在的聊天。
+  function detectChatState(s) {
+    s = s || {};
+    const platform = s.platform || "";
+    const path = s.pathname || "";
+    const mk = (state, label, hint) => ({
+      state, label, hint,
+      canIrcFallback: platform === "twitch" && state === "live",
+      canSend: state === "live"
+    });
+    if (s.chatDisabled) return mk("none", "無聊天室", "此頁聊天已關閉，讀不到訊息，也不能發言。");
+    if (s.membersOnly && !s.hasChat) return mk("none", "無聊天室（會員限定）", "聊天可能為會員限定，公開 DOM 讀不到；不會繞過限制。");
+    if (platform === "twitch" && /^\/videos\/\d+/.test(path)) {
+      return s.hasChat
+        ? mk("replay", "存檔聊天重播", "跟隨影片進度讀取頁面聊天重播 DOM；seek 後重新對齊。Twitch IRC 不適用重播。")
+        : mk("none", "無聊天室", "此存檔沒有聊天重播（可能未開啟或已過期）。");
+    }
+    if (platform === "youtube") {
+      if (s.hasReplay) return mk("replay", "存檔聊天重播", "跟隨影片進度讀取聊天重播 DOM；seek 後重新對齊。YouTube 無 Innertube 備援。");
+      if (s.isLive) return mk("live", "直播中", "讀取頁面公開聊天 DOM。");
+      if (s.isWatchPage && s.hasChat) return mk("replay", "存檔聊天重播", "已結束直播的聊天重播，跟隨影片進度呈現；seek 後重新對齊。");
+      if (s.isWatchPage) return mk("none", "無聊天室", "一般影片或聊天未開啟／已關閉，沒有聊天室可翻譯。");
+      return mk("none", "無聊天室", "不在播放頁；請先開啟直播或存檔影片頁。");
+    }
+    if (platform === "twitch") {
+      if (s.isLive) return mk("live", "直播中", "讀取頁面聊天 DOM，讀不到時匿名 IRC 備援。");
+      if (s.hasChat) return mk("unknown", "聊天室（未確認直播中）", "讀到聊天欄但未偵測到直播標記；仍嘗試讀取 DOM，不啟動 IRC 備援。");
+      if (s.isChannelPage) return mk("none", "無聊天室", "頻道目前未直播或聊天欄未開啟。");
+      return mk("none", "無聊天室", "不在頻道／存檔頁；請先開啟直播頻道或存檔頁。");
+    }
+    return mk("none", "無聊天室", "不支援的頁面。");
+  }
+
+  // 免金鑰搜尋：只組平台自己的搜尋頁網址，不假裝全平台彙整。
+  function buildSearchUrl(platform, query, liveOnly) {
+    const q = encodeURIComponent(String(query || "").trim());
+    if (!q) return "";
+    if (platform === "twitch") {
+      // Twitch 無公開直播篩選參數：開搜尋頁後由使用者點「直播」分頁，或用面板「讀本頁結果」篩直播徽章。
+      return "https://www.twitch.tv/search?term=" + q;
+    }
+    // YouTube sp=EgJAAQ== 為平台搜尋的直播篩選參數；實際結果以平台搜尋頁為準。
+    return "https://www.youtube.com/results?search_query=" + q + (liveOnly ? "&sp=EgJAAQ%3D%3D" : "");
+  }
+
+  // 解析搜尋頁 DOM 擷取的候選項（瀏覽器端只負責蒐集 href/title/badge 文字）。
+  function parseSearchItems(platform, items, liveOnly) {
+    const seen = new Set(); const out = [];
+    for (const it of items || []) {
+      if (!it || !it.href || !it.title) continue;
+      let href = String(it.href);
+      try { href = new URL(href, platform === "twitch" ? "https://www.twitch.tv" : "https://www.youtube.com").href; } catch (e) { continue; }
+      const badge = String(it.badge || "");
+      let kind = "video";
+      if (/直播中|live now|^\s*live\s*$/i.test(badge)) kind = "live";
+      else if (/\/videos\/\d+/.test(href) || /存檔|vod|重播/i.test(badge)) kind = "vod";
+      else if (platform === "twitch" && /^https:\/\/www\.twitch\.tv\/[A-Za-z0-9_]+\/?$/.test(href)) kind = "channel";
+      if (liveOnly && kind !== "live") continue;
+      if (seen.has(href)) continue;
+      seen.add(href);
+      out.push({ href, title: String(it.title).trim().slice(0, 120), kind,
+                 kindLabel: kind === "live" ? "直播中" : kind === "vod" ? "存檔（聊天重播）" : kind === "channel" ? "頻道" : "影片" });
+      if (out.length >= 20) break;
+    }
+    return out;
+  }
+
+  // 發言填框：借瀏覽器已登入的頁面聊天輸入框，不需 OAuth、不內建共用 Client ID。
+  const SEND_INPUT_SEL = {
+    youtube: ['yt-live-chat-message-input-renderer #input[contenteditable]',
+              'yt-live-chat-message-input-renderer div[contenteditable="true"]',
+              '#chat-input #input[contenteditable]',
+              'yt-live-chat-message-input-renderer [contenteditable]'],
+    twitch: ['textarea[data-a-target="chat-input"]',
+             '[data-a-target="chat-input"]',
+             'textarea[placeholder*="傳送訊息"]',
+             'textarea[placeholder*="Send a message"]']
+  };
+  const SEND_BUTTON_SEL = {
+    youtube: ['yt-live-chat-message-input-renderer #send-button button',
+              '#send-button button',
+              'button[aria-label*="傳送"]',
+              'button[aria-label*="Send"]'],
+    twitch: ['button[data-a-target="chat-send-button"]',
+             '[data-a-target="chat-send-button"]']
+  };
+  function trySelectors(root, list) {
+    if (!root || !root.querySelector) return null;
+    for (const sel of list || []) {
+      try { const el = root.querySelector(sel); if (el) return el; } catch (e) { /* 選擇器不支援就跳過 */ }
+    }
+    return null;
+  }
+  function setInputValue(el, text) {
+    if (!el) return false;
+    try { if (el.focus) el.focus(); } catch (e) { /* ignore */ }
+    const tag = (el.tagName || "").toUpperCase();
+    if (tag === "TEXTAREA" || tag === "INPUT") {
+      // 用原生 setter 讓 React 等框架感知變更（Twitch）；失敗退回直接賦值。
+      let done = false;
+      try {
+        const proto = tag === "TEXTAREA" ? (typeof HTMLTextAreaElement !== "undefined" && HTMLTextAreaElement.prototype)
+                                         : (typeof HTMLInputElement !== "undefined" && HTMLInputElement.prototype);
+        const desc = proto && Object.getOwnPropertyDescriptor(proto, "value");
+        if (desc && desc.set) { desc.set.call(el, text); done = true; }
+      } catch (e) { /* ignore */ }
+      if (!done) el.value = text;
+    } else {
+      el.textContent = text; // contenteditable（YouTube 聊天輸入框）
+    }
+    for (const type of ["input", "change"]) {
+      try {
+        const ev = typeof Event !== "undefined" ? new Event(type, { bubbles: true }) : { type, bubbles: true };
+        if (el.dispatchEvent) el.dispatchEvent(ev);
+      } catch (e) { /* ignore */ }
+    }
+    const now = (tag === "TEXTAREA" || tag === "INPUT") ? el.value : el.textContent;
+    return String(now || "").includes(text);
+  }
+  // 只在使用者預覽確認後呼叫；sendIt=false 只填入不送出。
+  function fillAndMaybeSend(root, platform, text, sendIt) {
+    const clean = String(text || "").trim();
+    if (!clean) return { ok: false, stage: "empty", error: "沒有可送出的譯文，請先翻譯預覽。" };
+    const input = trySelectors(root, SEND_INPUT_SEL[platform]);
+    if (!input) return { ok: false, stage: "no-input",
+      error: "找不到頁面聊天輸入框：可能尚未登入、聊天欄未開啟、聊天已關閉，或平台改版。下一步：先在頁面登入並開啟聊天欄，再重試；或用「複製譯文」手動貼上。" };
+    if (!setInputValue(input, clean)) return { ok: false, stage: "fill-failed",
+      error: "填入輸入框失敗（平台可能改版）。請用「複製譯文」手動貼上。" };
+    if (!sendIt) return { ok: true, stage: "filled", error: "" };
+    const btn = trySelectors(root, SEND_BUTTON_SEL[platform]);
+    if (!btn || btn.disabled) return { ok: false, stage: "no-send-button",
+      error: "已填入輸入框，但找不到可用的送出按鈕（可能未登入或平台改版）；請在頁面聊天欄自行按送出，或複製譯文手動貼上。" };
+    try { btn.click(); } catch (e) {
+      return { ok: false, stage: "send-failed", error: "按下送出按鈕失敗：" + (e && e.message || e) + "；譯文已填入，請自行按送出。" };
+    }
+    return { ok: true, stage: "sent", error: "" };
+  }
+
   const core = { extractRuns, parseYouTubeMessage, parseTwitchMessage, parseTwitchIrcLine,
-                 protectTokens, restoreTokens, isTranslatable, createPipeline, detectLang, shouldTranslate, createTranslationCache, normalizeRepeatKey, LANG_LABELS };
+                 protectTokens, restoreTokens, isTranslatable, createPipeline, detectLang, shouldTranslate, createTranslationCache, normalizeRepeatKey, LANG_LABELS,
+                 detectChatState, buildSearchUrl, parseSearchItems, fillAndMaybeSend, setInputValue, SEND_INPUT_SEL, SEND_BUTTON_SEL };
   if (typeof module !== "undefined" && module.exports) { module.exports = core; return; }
   if (typeof document === "undefined") return;
 
@@ -380,24 +531,41 @@
     });
   }
 
-  // ----- YouTube 聊天 iframe：只解析、回傳頂層 -----
+  // ----- YouTube 聊天 iframe：解析回傳頂層；接收 seek 重置與發言填框 -----
   if (!isTop) {
     if (platform !== "youtube") return;
-    const seenEls = new WeakSet();
+    const isReplayFrame = /live_chat_replay/.test(location.pathname + location.search);
+    let seenEls = new Set();
     let primed = false;
     const scan = () => {
-      const nodes = document.querySelectorAll(YT_SEL);
-      const fresh = [];
-      nodes.forEach((el) => {
-        if (seenEls.has(el)) return;
-        seenEls.add(el);
-        if (primed) { const m = parseYouTubeMessage(el); if (m) fresh.push(m); }
-      });
-      primed = true; // 第一批是歷史訊息，只標記不送，避免開啟瞬間洪水
+      const nodes = Array.from(document.querySelectorAll(YT_SEL));
+      let fresh = [];
+      if (!primed) {
+        // 直播：第一批歷史只標記；重播：顯示目前進度附近最新 15 則
+        nodes.forEach((el) => seenEls.add(el));
+        if (isReplayFrame) fresh = nodes.slice(-15).map(parseYouTubeMessage).filter(Boolean);
+        primed = true;
+      } else {
+        nodes.forEach((el) => {
+          if (seenEls.has(el)) return;
+          seenEls.add(el);
+          const m = parseYouTubeMessage(el); if (m) fresh.push(m);
+        });
+      }
+      if (seenEls.size > 4000) seenEls = new Set(nodes);
       if (fresh.length) {
-        try { window.parent.postMessage({ ailtChat: 1, messages: fresh }, location.origin); } catch (e) { /* ignore */ }
+        try { window.parent.postMessage({ ailtChat: 1, messages: fresh, replay: isReplayFrame }, location.origin); } catch (e) { /* ignore */ }
       }
     };
+    window.addEventListener("message", (ev) => {
+      if (ev.origin !== location.origin) return;
+      const d = ev.data || {};
+      if (d.ailtReset === 1) { seenEls = new Set(); primed = false; scan(); }
+      if (d.ailtSend === 1) {
+        const r = fillAndMaybeSend(document, "youtube", d.text, !!d.sendIt);
+        try { window.parent.postMessage({ ailtSendResult: 1, reqId: d.reqId, result: r }, location.origin); } catch (e) { /* ignore */ }
+      }
+    });
     new MutationObserver(scan).observe(document.documentElement, { childList: true, subtree: true });
     setInterval(scan, 1500);
     scan();
@@ -406,26 +574,32 @@
 
   // ----- 頂層頁面：UI + 管線 -----
   let settings = null;
-  let panel, listEl, statusEl, chatBtn, pauseBtn, onlyBtn;
-  let enabled = false, onlyTranslated = false;
-  let source = "尚未連線";       // 頁面聊天 DOM / Twitch 匿名 IRC（備援）/ 未讀到
+  let panel, listEl, statusEl, emptyEl, chatBtn, pauseBtn, onlyBtn, latestBtn, stateBadge;
+  let composeEl, sendLangEl, previewEl, sendBtn, fillBtn, composeNote, searchResultsEl;
+  let enabled = false, onlyTranslated = false, collapsed = false;
+  let source = "尚未連線";
   let connState = "未啟動";
   let lastError = "";
   let domSeenAt = 0, startedAt = 0;
   let irc = null, ircChannel = "";
+  let chatState = detectChatState({ platform, pathname: location.pathname });
+  let follow = true, replayPrimed = false, lastVideoTime = -1;
   const pipeline = createPipeline({ queueMax: 60, perMinute: 60 });
-  const rowsByMsg = new Map();   // msg 物件 -> row 元素
-  const seenEls = new WeakSet();
+  const rowsByMsg = new Map();
+  let seenEls = new Set();
   let primedTop = false;
   let batchTimer = null, translating = false;
+  let previewText = "", sendReqSeq = 0;
+  const sendWaiters = new Map();
+
+  const SEND_LANGS = [["ja", "日本語"], ["en", "English"], ["ko", "한국어"], ["zh-TW", "繁體中文"], ["es", "español"], ["fr", "français"], ["de", "Deutsch"], ["vi", "Tiếng Việt"], ["th", "ไทย"], ["id", "Bahasa Indonesia"]];
 
   function buildUI() {
     if (document.getElementById("ailt-chat-btn")) return;
     chatBtn = document.createElement("button");
-    chatBtn.id = "ailt-chat-btn";
-    chatBtn.type = "button";
+    chatBtn.id = "ailt-chat-btn"; chatBtn.type = "button";
     chatBtn.textContent = "聊";
-    chatBtn.title = "公開聊天室翻譯開關（YouTube／Twitch）";
+    chatBtn.title = "聊天室翻譯開關（直播／存檔重播／發言／搜尋）";
     chatBtn.addEventListener("click", () => setEnabled(!enabled, true));
     document.documentElement.appendChild(chatBtn);
 
@@ -433,17 +607,48 @@
     panel.id = "ailt-chat-panel";
     panel.style.display = "none";
     panel.innerHTML =
-      '<div id="ailt-chat-head"><strong>聊天室翻譯</strong>' +
+      '<div id="ailt-chat-head"><strong>聊天室翻譯</strong><span id="ailt-chat-state"></span>' +
       '<button type="button" id="ailt-chat-pause">暫停</button>' +
       '<button type="button" id="ailt-chat-only">只看譯文</button>' +
+      '<button type="button" id="ailt-chat-collapse">收合</button>' +
       '<button type="button" id="ailt-chat-close">關閉</button></div>' +
+      '<div id="ailt-chat-body">' +
       '<div id="ailt-chat-status">尚未啟動</div>' +
-      '<div id="ailt-chat-list"></div>';
+      '<div id="ailt-chat-empty"></div>' +
+      '<div id="ailt-chat-list"></div>' +
+      '<button type="button" id="ailt-chat-latest" style="display:none">↓ 回到最新</button>' +
+      '<div id="ailt-chat-controls">' +
+      '<button type="button" id="ailt-font-dec">字體－</button><button type="button" id="ailt-font-inc">字體＋</button>' +
+      '<button type="button" id="ailt-height">面板高度</button>' +
+      '<label><input type="checkbox" id="ailt-overlay"> 全螢幕疊加</label>' +
+      '<label>透明度 <input type="range" id="ailt-opacity" min="0.35" max="1" step="0.05"></label></div>' +
+      '<details id="ailt-search-box"><summary>搜尋直播（免金鑰）</summary>' +
+      '<div class="ailt-row"><input id="ailt-search-q" type="text" placeholder="關鍵字（頻道／主題）">' +
+      '<label><input type="checkbox" id="ailt-search-live" checked> 只看直播</label></div>' +
+      '<div class="ailt-row"><button type="button" id="ailt-search-open">開啟平台搜尋頁</button>' +
+      '<button type="button" id="ailt-search-read">讀本頁搜尋結果</button></div>' +
+      '<div class="ailt-note">免金鑰路徑：開啟平台自己的搜尋頁（YouTube 帶直播篩選參數；Twitch 無公開篩選參數，請在搜尋頁點「直播」分頁），再用「讀本頁搜尋結果」讀該頁 DOM 列出結果，點結果開頁並自動開聊天翻譯（含存檔重播）。不是全平台彙整，結果以平台搜尋頁為準。</div>' +
+      '<div id="ailt-search-results"></div></details>' +
+      '<details id="ailt-compose-box"><summary>發言翻譯（填入頁面聊天框）</summary>' +
+      '<textarea id="ailt-compose" rows="2" placeholder="輸入中文，譯成直播語言後預覽確認再送出"></textarea>' +
+      '<div class="ailt-row"><label>譯成 <select id="ailt-send-lang"></select></label>' +
+      '<button type="button" id="ailt-preview-btn">翻譯預覽</button></div>' +
+      '<div id="ailt-preview"></div>' +
+      '<div class="ailt-row"><button type="button" id="ailt-send-btn" disabled>確認送出</button>' +
+      '<button type="button" id="ailt-fill-btn" disabled>只填入不送</button>' +
+      '<button type="button" id="ailt-copy-btn" disabled>複製譯文</button></div>' +
+      '<div class="ailt-note">借你已登入的頁面聊天輸入框送出，不需 OAuth、不內建共用 Client ID；Client ID 登入發言是 App／本地／空間版的進階路，插件不需要。未經你預覽確認不會送出；重播／無聊天室不能發言。</div>' +
+      '<div id="ailt-compose-note"></div></details>' +
+      '</div>';
     document.documentElement.appendChild(panel);
-    listEl = panel.querySelector("#ailt-chat-list");
-    statusEl = panel.querySelector("#ailt-chat-status");
-    pauseBtn = panel.querySelector("#ailt-chat-pause");
-    onlyBtn = panel.querySelector("#ailt-chat-only");
+    const $ = (id) => panel.querySelector(id);
+    listEl = $("#ailt-chat-list"); statusEl = $("#ailt-chat-status"); emptyEl = $("#ailt-chat-empty");
+    pauseBtn = $("#ailt-chat-pause"); onlyBtn = $("#ailt-chat-only"); latestBtn = $("#ailt-chat-latest");
+    stateBadge = $("#ailt-chat-state"); composeEl = $("#ailt-compose"); sendLangEl = $("#ailt-send-lang");
+    previewEl = $("#ailt-preview"); sendBtn = $("#ailt-send-btn"); fillBtn = $("#ailt-fill-btn");
+    composeNote = $("#ailt-compose-note"); searchResultsEl = $("#ailt-search-results");
+    for (const [v, t] of SEND_LANGS) { const o = document.createElement("option"); o.value = v; o.textContent = t; sendLangEl.appendChild(o); }
+
     pauseBtn.addEventListener("click", () => {
       pipeline.setPaused(!pipeline.isPaused());
       pauseBtn.textContent = pipeline.isPaused() ? "繼續" : "暫停";
@@ -455,14 +660,264 @@
       onlyBtn.textContent = onlyTranslated ? "顯示原文" : "只看譯文";
       send({ type: "setChatPrefs", chatOnlyTranslated: onlyTranslated });
     });
-    panel.querySelector("#ailt-chat-close").addEventListener("click", () => setEnabled(false, true));
+    $("#ailt-chat-collapse").addEventListener("click", (e) => {
+      collapsed = !collapsed;
+      $("#ailt-chat-body").style.display = collapsed ? "none" : "";
+      e.target.textContent = collapsed ? "展開" : "收合";
+    });
+    $("#ailt-chat-close").addEventListener("click", () => setEnabled(false, true));
+    listEl.addEventListener("scroll", () => {
+      const nearBottom = listEl.scrollHeight - listEl.scrollTop - listEl.clientHeight < 40;
+      follow = nearBottom;
+      latestBtn.style.display = follow ? "none" : "";
+    });
+    latestBtn.addEventListener("click", () => {
+      follow = true; latestBtn.style.display = "none";
+      listEl.scrollTop = listEl.scrollHeight;
+    });
+    const applyPrefs = () => {
+      const s = settings || {};
+      panel.style.fontSize = (s.chatFontSize || 14) + "px";
+      listEl.style.maxHeight = (s.chatPanelHeight || 38) + "vh";
+      $("#ailt-overlay").checked = s.chatOverlay !== false;
+      $("#ailt-opacity").value = s.chatOverlayOpacity != null ? s.chatOverlayOpacity : 0.82;
+      panel.style.setProperty("--ailt-op", String($("#ailt-opacity").value));
+      sendLangEl.value = s.chatSendLang || (s.sourceLang && s.sourceLang !== "auto" ? s.sourceLang : "ja");
+      $("#ailt-search-live").checked = s.searchLiveOnly !== false;
+    };
+    panel._applyPrefs = applyPrefs;
+    const bumpFont = (d) => {
+      const cur = Math.min(20, Math.max(12, ((settings && settings.chatFontSize) || 14) + d));
+      if (settings) settings.chatFontSize = cur;
+      panel.style.fontSize = cur + "px";
+      send({ type: "setChatPrefs", chatFontSize: cur });
+    };
+    $("#ailt-font-dec").addEventListener("click", () => bumpFont(-1));
+    $("#ailt-font-inc").addEventListener("click", () => bumpFont(1));
+    $("#ailt-height").addEventListener("click", () => {
+      const heights = [26, 38, 55];
+      const cur = (settings && settings.chatPanelHeight) || 38;
+      const next = heights[(heights.indexOf(cur) + 1) % heights.length] || 38;
+      if (settings) settings.chatPanelHeight = next;
+      listEl.style.maxHeight = next + "vh";
+      send({ type: "setChatPrefs", chatPanelHeight: next });
+    });
+    $("#ailt-overlay").addEventListener("change", (e) => {
+      if (settings) settings.chatOverlay = e.target.checked;
+      send({ type: "setChatPrefs", chatOverlay: e.target.checked });
+      applyFullscreen();
+    });
+    $("#ailt-opacity").addEventListener("input", (e) => {
+      panel.style.setProperty("--ailt-op", e.target.value);
+      if (settings) settings.chatOverlayOpacity = Number(e.target.value);
+      send({ type: "setChatPrefs", chatOverlayOpacity: Number(e.target.value) });
+    });
+    // 搜尋
+    $("#ailt-search-open").addEventListener("click", () => {
+      const q = $("#ailt-search-q").value.trim();
+      const liveOnly = $("#ailt-search-live").checked;
+      send({ type: "setChatPrefs", searchLiveOnly: liveOnly });
+      if (!q) { searchResultsEl.textContent = "請先輸入關鍵字。"; return; }
+      window.open(buildSearchUrl(platform, q, liveOnly), "_blank");
+      searchResultsEl.textContent = "已開啟平台搜尋頁；在該頁點「聊」→「搜尋直播」→「讀本頁搜尋結果」，點結果即可開頁並自動開聊天翻譯。";
+    });
+    $("#ailt-search-read").addEventListener("click", readSearchResults);
+    // 發言
+    const invalidatePreview = () => {
+      previewText = ""; previewEl.textContent = "";
+      sendBtn.disabled = fillBtn.disabled = $("#ailt-copy-btn").disabled = true;
+    };
+    composeEl.addEventListener("input", invalidatePreview);
+    sendLangEl.addEventListener("change", () => {
+      invalidatePreview();
+      if (settings) settings.chatSendLang = sendLangEl.value;
+      send({ type: "setChatPrefs", chatSendLang: sendLangEl.value });
+    });
+    $("#ailt-preview-btn").addEventListener("click", async () => {
+      const text = composeEl.value.trim();
+      if (!text) { composeNote.textContent = "請先輸入要發言的中文。"; return; }
+      if (chatState.state === "replay") { composeNote.textContent = "存檔重播不能發言（聊天已結束）；可複製譯文到其他地方。"; }
+      else if (chatState.state === "none") { composeNote.textContent = "此頁無聊天室，不能發言；請先開啟直播頁。"; }
+      if (!settings || !settings.backendReady) {
+        composeNote.textContent = "尚未設定後端，無法翻譯預覽。點插件圖示→後端設定；或直接在頁面聊天框輸入。";
+        return;
+      }
+      composeNote.textContent = "翻譯中…";
+      const r = await send({ type: "translate", text, targetLang: sendLangEl.value, sourceLang: "zh-TW" });
+      if (r.ok && r.translated) {
+        previewText = r.translated.trim();
+        previewEl.textContent = "預覽（確認無誤再送出）：" + previewText;
+        sendBtn.disabled = fillBtn.disabled = $("#ailt-copy-btn").disabled = !previewText;
+        composeNote.textContent = "";
+      } else {
+        composeNote.textContent = "翻譯失敗：" + (r.error || "後端無回應") + "；下一步：檢查後端設定與連線測試。";
+      }
+    });
+    $("#ailt-copy-btn").addEventListener("click", async () => {
+      if (!previewText) return;
+      try { await navigator.clipboard.writeText(previewText); composeNote.textContent = "已複製譯文，可手動貼到聊天框。"; }
+      catch (e) { composeNote.textContent = "複製失敗，請手動選取預覽文字複製。"; }
+    });
+    sendBtn.addEventListener("click", () => doSend(true));
+    fillBtn.addEventListener("click", () => doSend(false));
+    document.addEventListener("fullscreenchange", applyFullscreen);
+    applyPrefs();
+  }
+
+  async function doSend(sendIt) {
+    if (!previewText) { composeNote.textContent = "請先翻譯預覽，確認後再送出。"; return; }
+    if (!chatState.canSend && chatState.state !== "unknown") {
+      composeNote.textContent = chatState.state === "replay"
+        ? "存檔重播不能發言；譯文可複製備用。"
+        : "此頁無聊天室，不能發言；請先開啟直播頁並登入。";
+      return;
+    }
+    composeNote.textContent = sendIt ? "送出中…" : "填入中…";
+    let r = null;
+    if (platform === "twitch") {
+      r = fillAndMaybeSend(document, "twitch", previewText, sendIt);
+    } else {
+      // YouTube：先試同源聊天 iframe 文件，再試頂層（行動版內嵌），最後 postMessage 給 iframe 內插件
+      const frame = document.querySelector("iframe#chatframe, iframe[src*='live_chat']");
+      try {
+        if (frame && frame.contentDocument) r = fillAndMaybeSend(frame.contentDocument, "youtube", previewText, sendIt);
+      } catch (e) { r = null; }
+      if (!r || r.stage === "no-input") {
+        const top = fillAndMaybeSend(document, "youtube", previewText, sendIt);
+        if (top.ok || top.stage !== "no-input") r = top;
+      }
+      if ((!r || r.stage === "no-input") && frame && frame.contentWindow) {
+        r = await new Promise((resolve) => {
+          const reqId = ++sendReqSeq;
+          sendWaiters.set(reqId, resolve);
+          try { frame.contentWindow.postMessage({ ailtSend: 1, reqId, text: previewText, sendIt }, location.origin); }
+          catch (e) { resolve(null); }
+          setTimeout(() => { if (sendWaiters.has(reqId)) { sendWaiters.delete(reqId); resolve(null); } }, 2500);
+        }) || r;
+      }
+    }
+    if (r && r.ok) {
+      composeNote.textContent = r.stage === "sent" ? "已送出到頁面聊天室。" : "已填入頁面聊天輸入框，請自行確認後按送出。";
+      if (r.stage === "sent") { composeEl.value = ""; previewText = ""; previewEl.textContent = ""; sendBtn.disabled = fillBtn.disabled = true; }
+    } else {
+      composeNote.textContent = (r && r.error) || "找不到聊天輸入框：請確認已登入且聊天欄已開啟，或用「複製譯文」手動貼上。";
+    }
+  }
+
+  function readSearchResults() {
+    const liveOnly = panel.querySelector("#ailt-search-live").checked;
+    const items = [];
+    if (platform === "youtube") {
+      document.querySelectorAll("ytd-video-renderer, ytd-rich-item-renderer, ytm-video-with-context-renderer").forEach((card) => {
+        const a = card.querySelector("a#video-title, a[href*='/watch'], a[href*='/live/']");
+        if (!a) return;
+        const badgeEl = card.querySelector(".badge-style-type-live-now, [class*='live-badge'], ytd-badge-supported-renderer");
+        items.push({ href: a.href, title: (a.textContent || a.getAttribute("title") || "").trim(),
+                     badge: badgeEl ? badgeEl.textContent.trim() : "" });
+      });
+    } else {
+      document.querySelectorAll("a[href]").forEach((a) => {
+        const card = a.closest ? a.closest("[data-a-target='preview-card'], article, div") : null;
+        const badgeEl = card && card.querySelector ? card.querySelector("[class*='live'], [data-a-target='preview-card-game-link']") : null;
+        const title = (a.getAttribute("aria-label") || a.textContent || "").trim();
+        if (title.length < 2) return;
+        items.push({ href: a.href, title, badge: badgeEl ? badgeEl.textContent.trim() : "" });
+      });
+    }
+    const results = parseSearchItems(platform, items, liveOnly);
+    searchResultsEl.innerHTML = "";
+    if (!results.length) {
+      searchResultsEl.textContent = liveOnly
+        ? "本頁未讀到直播結果：請確認在平台搜尋頁、已點「直播」分頁（Twitch）或取消「只看直播」再讀；插件只讀本頁 DOM，不彙整全平台。"
+        : "本頁未讀到搜尋結果：請先用「開啟平台搜尋頁」到搜尋結果頁再讀。";
+      return;
+    }
+    for (const r of results) {
+      const b = document.createElement("button");
+      b.type = "button"; b.className = "ailt-search-item";
+      b.textContent = "［" + r.kindLabel + "］" + r.title;
+      b.addEventListener("click", async () => {
+        await send({ type: "setChatPrefs", chatEnabled: true }); // 開頁後自動開聊天翻譯（含重播）
+        location.href = r.href;
+      });
+      searchResultsEl.appendChild(b);
+    }
+  }
+
+  // 全螢幕疊加：面板移入全螢幕元素內才看得到；半透明、靠右上，不擋底部播放控制與字幕
+  function applyFullscreen() {
+    if (!panel) return;
+    const fsEl = document.fullscreenElement;
+    const overlayOn = !settings || settings.chatOverlay !== false;
+    if (fsEl && enabled && overlayOn) {
+      if (panel.parentElement !== fsEl) fsEl.appendChild(panel);
+      panel.classList.add("ailt-fs");
+      panel.style.display = "";
+    } else if (fsEl && enabled && !overlayOn) {
+      panel.style.display = "none"; // 使用者關閉疊加：全螢幕不顯示（退出後恢復）
+    } else {
+      if (panel.parentElement !== document.documentElement) document.documentElement.appendChild(panel);
+      panel.classList.remove("ailt-fs");
+      panel.style.display = enabled ? "" : "none";
+    }
+  }
+
+  function gatherSignals() {
+    const bodyText = (document.body && document.body.innerText || "").slice(0, 30000);
+    const chatFrame = platform === "youtube" ? document.querySelector("iframe#chatframe, iframe[src*='live_chat']") : null;
+    const hasReplay = !!(chatFrame && /live_chat_replay/.test(chatFrame.src || "")) ||
+      /聊天室重播|chat replay/i.test(bodyText);
+    const hasChat = platform === "youtube"
+      ? !!(chatFrame || document.querySelector(YT_SEL) || document.querySelector("yt-live-chat-renderer"))
+      : !!(document.querySelector(TW_SEL) || document.querySelector('[data-a-target="chat-shell"], .chat-shell, section[data-test-selector="chat-room-component-layout"]'));
+    const isLive = platform === "youtube"
+      ? !!(document.querySelector(".ytp-live-badge:not([disabled]), .badge-style-type-live-now") ||
+           (hasChat && !hasReplay && /直播中|live now/i.test(bodyText.slice(0, 8000))))
+      : !!(document.querySelector('[data-a-target="channel-status-indicator"], .live-indicator, [class*="live-indicator"]') ||
+           /^\s*live\s*$/im.test(bodyText.slice(0, 4000)));
+    const parts = location.pathname.split("/").filter(Boolean);
+    return {
+      platform, pathname: location.pathname, hasChat, hasReplay, isLive,
+      isWatchPage: platform === "youtube" && (location.pathname === "/watch" || location.pathname.startsWith("/live/")),
+      isChannelPage: platform === "twitch" && parts.length === 1,
+      chatDisabled: /chat is disabled|聊天室已關閉|聊天已停用|chat.*turned off/i.test(bodyText),
+      membersOnly: /members.only|會員專屬|僅限會員/i.test(bodyText)
+    };
+  }
+
+  function refreshState() {
+    const prev = chatState.state;
+    chatState = detectChatState(gatherSignals());
+    if (stateBadge) stateBadge.textContent = chatState.label;
+    if (chatState.state === "replay" && prev !== "replay" && enabled && !replayPrimed) {
+      replayPrimed = true;
+      resetForSeek(); // 剛確認是重播：顯示目前進度附近訊息
+    }
+    updateEmpty();
+    return chatState;
+  }
+
+  function updateEmpty() {
+    if (!emptyEl) return;
+    const hasRows = listEl && listEl.children.length > 0;
+    if (hasRows && chatState.state !== "none") { emptyEl.style.display = "none"; return; }
+    emptyEl.style.display = "";
+    if (chatState.state === "none") {
+      emptyEl.textContent = chatState.label + "：" + chatState.hint + " 下一步：用下方「搜尋直播」找直播，或開啟直播／存檔頁。";
+    } else if (chatState.state === "replay") {
+      emptyEl.textContent = "存檔聊天重播：跟隨影片進度顯示當時聊天；若一直空白，請確認播放中且聊天重播欄已開啟（YouTube 無 Innertube 備援、Twitch IRC 不適用重播）。";
+    } else if (!settings || !settings.backendReady) {
+      emptyEl.textContent = "等待聊天訊息（只顯示原文）：尚未設定後端，點插件圖示→後端設定後才有譯文。";
+    } else {
+      emptyEl.textContent = "等待聊天訊息…請確認聊天欄已開啟；熱門台會抽樣翻譯，丟棄數見狀態列。";
+    }
   }
 
   function updateStatus(extra) {
     if (!statusEl) return;
     const s = pipeline.stats;
     statusEl.textContent =
-      "來源：" + source + "｜連線：" + connState +
+      "狀態：" + chatState.label + "｜來源：" + source + "｜連線：" + connState +
       "｜近一分鐘 " + pipeline.perMinuteReceived() + " 則｜已譯 " + s.translated +
       "｜丟棄 " + pipeline.droppedTotal() + "（佇列滿 " + s.droppedQueue +
       "／抽樣 " + s.droppedSample + "／暫停 " + s.pausedSkipped + "）" +
@@ -472,25 +927,28 @@
       (pipeline.isPaused() ? "｜已暫停（新訊息不處理）" : "") +
       (lastError ? "｜最近錯誤：" + lastError : "") +
       (extra ? "｜" + extra : "");
+    updateEmpty();
   }
 
   function addRow(msg, note) {
     const row = document.createElement("div");
-    row.className = "ailt-chat-row";
+    row.className = "ailt-chat-row" + (msg.priority ? " ailt-priority" : "");
     const head = document.createElement("div");
     head.className = "ailt-chat-author";
-    head.textContent = msg.author + (msg.priorityLabel ? "（" + msg.priorityLabel + "）" : "");
+    head.textContent = (msg.timeLabel ? msg.timeLabel + " " : "") + msg.author +
+      (msg.priorityLabel ? "（" + msg.priorityLabel + "）" : "");
     const orig = document.createElement("div");
     orig.className = "ailt-chat-orig";
     orig.textContent = msg.text;
     const trans = document.createElement("div");
     trans.className = "ailt-chat-trans";
-    trans.textContent = note || "翻譯中…";
+    trans.textContent = note || "翻譯中…（原文如上）";
     row.appendChild(head); row.appendChild(orig); row.appendChild(trans);
     listEl.appendChild(row);
     while (listEl.children.length > 50) listEl.removeChild(listEl.firstChild);
-    listEl.scrollTop = listEl.scrollHeight;
+    if (follow) listEl.scrollTop = listEl.scrollHeight;
     rowsByMsg.set(msg, { trans, head, baseHead: head.textContent });
+    updateEmpty();
     return trans;
   }
 
@@ -512,19 +970,18 @@
     const decision = shouldTranslate(msg.text, settings || {});
     msg.lang = decision.lang; msg.langLabel = decision.label;
     const backendReady = !!(settings && settings.backendReady);
-    // 優先訊息永遠翻譯（即使已是目標語言也顯示譯文/原文對照，不受語系略過）
     const wantTranslate = backendReady && (decision.translate || (msg.priority && isTranslatable(msg.text)));
     const r = pipeline.enqueue(msg, { queue: wantTranslate });
     if (r.status === "repeat") {
       setRowRepeat(r.msg, r.count);
     } else if (r.status === "accepted") {
       if (!backendReady) {
-        addRow(msg, "[" + decision.label + "] 未翻譯：尚未設定後端。點插件圖示→後端設定，填雲端端點金鑰或 Windows 本地版位址；插件本身不含模型、不能連 Muse。");
+        addRow(msg, "[" + decision.label + "] 未翻譯：尚未設定後端。點插件圖示→後端設定；插件本身不含模型、不能連 Muse。");
       } else if (!wantTranslate) {
         pipeline.stats.skippedLang += 1;
         addRow(msg, "[" + decision.label + "] " + decision.reason);
       } else {
-        addRow(msg, "[" + decision.label + "] 翻譯中…");
+        addRow(msg, "[" + decision.label + "] 翻譯中…（原文如上）");
         scheduleBatch();
       }
     } else if (r.status === "dropped-queue") {
@@ -542,7 +999,6 @@
     batchTimer = null;
     if (!enabled || translating) return;
     if (!settings || !settings.backendReady) {
-      // 無後端：清掉佇列（原文已顯示並明講缺後端），不假裝翻譯
       let b; do { b = pipeline.takeBatch(60); } while (b.length);
       updateStatus("尚未設定後端：點插件圖示→後端設定。未設定前只顯示原文。");
       return;
@@ -592,35 +1048,69 @@
     }
   }
 
-  // ----- DOM 掃描（頂層；YouTube 行動版內嵌聊天、Twitch 聊天欄） -----
   function scanDOM() {
     if (!enabled) return;
+    refreshState();
     const sel = platform === "youtube" ? YT_SEL : TW_SEL;
-    const nodes = document.querySelectorAll(sel);
+    const nodes = Array.from(document.querySelectorAll(sel));
+    if (!primedTop) {
+      nodes.forEach((el) => seenEls.add(el));
+      if (chatState.state === "replay") {
+        nodes.slice(-15).forEach((el) => {
+          const m = platform === "youtube" ? parseYouTubeMessage(el) : parseTwitchMessage(el);
+          if (m) ingest(m, "聊天重播 DOM");
+        });
+      }
+      if (nodes.length) primedTop = true;
+      return;
+    }
     let fresh = 0;
     nodes.forEach((el) => {
       if (seenEls.has(el)) return;
       seenEls.add(el);
-      if (!primedTop) return; // 第一批歷史訊息只標記
       const m = platform === "youtube" ? parseYouTubeMessage(el) : parseTwitchMessage(el);
-      if (m) { fresh += 1; ingest(m, "頁面聊天 DOM"); }
+      if (m) { fresh += 1; ingest(m, chatState.state === "replay" ? "聊天重播 DOM" : "頁面聊天 DOM"); }
     });
-    if (!primedTop && nodes.length) primedTop = true;
+    if (seenEls.size > 4000) seenEls = new Set(nodes);
     if (fresh) updateStatus();
   }
 
+  // seek 後重新對齊：清列表與已見標記，重新讀目前進度附近訊息
+  function resetForSeek() {
+    if (listEl) listEl.innerHTML = "";
+    rowsByMsg.clear();
+    seenEls = new Set();
+    primedTop = false;
+    follow = true;
+    if (latestBtn) latestBtn.style.display = "none";
+    const frame = platform === "youtube" ? document.querySelector("iframe#chatframe, iframe[src*='live_chat']") : null;
+    if (frame && frame.contentWindow) {
+      try { frame.contentWindow.postMessage({ ailtReset: 1 }, location.origin); } catch (e) { /* ignore */ }
+    }
+    scanDOM();
+    updateStatus("已依影片進度重新對齊聊天重播");
+  }
+
+  function watchVideoSeek() {
+    const v = document.querySelector("video");
+    if (!v || v._ailtSeekWatched) return;
+    v._ailtSeekWatched = true;
+    v.addEventListener("seeked", () => {
+      if (enabled && chatState.state === "replay") resetForSeek();
+    });
+  }
+
   function chatUnavailableHint() {
-    const bodyText = (document.body && document.body.innerText || "").slice(0, 20000);
-    if (/members.only|會員專屬|仅限会员|僅限會員/i.test(bodyText))
-      return "此直播聊天可能為會員限定，公開 DOM 讀不到訊息；不會繞過限制。";
-    if (/chat is disabled|聊天室已關閉|聊天已停用|chat.*turned off/i.test(bodyText))
-      return "此直播聊天已關閉，讀不到訊息。";
+    refreshState();
+    if (chatState.state === "none") return chatState.hint;
+    if (chatState.state === "replay")
+      return "重播尚未讀到訊息：請確認播放中且聊天重播欄已開啟；備援不適用（Twitch IRC 只讀直播、YouTube 無 Innertube 備援）。";
     if (platform === "youtube")
-      return "尚未讀到聊天訊息：請先開啟播放頁的聊天室欄位（直播中才有）；會員限定或聊天關閉時讀不到，不會繞過限制。";
+      return "尚未讀到聊天訊息：請先開啟播放頁的聊天室欄位；會員限定或聊天關閉時讀不到，不會繞過限制。";
     return "尚未讀到聊天訊息：請確認在直播頻道頁且聊天欄已開啟；將嘗試匿名 IRC 備援。";
   }
 
-  // ----- Twitch 匿名 IRC 備援 -----
+  // ----- Twitch 匿名 IRC 備援（只適用直播中） -----
   function twitchChannel() {
     const parts = location.pathname.split("/").filter(Boolean);
     if (!parts.length) return "";
@@ -630,6 +1120,8 @@
   }
   function startIrcFallback() {
     if (irc || platform !== "twitch") return;
+    refreshState();
+    if (!chatState.canIrcFallback) { updateStatus(chatUnavailableHint()); return; }
     const channel = twitchChannel();
     if (!channel) { updateStatus("目前頁面不是頻道頁，無法用 IRC 備援；請到直播頻道頁。"); return; }
     ircChannel = channel;
@@ -644,7 +1136,6 @@
       return;
     }
     irc.onopen = () => {
-      // 匿名唯讀：justinfan 隨機編號 + 公開的匿名密碼慣例，不需登入、不能發言
       irc.send("PASS SCHMOOPIIE");
       irc.send("NICK justinfan" + Math.floor(10000 + Math.random() * 89999));
       irc.send("CAP REQ :twitch.tv/tags");
@@ -674,24 +1165,37 @@
   function setEnabled(on, persist) {
     enabled = !!on;
     buildUI();
+    if (panel._applyPrefs) panel._applyPrefs();
     panel.style.display = enabled ? "" : "none";
     chatBtn.classList.toggle("ailt-on", enabled);
     if (persist) send({ type: "setChatPrefs", chatEnabled: enabled });
     if (enabled) {
-      startedAt = Date.now(); domSeenAt = 0; primedTop = false; lastError = "";
+      startedAt = Date.now(); domSeenAt = 0; primedTop = false; replayPrimed = false; lastError = "";
       source = "頁面聊天 DOM（偵測中）"; connState = "偵測中";
+      refreshState();
       if (!settings || !settings.backendReady)
-        updateStatus("尚未設定後端：只會顯示原文。點插件圖示→後端設定，填雲端端點金鑰或 Windows 本地版位址。");
+        updateStatus("尚未設定後端：只會顯示原文。點插件圖示→後端設定。");
       else updateStatus();
       scanDOM();
+      watchVideoSeek();
       domObserver = new MutationObserver(scanDOM);
       domObserver.observe(document.documentElement, { childList: true, subtree: true });
-      scanTimer = setInterval(scanDOM, 1500);
+      scanTimer = setInterval(() => {
+        scanDOM(); watchVideoSeek();
+        // 無 seeked 事件時的進度跳變偵測（重播）
+        const v = document.querySelector("video");
+        if (v && chatState.state === "replay") {
+          if (lastVideoTime >= 0 && Math.abs(v.currentTime - lastVideoTime) > 12 && !v.paused) resetForSeek();
+          lastVideoTime = v.currentTime;
+        }
+      }, 1500);
       hintTimer = setTimeout(() => {
         if (!enabled || domSeenAt) return;
-        if (platform === "twitch") startIrcFallback();
-        else { connState = "未讀到訊息"; updateStatus(chatUnavailableHint()); }
+        refreshState();
+        if (platform === "twitch" && chatState.canIrcFallback) startIrcFallback();
+        else { connState = chatState.state === "none" ? "無聊天室" : "未讀到訊息"; updateStatus(chatUnavailableHint()); }
       }, 8000);
+      applyFullscreen();
     } else {
       if (domObserver) { domObserver.disconnect(); domObserver = null; }
       if (scanTimer) { clearInterval(scanTimer); scanTimer = null; }
@@ -699,16 +1203,21 @@
       if (batchTimer) { clearTimeout(batchTimer); batchTimer = null; }
       stopIrc();
       connState = "未啟動";
+      applyFullscreen();
     }
   }
 
-  // YouTube 聊天 iframe 回傳
   window.addEventListener("message", (ev) => {
-    if (!enabled || ev.origin !== location.origin) return;
+    if (ev.origin !== location.origin) return;
     const d = ev.data;
-    if (!d || d.ailtChat !== 1 || !Array.isArray(d.messages)) return;
+    if (!d) return;
+    if (d.ailtSendResult === 1 && sendWaiters.has(d.reqId)) {
+      sendWaiters.get(d.reqId)(d.result); sendWaiters.delete(d.reqId); return;
+    }
+    if (!enabled || d.ailtChat !== 1 || !Array.isArray(d.messages)) return;
     for (const m of d.messages) {
-      if (m && m.text) ingest({ id: m.id || "", platform: "youtube", author: m.author || "（未知作者）", text: m.text, kind: m.kind || "text", priority: !!m.priority, priorityLabel: m.priorityLabel || "" }, "頁面聊天 DOM（聊天欄）");
+      if (m && m.text) ingest({ id: m.id || "", platform: "youtube", author: m.author || "（未知作者）", text: m.text, kind: m.kind || "text", priority: !!m.priority, priorityLabel: m.priorityLabel || "", timeLabel: m.timeLabel || "" },
+        d.replay ? "聊天重播 DOM（聊天欄）" : "頁面聊天 DOM（聊天欄）");
     }
   });
 
@@ -721,21 +1230,27 @@
       panel.classList.add("ailt-only-translated");
       onlyBtn.textContent = "顯示原文";
     }
+    if (panel._applyPrefs) panel._applyPrefs();
+    refreshState();
     if (settings.chatEnabled) setEnabled(true, false);
     api.storage.onChanged.addListener(async () => {
       const r2 = await send({ type: "getSettings" });
-      if (r2.ok) { settings = r2.settings; if (enabled) updateStatus(); }
+      if (r2.ok) { settings = r2.settings; if (panel._applyPrefs) panel._applyPrefs(); if (enabled) updateStatus(); }
     });
-    // SPA 換頁（換直播）時重置 DOM 標記與 IRC 頻道
-    let lastPath = location.pathname;
+    let lastPath = location.pathname + location.search;
     setInterval(() => {
-      if (location.pathname === lastPath) return;
-      lastPath = location.pathname;
-      primedTop = false;
+      const now = location.pathname + location.search;
+      if (now === lastPath) return;
+      lastPath = now;
+      primedTop = false; replayPrimed = false; domSeenAt = 0;
+      if (listEl) listEl.innerHTML = "";
+      rowsByMsg.clear(); seenEls = new Set();
+      refreshState();
       if (enabled && platform === "twitch" && irc && twitchChannel() !== ircChannel) {
-        stopIrc(); domSeenAt = 0;
+        stopIrc();
         setTimeout(() => { if (enabled && !domSeenAt) startIrcFallback(); }, 8000);
       }
+      if (enabled) scanDOM();
     }, 2000);
   }
 

@@ -36,7 +36,13 @@ const DEFAULTS = {
   chatEnabled: false,      // 公開直播聊天室翻譯（頁面「聊」按鈕開關，預設關避免額外費用）
   chatOnlyTranslated: false,
   chatLangMode: "skip-target", // skip-target（已是目標語言不翻）| only-selected | all（全翻）
-  chatLangs: ["ja", "en", "ko"] // only-selected 時要翻的語系
+  chatLangs: ["ja", "en", "ko"], // only-selected 時要翻的語系
+  chatFontSize: 14,        // 聊天面板字體（12–20）
+  chatPanelHeight: 38,     // 聊天列表高度 vh（26/38/55）
+  chatOverlay: true,       // 全螢幕半透明聊天疊加
+  chatOverlayOpacity: 0.82,
+  chatSendLang: "ja",      // 發言譯成語言（直播語言，使用者可改）
+  searchLiveOnly: true     // 搜尋入口只看直播（預設開）
 };
 
 
@@ -72,6 +78,12 @@ function normalizeSettings(s) {
   if (!["skip-target", "only-selected", "all"].includes(out.chatLangMode)) out.chatLangMode = "skip-target";
   if (!Array.isArray(out.chatLangs)) out.chatLangs = ["ja", "en", "ko"];
   out.chatLangs = out.chatLangs.filter((x) => typeof x === "string").slice(0, 12);
+  out.chatFontSize = Math.round(clampNum(out.chatFontSize, 12, 20, 14));
+  out.chatPanelHeight = [26, 38, 55].includes(Number(out.chatPanelHeight)) ? Number(out.chatPanelHeight) : 38;
+  out.chatOverlay = out.chatOverlay !== false;
+  out.chatOverlayOpacity = clampNum(out.chatOverlayOpacity, 0.35, 1, 0.82);
+  if (typeof out.chatSendLang !== "string" || !out.chatSendLang) out.chatSendLang = "ja";
+  out.searchLiveOnly = out.searchLiveOnly !== false;
   return out;
 }
 function sanitizeExport(s) {
@@ -533,8 +545,11 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const merged = normalizeSettings(Object.assign({}, cur.settings || {}));
         if (typeof msg.chatEnabled === "boolean") merged.chatEnabled = msg.chatEnabled;
         if (typeof msg.chatOnlyTranslated === "boolean") merged.chatOnlyTranslated = msg.chatOnlyTranslated;
-        await api.storage.local.set({ settings: merged });
-        sendResponse({ ok: true, chatEnabled: merged.chatEnabled, chatOnlyTranslated: merged.chatOnlyTranslated });
+        for (const k of ["chatFontSize", "chatPanelHeight", "chatOverlay", "chatOverlayOpacity", "chatSendLang", "searchLiveOnly"])
+          if (k in msg) merged[k] = msg[k];
+        const norm = normalizeSettings(merged);
+        await api.storage.local.set({ settings: norm });
+        sendResponse({ ok: true, chatEnabled: norm.chatEnabled, chatOnlyTranslated: norm.chatOnlyTranslated });
       } else if (msg.type === "recommend") {
         sendResponse({ ok: true, recommend: recommendPath(s, !!msg.hasCaptions), order: backendOrder(s), status: backendStatus(s) });
       } else if (msg.type === "providerPresets") {

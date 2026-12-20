@@ -16,3 +16,26 @@
 .ailt-chat-orig{color:#ddd;font-size:13px;word-break:break-word}
 .ailt-chat-trans{font-weight:700;word-break:break-word}
 #ailt-chat-panel.ailt-only-translated .ailt-chat-orig{display:none}
+#ailt-chat-panel{background:rgba(18,18,18,var(--ailt-op,.88));max-height:92vh;overflow-y:auto}
+#ailt-chat-panel.ailt-fs{position:fixed;right:12px;top:12px;bottom:auto;width:min(340px,44vw);max-height:62vh;z-index:2147483647}
+#ailt-chat-state{background:#7b1fa2;color:#fff;border-radius:999px;padding:2px 8px;font-size:12px;white-space:nowrap}
+#ailt-chat-head{flex-wrap:wrap}
+#ailt-chat-empty{background:rgba(255,255,255,.08);border-radius:8px;padding:8px;font-size:13px;margin-bottom:6px}
+#ailt-chat-list{max-height:38vh}
+.ailt-chat-row.ailt-priority{background:rgba(255,193,7,.16);border-left:3px solid #ffc107;padding-left:6px}
+#ailt-chat-latest{width:100%;margin:4px 0;background:#1a73e8;color:#fff;border:0;border-radius:8px;padding:6px;cursor:pointer}
+#ailt-chat-controls{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:6px 0;font-size:12px}
+#ailt-chat-controls button,.ailt-row button{background:#333;color:#fff;border:1px solid #666;border-radius:8px;padding:5px 8px;cursor:pointer;font-size:13px}
+#ailt-chat-controls input[type=range]{width:70px;vertical-align:middle}
+#ailt-chat-panel details{border-top:1px solid rgba(255,255,255,.18);padding:6px 0}
+#ailt-chat-panel summary{cursor:pointer;font-weight:700;padding:2px 0}
+.ailt-row{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:6px 0}
+.ailt-row input[type=text]{flex:1;min-width:120px;padding:7px;border-radius:8px;border:1px solid #666;background:#222;color:#fff}
+.ailt-note{font-size:12px;color:#ccc;margin:4px 0}
+#ailt-compose{width:100%;box-sizing:border-box;padding:7px;border-radius:8px;border:1px solid #666;background:#222;color:#fff;font-size:14px}
+#ailt-preview{background:rgba(46,125,50,.35);border-radius:8px;padding:7px;margin:4px 0;word-break:break-word}
+#ailt-preview:empty{display:none}
+#ailt-compose-note{font-size:12px;color:#ffd166;margin-top:4px;word-break:break-word}
+.ailt-search-item{display:block;width:100%;text-align:left;margin:4px 0;background:#263238;color:#fff;border:1px solid #546e7a;border-radius:8px;padding:7px;cursor:pointer}
+#ailt-send-btn:not(:disabled){background:#2e7d32;border-color:#2e7d32}
+button:disabled{opacity:.45;cursor:not-allowed}

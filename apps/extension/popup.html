@@ -1,7 +1,7 @@
 <!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>愛翻譯（AI 翻譯）</title>
 <style>body{font-family:system-ui,sans-serif;width:320px;padding:14px;font-size:15px;margin:0}h3{margin:0 0 4px}.sub{color:#555;font-size:13px;margin-bottom:10px}.tabs{display:flex;gap:6px;margin-bottom:10px}.tabs button{flex:1;padding:9px 2px;border:1px solid #ccc;background:#f6f6f6;border-radius:8px;cursor:pointer}.tabs button.on{background:#1a73e8;color:#fff;border-color:#1a73e8}.big{width:100%;padding:14px;font-size:17px;border:0;border-radius:10px;background:#1a73e8;color:#fff;cursor:pointer}.big.off{background:#888}label{display:block;margin:10px 0}select,textarea{width:100%;padding:10px;font-size:15px;box-sizing:border-box}textarea{min-height:76px}.row{display:flex;gap:8px}.row button{flex:1;padding:11px;border-radius:8px;border:1px solid #ccc;background:#fff;cursor:pointer}#status,#textResult{background:#f4f4f4;border-radius:8px;padding:10px;font-size:13px;margin-top:10px;white-space:pre-wrap}.hidden{display:none}</style></head>
-<body><h3>愛翻譯（AI 翻譯）</h3><div class="sub">影片字幕・聊天室・文字・語音對話（聊天翻譯在播放頁點「聊」）</div>
-<div class="tabs"><button data-tab="video" class="on">🎬 影片</button><button data-tab="text">🖼 文字</button><button data-tab="voice">🎙 語音</button></div>
+<body><h3>愛翻譯（AI 翻譯）</h3><div class="sub">影片字幕・聊天室（直播／重播）・搜尋・文字・語音對話 <span id="ver"></span><br>聊天翻譯／發言在播放頁點「聊」</div>
+<div class="tabs"><button data-tab="video" class="on">🎬 影片</button><button data-tab="text">🖼 文字</button><button data-tab="voice">🎙 語音</button><button data-tab="search">🔍 搜尋</button></div>
 <section id="tab-video"><button id="enabledBtn" class="big">字幕翻譯：開啟中</button>
 <label><input type="checkbox" id="bilingual"> 雙語顯示（原文＋譯文）</label>
 <label>翻譯成<select id="targetLang"></select></label><div id="status">讀取狀態中…</div></section>
@@ -11,5 +11,11 @@
 <div id="textResult">圖片翻譯在完整頁面操作（需雲端視覺模型）。</div></section>
 <section id="tab-voice" class="hidden"><p class="sub">語音與雙語對話翻譯在完整頁面操作，錄音時頁面不會被關閉。</p>
 <button id="openVoice" class="big">開啟語音／對話翻譯</button></section>
+<section id="tab-search" class="hidden">
+<label>平台<select id="searchPlatform"><option value="youtube">YouTube</option><option value="twitch">Twitch</option></select></label>
+<label>關鍵字<input id="searchQ" type="text" placeholder="頻道／主題關鍵字" style="width:100%;padding:10px;font-size:15px;box-sizing:border-box"></label>
+<label><input type="checkbox" id="searchLive" checked> 只看直播（預設開）</label>
+<button id="searchOpen" class="big">開啟平台搜尋頁</button>
+<div id="searchNote" style="background:#f4f4f4;border-radius:8px;padding:10px;font-size:13px;margin-top:10px">免金鑰路徑：開啟平台自己的搜尋頁（YouTube 帶直播篩選參數；Twitch 無公開篩選參數，請在搜尋頁點「直播」分頁）。到搜尋頁後點「聊」→「搜尋直播」→「讀本頁搜尋結果」，點結果開頁並自動開聊天翻譯（含存檔重播）。不是全平台彙整搜尋，結果以平台搜尋頁為準。</div></section>
 <div class="row" style="margin-top:10px"><button id="openOptions">⚙ 後端與雲端設定</button></div>
 <script src="popup.js"></script></body></html>

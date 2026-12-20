@@ -199,4 +199,105 @@ assert.strictEqual(cache.get("すごい"), "好厲害");
 ct = 2000;
 assert.strictEqual(cache.get("すごい"), null);
 
+
+// --- v0.5.0：時間戳解析（直播時鐘／重播影片時間戳） ---
+const ytReplay = el("yt-live-chat-text-message-renderer", { id: "r1" }, [
+  el("span", { id: "timestamp" }, [txt("1:23:45")]),
+  el("span", { id: "author-name" }, [txt("@fan")]),
+  el("span", { id: "message" }, [txt("ここ好き")])
+]);
+m = chat.parseYouTubeMessage(ytReplay);
+assert.strictEqual(m.timeLabel, "1:23:45");
+const twVod = el("div", { class: "chat-line__message" }, [
+  el("span", { class: "chat-line__timestamp" }, [txt("0:12:34")]),
+  el("span", { "data-a-target": "chat-message-username" }, [txt("viewer02")]),
+  el("span", { "data-a-target": "chat-line-message-body" }, [txt("nice play")])
+]);
+m = chat.parseTwitchMessage(twVod);
+assert.strictEqual(m.timeLabel, "0:12:34");
+m = chat.parseTwitchIrcLine("@display-name=A;tmi-sent-ts=1734700000000 :a!a@a.tmi.twitch.tv PRIVMSG #c :hi there");
+assert.ok(/^\d{2}:\d{2}$/.test(m.timeLabel));
+
+// --- v0.5.0：聊天三狀態判定 ---
+let st = chat.detectChatState({ platform: "youtube", pathname: "/watch", isWatchPage: true, isLive: true, hasChat: true });
+assert.strictEqual(st.state, "live"); assert.strictEqual(st.canSend, true);
+st = chat.detectChatState({ platform: "youtube", pathname: "/watch", isWatchPage: true, hasReplay: true, hasChat: true });
+assert.strictEqual(st.state, "replay"); assert.strictEqual(st.canSend, false); assert.strictEqual(st.canIrcFallback, false);
+st = chat.detectChatState({ platform: "youtube", pathname: "/watch", isWatchPage: true, hasChat: true });
+assert.strictEqual(st.state, "replay"); // 已結束直播仍有聊天欄 = 重播
+st = chat.detectChatState({ platform: "youtube", pathname: "/watch", isWatchPage: true });
+assert.strictEqual(st.state, "none");
+st = chat.detectChatState({ platform: "youtube", pathname: "/watch", isWatchPage: true, chatDisabled: true, hasChat: true });
+assert.strictEqual(st.state, "none");
+st = chat.detectChatState({ platform: "twitch", pathname: "/somechannel", isChannelPage: true, isLive: true, hasChat: true });
+assert.strictEqual(st.state, "live"); assert.strictEqual(st.canIrcFallback, true);
+st = chat.detectChatState({ platform: "twitch", pathname: "/videos/123456", hasChat: true });
+assert.strictEqual(st.state, "replay"); assert.strictEqual(st.canIrcFallback, false); // IRC 不適用重播
+st = chat.detectChatState({ platform: "twitch", pathname: "/videos/123456" });
+assert.strictEqual(st.state, "none");
+st = chat.detectChatState({ platform: "twitch", pathname: "/somechannel", isChannelPage: true });
+assert.strictEqual(st.state, "none");
+
+// --- v0.5.0：免金鑰搜尋網址與結果解析 ---
+assert.ok(chat.buildSearchUrl("youtube", "歌枠", true).includes("sp=EgJAAQ%3D%3D"));
+assert.ok(!chat.buildSearchUrl("youtube", "歌枠", false).includes("sp="));
+assert.strictEqual(chat.buildSearchUrl("twitch", "valorant", true), "https://www.twitch.tv/search?term=valorant");
+assert.strictEqual(chat.buildSearchUrl("youtube", "  ", true), "");
+let results = chat.parseSearchItems("youtube", [
+  { href: "/watch?v=live1", title: "直播中歌枠", badge: "直播中" },
+  { href: "/watch?v=vod1", title: "昨天的存檔", badge: "" },
+  { href: "/watch?v=live1", title: "重複", badge: "LIVE" },
+  { href: "", title: "無連結", badge: "直播中" },
+  { href: "/watch?v=x", title: "", badge: "直播中" }
+], true);
+assert.strictEqual(results.length, 1);
+assert.strictEqual(results[0].kind, "live");
+results = chat.parseSearchItems("twitch", [
+  { href: "/videos/999", title: "VOD 存檔", badge: "" },
+  { href: "/somechannel", title: "頻道頁", badge: "LIVE" }
+], false);
+assert.strictEqual(results[0].kind, "vod");
+assert.strictEqual(results[0].kindLabel, "存檔（聊天重播）");
+assert.strictEqual(results[1].kind, "live");
+
+// --- v0.5.0：發言填框（fixture 根物件，選擇器對照表） ---
+function fakeRoot(map) {
+  return { querySelector: (sel) => map[sel] || null };
+}
+let clicked = 0;
+const twInput = { tagName: "TEXTAREA", value: "", focus() {}, dispatchEvent() { return true; } };
+const twBtn = { tagName: "BUTTON", disabled: false, click() { clicked += 1; } };
+let fr = chat.fillAndMaybeSend(fakeRoot({
+  'textarea[data-a-target="chat-input"]': twInput,
+  'button[data-a-target="chat-send-button"]': twBtn
+}), "twitch", "こんばんは！", true);
+assert.strictEqual(fr.ok, true); assert.strictEqual(fr.stage, "sent");
+assert.strictEqual(twInput.value, "こんばんは！"); assert.strictEqual(clicked, 1);
+// 只填入不送
+fr = chat.fillAndMaybeSend(fakeRoot({
+  'textarea[data-a-target="chat-input"]': twInput,
+  'button[data-a-target="chat-send-button"]': twBtn
+}), "twitch", "ありがとう", false);
+assert.strictEqual(fr.stage, "filled"); assert.strictEqual(clicked, 1);
+// YouTube contenteditable
+const ytInput = { tagName: "DIV", textContent: "", focus() {}, dispatchEvent() { return true; } };
+const ytBtn = { tagName: "BUTTON", disabled: false, click() { clicked += 1; } };
+fr = chat.fillAndMaybeSend(fakeRoot({
+  'yt-live-chat-message-input-renderer #input[contenteditable]': ytInput,
+  'yt-live-chat-message-input-renderer #send-button button': ytBtn
+}), "youtube", "すごい！", true);
+assert.strictEqual(fr.ok, true); assert.strictEqual(ytInput.textContent, "すごい！");
+// 找不到輸入框（未登入／聊天未開）：明講下一步、不假裝送出
+fr = chat.fillAndMaybeSend(fakeRoot({}), "youtube", "hello", true);
+assert.strictEqual(fr.ok, false); assert.strictEqual(fr.stage, "no-input");
+assert.ok(fr.error.includes("登入"));
+// 有輸入框無送出按鈕：已填入但明講自行送出
+fr = chat.fillAndMaybeSend(fakeRoot({
+  'textarea[data-a-target="chat-input"]': { tagName: "TEXTAREA", value: "", focus() {}, dispatchEvent() { return true; } }
+}), "twitch", "hi", true);
+assert.strictEqual(fr.ok, false); assert.strictEqual(fr.stage, "no-send-button");
+// 空譯文不送
+fr = chat.fillAndMaybeSend(fakeRoot({}), "twitch", "  ", true);
+assert.strictEqual(fr.stage, "empty");
+
 console.log("extension chat tests OK");
