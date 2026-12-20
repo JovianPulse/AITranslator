@@ -1,0 +1,8 @@
+# XcodeGen 產生（project.yml 為來源）
+AITranslator.xcodeproj/
+build/
+DerivedData/
+*.xcarchive
+*.ipa
+*.app.zip
+.DS_Store

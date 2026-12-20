@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDisplayName</key>
+	<string>愛翻譯</string>
+	<key>CFBundleShortVersionString</key>
+	<string>$(MARKETING_VERSION)</string>
+	<key>CFBundleVersion</key>
+	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>UILaunchScreen</key>
+	<dict/>
+	<key>UISupportedInterfaceOrientations</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
+	</array>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>愛翻譯需要麥克風做語音／對話翻譯的語音辨識。</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>愛翻譯使用 Apple 語音辨識把你說的話轉成文字再翻譯。</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>愛翻譯需要相簿選截圖，用 OCR 辨識文字後翻譯。</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>愛翻譯連你電腦上的 Windows 本地版區網端點做翻譯。</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+</dict>
+</plist>

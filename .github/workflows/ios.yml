@@ -1,0 +1,105 @@
+name: iOS 原型
+on:
+  push:
+    # branches 必須明寫：只寫 tags 時 main push 不會觸發。
+    branches: ["main"]
+    paths: ["apps/ios/**", ".github/workflows/ios.yml"]
+    tags: ["ios-v*"]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: macos-14
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: apps/ios
+    steps:
+      - uses: actions/checkout@v4
+      - name: Show Xcode version
+        run: xcodebuild -version && xcrun simctl list runtimes | grep -i ios || true
+      - name: Install XcodeGen and generate project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+          ls -la
+      - name: Pick iPhone simulator
+        run: |
+          UDID=$(xcrun simctl list devices available | grep -E "iPhone" | head -1 | grep -oE "[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}")
+          echo "SIM_UDID=$UDID" >> "$GITHUB_ENV"
+          echo "Simulator UDID: $UDID"
+          xcrun simctl list devices available | grep -E "iPhone" | head -5
+      - name: Simulator build and unit tests
+        run: |
+          set -o pipefail
+          xcodebuild test \
+            -project AITranslator.xcodeproj \
+            -scheme AITranslator \
+            -destination "id=$SIM_UDID" \
+            -derivedDataPath build/sim \
+            2>&1 | tee build-test.log
+          grep -E "Executed [0-9]+ tests" build-test.log | tail -1 >> "$GITHUB_STEP_SUMMARY" || true
+      - name: Package simulator app
+        run: |
+          VER=$(grep -o 'MARKETING_VERSION: "[^"]*"' project.yml | head -1 | cut -d'"' -f2)
+          echo "VER=$VER" >> "$GITHUB_ENV"
+          APP=$(find build/sim -path "*Debug-iphonesimulator/AITranslator.app" -maxdepth 6 | head -1)
+          echo "Simulator app: $APP"
+          ditto -c -k --keepParent "$APP" "AITranslator-ios-v${VER}-simulator.app.zip"
+          ls -lh "AITranslator-ios-v${VER}-simulator.app.zip"
+      - name: Archive unsigned and package IPA
+        run: |
+          set -o pipefail
+          xcodebuild archive \
+            -project AITranslator.xcodeproj \
+            -scheme AITranslator \
+            -destination "generic/platform=iOS" \
+            -archivePath build/AITranslator.xcarchive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            SKIP_INSTALL=NO \
+            2>&1 | tee build-archive.log
+          APP="build/AITranslator.xcarchive/Products/Applications/AITranslator.app"
+          ls -la "$APP"
+          rm -rf Payload
+          mkdir Payload
+          cp -R "$APP" Payload/
+          zip -r "AITranslator-ios-v${VER}-unsigned.ipa" Payload
+          rm -rf Payload
+          ls -lh "AITranslator-ios-v${VER}-unsigned.ipa"
+          {
+            echo "## iOS 原型 v${VER}（未簽章）"
+            echo "- 未簽章 IPA：AITranslator-ios-v${VER}-unsigned.ipa（無法直接裝真 iPhone，需 Apple Developer 簽章／TestFlight）"
+            echo "- 模擬器包：AITranslator-ios-v${VER}-simulator.app.zip"
+            echo "- 未真機實測（開發者沒有 iPhone），僅模擬器建置＋單元測試。"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AITranslator-ios-unsigned
+          path: |
+            apps/ios/AITranslator-ios-v*-unsigned.ipa
+            apps/ios/AITranslator-ios-v*-simulator.app.zip
+      - name: Release on tag
+        if: startsWith(github.ref, 'refs/tags/ios-v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            apps/ios/AITranslator-ios-v*-unsigned.ipa
+            apps/ios/AITranslator-ios-v*-simulator.app.zip
+          prerelease: true
+          body: |
+            愛翻譯 iOS 原型 ${{ github.ref_name }}（SwiftUI，bundle id com.ailivetranslate.app，繁體中文介面，四入口：影片 → 對話 → 語音 → 畫面/截圖/文字，目標語言預設繁體中文）。
+
+            ## ⚠️ 未簽章，無法直接裝真 iPhone
+            本 Release 的 IPA 是**未簽章**建置（CODE_SIGNING_ALLOWED=NO），**無法直接安裝到真 iPhone**，需 Apple Developer 簽章／TestFlight 才能安裝。模擬器 .app zip 供模擬器測試。**未真機實測**（開發者沒有 iPhone），僅 CI 模擬器建置＋單元測試通過。
+
+            ## 功能
+            - 影片：貼 YouTube/Twitch 連結，WKWebView 官方嵌入播放；公開聊天翻譯（YouTube 自寫最小 Innertube live chat 解析，不碰 GPL；Twitch 匿名 IRC 唯讀 justinfan）。推薦預設已是目標語言只顯示原文、其他才翻，可改只翻選定語系／全翻；純表情/連結/數字/刷屏不送翻譯並合併 ×N、同句快取；熱門抽樣顯示丟棄數；Super Chat/會員/置頂/版主優先；原文＋譯文雙行、可切只看譯文、語系小標籤。
+            - 翻譯後端：設定頁填 OpenAI 相容端點/模型/金鑰（Keychain 保存、遮罩顯示）或 Windows 本地版區網端點；無後端只顯示原文並引導設定。iOS 版不能直接連 Muse。
+            - 語音/對話：麥克風＋Apple Speech 辨識→後端翻譯；對話雙區可旋轉 180 度。畫面/文字：貼文字翻譯＋選圖 Vision OCR→翻譯。
+
+            ## 邊界
+            - iOS 沒有 Android 的內部音訊擷取，原型不做 ReplayKit：影片字幕靠官方字幕/聊天翻譯/麥克風或 Windows 本地版；畫面翻譯用相簿選圖 OCR，非即時螢幕擷取。
+            - 會員限定/私人聊天讀不到，不繞 DRM、會員或地區限制。
+            - YouTube 聊天解析已以公開直播真連線驗證；Twitch IRC 因建置沙盒 TCP 被擋未真連線，以 fixture 單元測試驗證，真連線待實測。
