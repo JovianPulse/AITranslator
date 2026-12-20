@@ -107,8 +107,11 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -1377,16 +1380,16 @@ public class MainActivity extends Activity {
     private static final String[] EXPORT_INT = {"modeGroup", "micSub", "micSensIdx",
             "sourceLangIdx", "backend", "engineIdx", "perfIdx", "featureIdx",
             "subtitleBgIdx", "convLangA", "convLangB", "providerIdx", "fallbackIdx",
-            "cloudTimeoutIdx", "cloudRetryIdx", "cloudTempIdx"};
+            "cloudTimeoutIdx", "cloudRetryIdx", "cloudTempIdx", "chatMode", "chatLangIdx"};
     private static final String[] EXPORT_BOOL = {"bilingual", "subtitleTop", "convTts",
             "convRotate", "cloudEnabled", "cloud_video", "cloud_conv", "cloud_voice",
-            "cloud_text", "cloudStream"};
+            "cloud_text", "cloudStream", "chatEnabled", "chatOnlyTranslated"};
     private void exportSettings() {
         saveSettings();
         try {
             JSONObject o = new JSONObject();
             o.put("app", "AITranslator-settings");
-            o.put("version", "1.6.7");
+            o.put("version", "1.6.9");
             o.put("note", "不含任何金鑰/token，匯入後需重新填金鑰");
             for (String k : EXPORT_STR) o.put(k, prefs.getString(k, ""));
             for (String k : EXPORT_INT) o.put(k, prefs.getInt(k, 0));
@@ -2159,7 +2162,7 @@ public class MainActivity extends Activity {
             if (r.isEmpty()) toast("還沒有最近連結，播放過一次就會記住");
             else { urlInput.setText(r); updateReadyInfo(); }
         });
-        clearBtn.setOnClickListener(v -> { urlInput.setText(""); currentUrl = ""; updateReadyInfo(); });
+        clearBtn.setOnClickListener(v -> { urlInput.setText(""); currentUrl = ""; chatStop("已清除連結，聊天翻譯停止"); chatSourceLabel = "尚未連線"; chatRefreshStatus(); updateReadyInfo(); });
         for (Button b : new Button[]{pasteBtn, recentBtn, clearBtn}) {
             b.setMinWidth(0); b.setSingleLine(true);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
@@ -2257,6 +2260,8 @@ public class MainActivity extends Activity {
         });
         stage.addView(fullscreenBtn);
         root.addView(stage); videoOnlyViews.add(stage);
+
+        buildChatUi(root); // v1.6.9 聊天室翻譯面板（影片入口專屬，不擋字幕/播放）
 
         status = new TextView(this); status.setTextSize(13);
         status.setTextColor(0xFFC7D2E8); status.setLineSpacing(0, 1.25f);
@@ -2935,6 +2940,7 @@ public class MainActivity extends Activity {
         if (!recent.isEmpty() && urlInput.getText().toString().trim().isEmpty()) urlInput.setText(recent);
         updateModeSections();
         loadingSettings = false;
+        refreshChatUiFromPrefs();
         selectFeature(prefs.getInt("featureIdx", 0));
         updateReadyInfo();
         updateSettingsDiag();
@@ -3134,12 +3140,863 @@ public class MainActivity extends Activity {
         return super.onKeyDown(keyCode, event);
     }
 
+    // ---------- v1.6.9 公開直播聊天室翻譯（YouTube＋Twitch） ----------
+    // 公開聊天免登入免金鑰：YouTube 自寫最小 Innertube（/next 取 continuation
+    // 後輪詢 get_live_chat），Twitch 匿名 IRC 唯讀（justinfan）。不引入
+    // NewPipeExtractor 或任何 GPL 程式碼；會員限定／私人／聊天關閉讀不到就
+    // 白話明講，不繞登入／地區／年齡限制，不產生假訊息。
+    // 四版統一預設：每則先偵測語系，已是目標語言只顯示原文、其他才翻；
+    // 純表情／純連結／純數字／重複刷屏不送翻譯（重複合併 ×N＋快取）；
+    // 冷門台全翻、熱門台抽樣只翻最新並顯示丟棄數；Super Chat／會員／
+    // 置頂／版主優先永遠翻譯（解析得到標記時）。關鍵字高亮不做。
+    private LinearLayout chatSection, chatList;
+    private ScrollView chatScroll;
+    private TextView chatStatus;
+    private Button chatToggleBtn, chatPauseBtn;
+    private CheckBox chatOnlyTrBox;
+    private Spinner chatModeSpinner, chatLangSpinner;
+    private static final String[] CHAT_MODES = {
+            "智慧翻譯（預設：已是目標語言不翻、熱門抽樣）",
+            "全翻（熱門台也不抽樣，可能延遲）",
+            "只翻選定語系"};
+    private volatile int chatGen = 0;
+    private volatile boolean chatPaused = false;
+    private volatile java.net.Socket chatSocket;
+    private String chatSourceKey = "";       // yt:<id> / tw:<channel>
+    private String chatSourceLabel = "尚未連線";
+    private String chatState = "貼上 YouTube／Twitch 公開直播連結播放後自動連線";
+    private int chatReceived = 0, chatDropped = 0, chatTranslated = 0, chatSeenCounter = 0;
+    private final ArrayDeque<Long> chatRateWindow = new ArrayDeque<>();
+    private final LinkedHashSet<String> chatSeenIds = new LinkedHashSet<>();
+    private final LinkedHashMap<String, String> chatCache = new LinkedHashMap<>();
+    private final HashMap<String, ChatRow> chatRepeatRows = new HashMap<>();
+    private final ArrayDeque<ChatRow> chatPending = new ArrayDeque<>();
+    private final HashMap<String, Translator> chatTranslators = new HashMap<>();
+    private final java.util.HashSet<String> chatModelReady = new java.util.HashSet<>();
+    private final java.util.HashSet<String> chatModelDownloading = new java.util.HashSet<>();
+    private boolean chatQueueRunning = false;
+
+    private static final class ChatRow {
+        LiveChat.Msg msg;
+        TextView view;
+        String detected = "unknown";
+        String translated = null;   // null＝未翻/不翻
+        String note = "";           // 如「熱門抽樣未翻」「翻譯失敗，顯示原文」
+        int repeat = 1;
+        long lastAt = 0;
+        java.util.List<String> protectedTokens;
+    }
+
+    private boolean chatEnabled() { return prefs.getBoolean("chatEnabled", true); }
+    private int chatMode() { return prefIdx("chatMode", 0, CHAT_MODES.length); }
+
+    private void buildChatUi(LinearLayout root) {
+        chatSection = new LinearLayout(this);
+        chatSection.setOrientation(LinearLayout.VERTICAL);
+        chatSection.setBackground(rounded(C_CARD, 14, C_STROKE, 1));
+        chatSection.setPadding(dp(12), dp(10), dp(12), dp(10));
+        LinearLayout.LayoutParams secLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        secLp.topMargin = dp(12);
+        chatSection.setLayoutParams(secLp);
+
+        LinearLayout head = new LinearLayout(this);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = new TextView(this);
+        title.setText("💬 聊天室翻譯（公開直播，免登入免金鑰）");
+        title.setTextSize(15); title.setTextColor(C_TEXT);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        chatToggleBtn = btn("");
+        chatToggleBtn.setMinWidth(0); chatToggleBtn.setMinHeight(dp(48));
+        chatToggleBtn.setOnClickListener(v -> {
+            boolean on = !chatEnabled();
+            prefs.edit().putBoolean("chatEnabled", on).apply();
+            refreshChatToggle();
+            if (on) {
+                chatSourceKey = "";
+                String u = currentUrl.isEmpty()
+                        ? urlInput.getText().toString().trim() : currentUrl;
+                if (u.isEmpty()) chatSetState("聊天翻譯已開啟，貼上 YouTube／Twitch "
+                        + "公開直播連結播放後自動連線");
+                else chatOnUrl(u);
+            } else {
+                chatStop("聊天翻譯已關閉（按右上開關可再開啟）");
+            }
+        });
+        head.addView(title); head.addView(chatToggleBtn);
+        chatSection.addView(head);
+
+        chatStatus = infoText(); chatStatus.setTextColor(C_TEXT); chatStatus.setTextSize(13);
+        chatSection.addView(chatStatus);
+
+        LinearLayout row1 = new LinearLayout(this);
+        chatPauseBtn = btn("⏸ 暫停");
+        chatPauseBtn.setOnClickListener(v -> {
+            chatPaused = !chatPaused;
+            chatPauseBtn.setText(chatPaused ? "▶ 繼續" : "⏸ 暫停");
+            chatRefreshStatus();
+        });
+        Button reconnectBtn = btn("重新連線");
+        reconnectBtn.setOnClickListener(v -> {
+            String u = currentUrl.isEmpty()
+                    ? urlInput.getText().toString().trim() : currentUrl;
+            if (u.isEmpty()) { toast("先貼上直播連結"); return; }
+            chatSourceKey = ""; chatOnUrl(u);
+        });
+        chatOnlyTrBox = new CheckBox(this);
+        chatOnlyTrBox.setText("只看譯文");
+        chatOnlyTrBox.setTextColor(C_TEXT); chatOnlyTrBox.setTextSize(14);
+        chatOnlyTrBox.setButtonTintList(ColorStateList.valueOf(C_ACCENT));
+        chatOnlyTrBox.setMinHeight(dp(52));
+        chatOnlyTrBox.setChecked(prefs.getBoolean("chatOnlyTranslated", false));
+        chatOnlyTrBox.setOnCheckedChangeListener((b, c) -> {
+            prefs.edit().putBoolean("chatOnlyTranslated", c).apply();
+            if (chatList != null) for (int i = 0; i < chatList.getChildCount(); i++) {
+                Object tag = chatList.getChildAt(i).getTag();
+                if (tag instanceof ChatRow) renderChatRow((ChatRow) tag);
+            }
+        });
+        for (View v : new View[]{chatPauseBtn, reconnectBtn, chatOnlyTrBox}) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            lp.setMarginEnd(dp(8)); lp.topMargin = dp(4);
+            if (v instanceof Button) ((Button) v).setMinWidth(0);
+            v.setLayoutParams(lp); row1.addView(v);
+        }
+        chatSection.addView(row1);
+
+        LinearLayout row2 = new LinearLayout(this);
+        chatModeSpinner = spinner(CHAT_MODES);
+        chatModeSpinner.setSelection(chatMode());
+        chatModeSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
+                if (!uiReady || loadingSettings) return;
+                prefs.edit().putInt("chatMode", pos).apply();
+                chatRefreshStatus();
+            }
+            @Override public void onNothingSelected(AdapterView<?> p) {}
+        });
+        chatLangSpinner = spinner(LANG_NAMES);
+        chatLangSpinner.setSelection(prefIdx("chatLangIdx", 3, LANG_NAMES.length));
+        chatLangSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
+                if (!uiReady || loadingSettings) return;
+                prefs.edit().putInt("chatLangIdx", pos).apply();
+            }
+            @Override public void onNothingSelected(AdapterView<?> p) {}
+        });
+        LinearLayout.LayoutParams mLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 2f);
+        mLp.setMarginEnd(dp(8)); mLp.topMargin = dp(4);
+        chatModeSpinner.setLayoutParams(mLp);
+        LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        lLp.topMargin = dp(4);
+        chatLangSpinner.setLayoutParams(lLp);
+        row2.addView(chatModeSpinner); row2.addView(chatLangSpinner);
+        chatSection.addView(row2);
+
+        chatScroll = new ScrollView(this);
+        chatScroll.setBackground(rounded(C_BG, 12, C_STROKE, 1));
+        LinearLayout.LayoutParams scLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(240));
+        scLp.topMargin = dp(8);
+        chatScroll.setLayoutParams(scLp);
+        chatList = new LinearLayout(this);
+        chatList.setOrientation(LinearLayout.VERTICAL);
+        chatList.setPadding(dp(10), dp(8), dp(10), dp(8));
+        TextView empty = infoText();
+        empty.setText("聊天訊息會顯示在這裡：作者＋原文＋譯文（[語系] 標籤）。");
+        chatList.addView(empty);
+        chatScroll.addView(chatList);
+        chatSection.addView(chatScroll);
+
+        TextView hint = infoText(); hint.setTextSize(12);
+        hint.setText("預設智慧翻譯：已是目標語言（目前目標見下方語言設定，預設繁體中文）"
+                + "只顯示原文，其他語系才翻；純表情／連結／數字與重複刷屏不送翻譯"
+                + "（合併計數 ×N）。熱門台抽樣只翻最新並顯示丟棄數；Super Chat／會員／"
+                + "置頂／版主優先翻譯。會員限定、私人或聊天已關閉的直播讀不到，"
+                + "本 App 不繞過登入／會員限制。全螢幕時面板不在畫面內，退出全螢幕看聊天，"
+                + "不擋字幕與播放。");
+        chatSection.addView(hint);
+
+        root.addView(chatSection);
+        videoOnlyViews.add(chatSection);
+        refreshChatToggle();
+        chatRefreshStatus();
+    }
+
+    private void refreshChatToggle() {
+        if (chatToggleBtn == null) return;
+        boolean on = chatEnabled();
+        chatToggleBtn.setText(on ? "聊天翻譯：開" : "聊天翻譯：關");
+        if (on) stylePrimary(chatToggleBtn);
+        else {
+            chatToggleBtn.setBackground(rounded(C_CARD2, 14, C_STROKE, 1));
+            chatToggleBtn.setTextColor(C_TEXT);
+        }
+    }
+
+    private void refreshChatUiFromPrefs() {
+        if (chatSection == null) return;
+        refreshChatToggle();
+        if (chatModeSpinner != null) chatModeSpinner.setSelection(chatMode());
+        if (chatLangSpinner != null)
+            chatLangSpinner.setSelection(prefIdx("chatLangIdx", 3, LANG_NAMES.length));
+        if (chatOnlyTrBox != null)
+            chatOnlyTrBox.setChecked(prefs.getBoolean("chatOnlyTranslated", false));
+        chatRefreshStatus();
+    }
+
+    private int chatRatePerMin() {
+        long now = System.currentTimeMillis();
+        synchronized (chatRateWindow) {
+            while (!chatRateWindow.isEmpty() && now - chatRateWindow.peekFirst() > 60000)
+                chatRateWindow.pollFirst();
+            return chatRateWindow.size();
+        }
+    }
+
+    private void chatSetState(String s) { chatState = s; chatRefreshStatus(); }
+
+    private void chatRefreshStatus() {
+        if (chatStatus == null) return;
+        String s = "來源：" + chatSourceLabel + "｜" + chatState
+                + "\n訊息 " + chatRatePerMin() + " 則/分鐘｜已收 " + chatReceived
+                + "｜已翻 " + chatTranslated + "｜丟棄/抽樣未翻 " + chatDropped
+                + (chatPaused ? "｜⏸ 已暫停（暫停期間訊息不顯示）" : "")
+                + "｜模式：" + CHAT_MODES[chatMode()].split("（")[0]
+                + "｜目標：" + LANG_NAMES[langSpinner == null ? 0
+                        : langSpinner.getSelectedItemPosition()];
+        ui.post(() -> { if (chatStatus != null) chatStatus.setText(s); });
+    }
+
+    private void chatStop(String reason) {
+        chatGen++;
+        chatSourceKey = "";
+        java.net.Socket s = chatSocket;
+        chatSocket = null;
+        if (s != null) { try { s.close(); } catch (Exception ignored) {} }
+        synchronized (chatPending) { chatPending.clear(); }
+        chatSetState(reason);
+    }
+
+    // 貼連結播放時自動辨識平台並連公開聊天（影片入口專屬）。
+    private void chatOnUrl(String url) {
+        if (chatSection == null) return;
+        if (!chatEnabled()) {
+            chatSetState("聊天翻譯已關閉（面板右上開關可開啟）");
+            return;
+        }
+        String ytId = LiveChat.youtubeId(url);
+        String twCh = ytId == null ? LiveChat.twitchChannel(url) : null;
+        if (ytId == null && twCh == null) {
+            chatStop("此連結不是 YouTube／Twitch 公開直播，沒有公開聊天室可翻"
+                    + "（HLS／其他網站不支援聊天翻譯，字幕翻譯不受影響）");
+            chatSourceLabel = "無聊天來源";
+            chatRefreshStatus();
+            return;
+        }
+        String key = ytId != null ? "yt:" + ytId : "tw:" + twCh;
+        if (key.equals(chatSourceKey)) return; // 同一場已在連線
+        chatStop("切換聊天來源…");
+        chatSourceKey = key;
+        chatReceived = 0; chatDropped = 0; chatTranslated = 0; chatSeenCounter = 0;
+        synchronized (chatRateWindow) { chatRateWindow.clear(); }
+        chatSeenIds.clear(); chatRepeatRows.clear();
+        ui.post(() -> {
+            if (chatList != null) chatList.removeAllViews();
+        });
+        final int gen = chatGen;
+        if (ytId != null) {
+            chatSourceLabel = "YouTube 公開聊天";
+            chatSetState("連線中（取得公開聊天 continuation）…");
+            new Thread(() -> chatYouTubeLoop(gen, ytId), "chat-yt").start();
+        } else {
+            chatSourceLabel = "Twitch 公開聊天（#" + twCh + "）";
+            chatSetState("連線中（匿名 IRC 唯讀，免登入）…");
+            new Thread(() -> chatTwitchLoop(gen, twCh), "chat-tw").start();
+        }
+    }
+
+    // ---------- YouTube Innertube 輪詢 ----------
+    private String[] chatHttp(String url, String method, JSONObject body) throws Exception {
+        HttpURLConnection c = open(url, method, 20000);
+        c.setRequestProperty("User-Agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                        + "(KHTML, like Gecko) Chrome/131.0 Safari/537.36");
+        c.setRequestProperty("Accept-Language", "zh-TW");
+        if (body != null) {
+            c.setRequestProperty("Content-Type", "application/json");
+            c.setRequestProperty("Origin", "https://www.youtube.com");
+            try (OutputStream os = c.getOutputStream()) {
+                os.write(body.toString().getBytes(StandardCharsets.UTF_8));
+            }
+        }
+        int code = c.getResponseCode();
+        InputStream in = code >= 200 && code < 300 ? c.getInputStream() : c.getErrorStream();
+        String text = "";
+        if (in != null) {
+            ByteArrayOutputStream o = new ByteArrayOutputStream();
+            byte[] b = new byte[16384]; int n;
+            while ((n = in.read(b)) > 0) o.write(b, 0, n);
+            text = new String(o.toByteArray(), StandardCharsets.UTF_8);
+        }
+        return new String[]{String.valueOf(code), text};
+    }
+
+    private void chatYouTubeLoop(int gen, String videoId) {
+        try {
+            String[] home = chatHttp("https://www.youtube.com/", "GET", null);
+            Matcher km = Pattern.compile("\"INNERTUBE_API_KEY\":\"([^\"]+)\"")
+                    .matcher(home[1]);
+            Matcher vm = Pattern.compile("\"INNERTUBE_CLIENT_VERSION\":\"([^\"]+)\"")
+                    .matcher(home[1]);
+            if (!km.find()) {
+                if (gen == chatGen) chatSetState("無法取得 YouTube 公開聊天入口"
+                        + "（網路或 YouTube 頁面變更）。下一步：確認網路後按「重新連線」，"
+                        + "或換一場公開直播。");
+                return;
+            }
+            String apiKey = km.group(1);
+            String clientVer = vm.find() ? vm.group(1) : "2.20240101.00.00";
+            JSONObject ctx = new JSONObject().put("client", new JSONObject()
+                    .put("clientName", "WEB").put("clientVersion", clientVer)
+                    .put("hl", "zh-TW").put("gl", "TW"));
+            String continuation = null;
+            boolean firstBatch = true;
+            int refetch = 0;
+            while (gen == chatGen) {
+                if (continuation == null) {
+                    JSONObject req = new JSONObject().put("context", ctx)
+                            .put("videoId", videoId);
+                    String[] r = chatHttp("https://www.youtube.com/youtubei/v1/next?key="
+                            + apiKey, "POST", req);
+                    if (!"200".equals(r[0])) {
+                        if (gen == chatGen) chatSetState("YouTube 聊天連線失敗（HTTP "
+                                + r[0] + "）。下一步：確認直播進行中且公開，稍後按"
+                                + "「重新連線」。");
+                        return;
+                    }
+                    LiveChat.YtInfo info = LiveChat.findYtChatInfo(new JSONObject(r[1]));
+                    if (info.isReplay) {
+                        if (gen == chatGen) chatSetState("這場直播已結束（只剩聊天重播），"
+                                + "即時聊天翻譯只支援進行中的公開直播。"
+                                + "下一步：換一場正在直播的公開連結。");
+                        return;
+                    }
+                    if (!info.hasRenderer || info.continuation == null) {
+                        if (gen == chatGen) chatSetState("找不到公開聊天室：可能尚未開播、"
+                                + "聊天已關閉、會員限定或私人直播，本 App 不繞過登入／"
+                                + "會員限制。下一步：確認直播進行中且聊天公開，"
+                                + "或換一場公開直播。");
+                        return;
+                    }
+                    continuation = info.continuation;
+                    firstBatch = true;
+                    if (gen == chatGen) chatSetState("已連線，接收公開聊天中");
+                }
+                JSONObject req = new JSONObject().put("context", ctx)
+                        .put("continuation", continuation);
+                String[] r = chatHttp(
+                        "https://www.youtube.com/youtubei/v1/live_chat/get_live_chat?key="
+                                + apiKey, "POST", req);
+                if (gen != chatGen) return;
+                if ("429".equals(r[0])) {
+                    chatSetState("YouTube 要求放慢請求（429），30 秒後自動重試…");
+                    Thread.sleep(30000);
+                    continue;
+                }
+                if (!"200".equals(r[0])) {
+                    if (++refetch <= 1) { continuation = null; continue; }
+                    chatSetState("YouTube 聊天中斷（HTTP " + r[0] + "）：直播可能已結束、"
+                            + "聊天已關閉或轉為會員限定。下一步：按「重新連線」或換公開直播。");
+                    return;
+                }
+                refetch = 0;
+                JSONObject resp = new JSONObject(r[1]);
+                java.util.List<LiveChat.Msg> msgs = LiveChat.parseYouTubeActions(resp);
+                if (firstBatch && msgs.size() > 12) {
+                    // 首批是歷史訊息，只取最新 12 則，避免翻舊訊息塞爆
+                    chatDropped += msgs.size() - 12;
+                    msgs = msgs.subList(msgs.size() - 12, msgs.size());
+                }
+                firstBatch = false;
+                for (LiveChat.Msg m : msgs) {
+                    if (gen != chatGen) return;
+                    chatOnMessage(m);
+                }
+                String next = LiveChat.nextContinuation(resp);
+                if (next == null) {
+                    chatSetState("YouTube 聊天已結束（直播結束或聊天關閉）。"
+                            + "下一步：換一場進行中的公開直播。");
+                    return;
+                }
+                continuation = next;
+                long wait = LiveChat.nextTimeoutMs(resp);
+                if (wait < 3000) wait = 3000;
+                if (wait > 8000) wait = 8000;
+                Thread.sleep(wait);
+            }
+        } catch (InterruptedException e) {
+            // 停止/切換來源，靜默結束
+        } catch (Exception e) {
+            if (gen == chatGen) chatSetState("YouTube 聊天連線失敗：" + e.getMessage()
+                    + "。下一步：確認網路後按「重新連線」。");
+        }
+    }
+
+    // ---------- Twitch 匿名 IRC ----------
+    private void chatTwitchLoop(int gen, String channel) {
+        int attempt = 0;
+        while (gen == chatGen && attempt < 5) {
+            java.net.Socket socket = null;
+            try {
+                socket = javax.net.ssl.SSLSocketFactory.getDefault()
+                        .createSocket("irc.chat.twitch.tv", 6697);
+                socket.setSoTimeout(360000);
+                chatSocket = socket;
+                OutputStream out = socket.getOutputStream();
+                String nick = "justinfan" + (10000 + (int) (Math.random() * 89999));
+                String login = "CAP REQ :twitch.tv/tags twitch.tv/commands\r\n"
+                        + "PASS oauth:anonymous\r\n"
+                        + "NICK " + nick + "\r\n"
+                        + "JOIN #" + channel + "\r\n";
+                out.write(login.getBytes(StandardCharsets.UTF_8));
+                out.flush();
+                java.io.BufferedReader br = new java.io.BufferedReader(
+                        new java.io.InputStreamReader(socket.getInputStream(),
+                                StandardCharsets.UTF_8));
+                boolean joined = false;
+                long joinedAt = System.currentTimeMillis();
+                String line;
+                while (gen == chatGen && (line = br.readLine()) != null) {
+                    if (LiveChat.isTwitchPing(line)) {
+                        out.write("PONG :tmi.twitch.tv\r\n"
+                                .getBytes(StandardCharsets.UTF_8));
+                        out.flush();
+                        continue;
+                    }
+                    if (!joined && (line.contains(" JOIN #" + channel)
+                            || line.contains("ROOMSTATE"))) {
+                        joined = true;
+                        joinedAt = System.currentTimeMillis();
+                        attempt = 0;
+                        if (gen == chatGen) chatSetState("已連線，接收公開聊天中"
+                                + "（匿名唯讀，不用登入）");
+                        continue;
+                    }
+                    if (line.contains(" NOTICE ") && gen == chatGen) {
+                        chatSetState("Twitch 聊天提示：" + line.substring(
+                                Math.min(line.length(), line.indexOf(" :") + 2))
+                                + "。若頻道未開播或聊天關閉／訂閱者限定，"
+                                + "公開唯讀連線讀不到，本 App 不繞過限制。");
+                        continue;
+                    }
+                    LiveChat.Msg m = LiveChat.parseTwitchLine(line);
+                    if (m != null) {
+                        if (!joined) {
+                            joined = true;
+                            if (gen == chatGen) chatSetState("已連線，接收公開聊天中"
+                                    + "（匿名唯讀，不用登入）");
+                        }
+                        chatOnMessage(m);
+                    }
+                }
+                if (gen == chatGen) {
+                    chatSetState("Twitch 聊天連線中斷，自動重連中…");
+                }
+            } catch (Exception e) {
+                if (gen == chatGen) chatSetState("Twitch 聊天連線失敗：" + e.getMessage()
+                        + "。下一步：確認網路與頻道名，稍後自動重連或按「重新連線」。");
+            } finally {
+                if (chatSocket == socket) chatSocket = null;
+                if (socket != null) { try { socket.close(); } catch (Exception ignored) {} }
+            }
+            attempt++;
+            if (gen != chatGen) return;
+            try { Thread.sleep(Math.min(30000, 3000L * attempt)); }
+            catch (InterruptedException e) { return; }
+        }
+        if (gen == chatGen) chatSetState("Twitch 聊天多次重連失敗：頻道可能未開播、"
+                + "聊天關閉或網路問題。下一步：確認頻道正在直播後按「重新連線」。");
+    }
+
+    // ---------- 共用聊天管線 ----------
+    private void chatOnMessage(LiveChat.Msg m) {
+        if (m == null || m.text == null || m.text.trim().isEmpty()) return;
+        long now = System.currentTimeMillis();
+        synchronized (chatRateWindow) { chatRateWindow.addLast(now); }
+        chatReceived++;
+        chatSeenCounter++;
+        if (chatPaused) { chatDropped++; chatRefreshStatus(); return; }
+        // 去重：id 優先，否則作者+時間+內容
+        String dedupKey = !m.id.isEmpty() ? "id:" + m.id
+                : m.author + "|" + m.timestampMs + "|" + m.text;
+        synchronized (chatSeenIds) {
+            if (chatSeenIds.contains(dedupKey)) { chatRefreshStatus(); return; }
+            chatSeenIds.add(dedupKey);
+            while (chatSeenIds.size() > 800) {
+                java.util.Iterator<String> it = chatSeenIds.iterator();
+                it.next(); it.remove();
+            }
+        }
+        // 重複刷屏合併（60 秒內同句）：計數 ×N，不重複顯示/翻譯
+        String norm = LiveChat.normalizeRepeat(m.text);
+        if (!m.priority && norm.length() >= 1) {
+            ChatRow prev = chatRepeatRows.get(norm);
+            if (prev != null && now - prev.lastAt < 60000 && prev.view != null
+                    && prev.view.getParent() != null) {
+                prev.repeat++;
+                prev.lastAt = now;
+                ui.post(() -> renderChatRow(prev));
+                chatRefreshStatus();
+                return;
+            }
+        }
+        // 熱門抽樣：>40 則/分鐘只顯示/翻譯抽樣（優先訊息永遠保留）；
+        // 「全翻」模式不抽樣。冷門台全翻。
+        int rate = chatRatePerMin();
+        if (!m.priority && chatMode() != 1 && rate > 40) {
+            int keepEvery = (int) Math.ceil(rate / 40.0);
+            if (chatSeenCounter % keepEvery != 0) {
+                chatDropped++;
+                chatRefreshStatus();
+                return;
+            }
+        }
+        ChatRow row = new ChatRow();
+        row.msg = m;
+        row.lastAt = now;
+        row.detected = LiveChat.detectLang(m.text);
+        if (!norm.isEmpty()) chatRepeatRows.put(norm, row);
+        ui.post(() -> addChatRowView(row));
+        decideChatTranslation(row);
+        chatRefreshStatus();
+    }
+
+    private void addChatRowView(ChatRow row) {
+        if (chatList == null) return;
+        TextView tv = new TextView(this);
+        tv.setTextSize(14); tv.setTextColor(C_TEXT);
+        tv.setLineSpacing(0, 1.25f);
+        tv.setPadding(dp(8), dp(6), dp(8), dp(6));
+        tv.setBackground(rounded(C_CARD, 10, 0, 0));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(6);
+        tv.setLayoutParams(lp);
+        tv.setTag(row);
+        row.view = tv;
+        chatList.addView(tv);
+        while (chatList.getChildCount() > 80) chatList.removeViewAt(0);
+        renderChatRow(row);
+        if (!chatPaused && chatScroll != null)
+            chatScroll.post(() -> chatScroll.fullScroll(View.FOCUS_DOWN));
+    }
+
+    private void renderChatRow(ChatRow row) {
+        if (row.view == null) return;
+        StringBuilder sb = new StringBuilder();
+        if (!row.msg.badge.isEmpty()) sb.append("⭐[").append(row.msg.badge).append("] ");
+        sb.append(row.msg.author.isEmpty() ? "（匿名）" : row.msg.author);
+        if (row.repeat > 1) sb.append(" ×").append(row.repeat);
+        boolean onlyTr = chatOnlyTrBox != null && chatOnlyTrBox.isChecked();
+        if (onlyTr && row.translated != null) {
+            sb.append("\n[").append(LiveChat.langLabel(row.detected)).append("] ")
+                    .append(row.translated);
+        } else {
+            sb.append("\n").append(row.msg.text);
+            if (row.translated != null) {
+                sb.append("\n[").append(LiveChat.langLabel(row.detected)).append("] ")
+                        .append(row.translated);
+            } else if (!row.note.isEmpty()) {
+                sb.append("\n（").append(row.note).append("）");
+            }
+        }
+        row.view.setText(sb.toString());
+    }
+
+    private void decideChatTranslation(ChatRow row) {
+        String target = targetLang();
+        String text = row.msg.text;
+        if (LiveChat.isSkippable(text)) return; // 純表情/連結/數字不翻
+        boolean zhConvert = "zh-TW".equals(target) && "zh-CN".equals(row.detected);
+        if (zhConvert) {
+            row.translated = TraditionalChinese.convert(text);
+            chatTranslated++;
+            ui.post(() -> renderChatRow(row));
+            return;
+        }
+        if (LiveChat.isTargetLang(row.detected, target)) {
+            if ("zh-TW".equals(target) && "zh".equals(row.detected)) {
+                row.translated = TraditionalChinese.convert(text);
+                if (row.translated.equals(text)) row.translated = null;
+                else chatTranslated++;
+                ui.post(() -> renderChatRow(row));
+            }
+            return; // 已是目標語言只顯示原文
+        }
+        if (chatMode() == 2 && !row.msg.priority) {
+            String selected = LANG_CODES[prefIdx("chatLangIdx", 3, LANG_CODES.length)];
+            boolean match = selected.equals(row.detected)
+                    || (selected.startsWith("zh") && row.detected.startsWith("zh"));
+            if (!match) return; // 只翻選定語系（優先訊息除外）
+        }
+        String cacheKey = row.detected + "|" + target + "|"
+                + LiveChat.normalizeRepeat(text);
+        String cached;
+        synchronized (chatCache) { cached = chatCache.get(cacheKey); }
+        if (cached != null) {
+            row.translated = cached;
+            chatTranslated++;
+            ui.post(() -> renderChatRow(row));
+            return;
+        }
+        synchronized (chatPending) {
+            chatPending.addLast(row);
+            // 佇列上限：丟最舊的非優先訊息並計數，優先永遠保留
+            while (chatPending.size() > 40) {
+                ChatRow drop = null;
+                for (ChatRow r : chatPending) if (!r.msg.priority) { drop = r; break; }
+                if (drop == null) break;
+                chatPending.remove(drop);
+                drop.note = "熱門抽樣未翻";
+                chatDropped++;
+                final ChatRow d = drop;
+                ui.post(() -> renderChatRow(d));
+            }
+        }
+        scheduleChatQueue();
+    }
+
+    private void scheduleChatQueue() {
+        synchronized (chatPending) {
+            if (chatQueueRunning) return;
+            chatQueueRunning = true;
+        }
+        ui.postDelayed(this::processChatQueue, 600);
+    }
+
+    // 批次合併：同語系最多 8 則一批（雲端一次請求、ML Kit 逐則快速翻），
+    // 單則失敗不卡整體。
+    private void processChatQueue() {
+        java.util.List<ChatRow> batch = new ArrayList<>();
+        synchronized (chatPending) {
+            chatQueueRunning = false;
+            if (chatPending.isEmpty()) return;
+            // 優先訊息先翻
+            ChatRow first = null;
+            for (ChatRow r : chatPending) if (r.msg.priority) { first = r; break; }
+            if (first == null) first = chatPending.peekFirst();
+            String lang = first.detected;
+            java.util.Iterator<ChatRow> it = chatPending.iterator();
+            while (it.hasNext() && batch.size() < 8) {
+                ChatRow r = it.next();
+                if (r.detected.equals(lang)) { batch.add(r); it.remove(); }
+            }
+            if (!chatPending.isEmpty()) {
+                chatQueueRunning = true;
+                ui.postDelayed(this::processChatQueue, 600);
+            }
+        }
+        if (batch.isEmpty()) return;
+        boolean cloud = cloudEnabledFor("video");
+        if (cloud && fallbackIdx() != 1) {
+            net.execute(() -> {
+                try {
+                    java.util.List<String> outs = cloudTranslateChatBatch(batch);
+                    for (int i = 0; i < batch.size(); i++)
+                        finishChatTranslation(batch.get(i), outs.get(i));
+                } catch (Exception e) {
+                    if (fallbackIdx() == 2) {
+                        for (ChatRow r : batch) failChatTranslation(r,
+                                "雲端翻譯失敗，顯示原文");
+                    } else {
+                        for (ChatRow r : batch) mlTranslateChatRow(r, false);
+                    }
+                }
+            });
+        } else {
+            for (ChatRow r : batch) mlTranslateChatRow(r, cloud && fallbackIdx() == 1);
+        }
+    }
+
+    // 表情/連結/@提及保護：換成佔位符再翻，譯後還原，保留原文不翻。
+    private String protectChatText(ChatRow row) {
+        row.protectedTokens = new ArrayList<>();
+        String t = row.msg.text;
+        Pattern p = Pattern.compile(
+                "(https?://\\S+|www\\.\\S+|:[A-Za-z0-9_]{2,}:|@\\S+)");
+        Matcher m = p.matcher(t);
+        StringBuffer sb = new StringBuffer();
+        while (m.find()) {
+            int idx = row.protectedTokens.size();
+            row.protectedTokens.add(m.group());
+            m.appendReplacement(sb, Matcher.quoteReplacement("⟦" + idx + "⟧"));
+        }
+        m.appendTail(sb);
+        return sb.toString();
+    }
+
+    private String restoreChatText(ChatRow row, String translated) {
+        if (translated == null) return null;
+        String out = translated;
+        if (row.protectedTokens != null) {
+            for (int i = 0; i < row.protectedTokens.size(); i++)
+                out = out.replace("⟦" + i + "⟧", row.protectedTokens.get(i));
+        }
+        if ("zh-TW".equals(targetLang())) out = TraditionalChinese.convert(out);
+        return out.trim();
+    }
+
+    private java.util.List<String> cloudTranslateChatBatch(
+            java.util.List<ChatRow> batch) throws Exception {
+        JSONArray arr = new JSONArray();
+        for (ChatRow r : batch) arr.put(protectChatText(r));
+        String targetName = LANG_NAMES[langSpinner.getSelectedItemPosition()];
+        try {
+            String base = prefs.getString("trEndpoint", "https://api.openai.com/v1");
+            JSONObject body = new JSONObject();
+            body.put("model", prefs.getString("trModel", "gpt-4o-mini"));
+            body.put("temperature", cloudTemp());
+            JSONArray msgs = new JSONArray();
+            msgs.put(new JSONObject().put("role", "system").put("content",
+                    "你是直播聊天翻譯。輸入是 JSON 字串陣列，把每個字串翻成"
+                            + targetName + "，保留 ⟦數字⟧ 佔位符原樣，"
+                            + "只輸出同長度 JSON 字串陣列，不要解釋。"));
+            msgs.put(new JSONObject().put("role", "user").put("content", arr.toString()));
+            body.put("messages", msgs);
+            String out = sendChat(base, prefs.getString("trKey", ""), body, false);
+            int s = out.indexOf('['), e = out.lastIndexOf(']');
+            if (s < 0 || e <= s) throw new Exception("雲端批次回傳格式不符");
+            JSONArray res = new JSONArray(out.substring(s, e + 1));
+            if (res.length() != batch.size())
+                throw new Exception("雲端批次回傳數量不符");
+            java.util.List<String> outs = new ArrayList<>();
+            for (int i = 0; i < res.length(); i++) outs.add(res.optString(i, ""));
+            recordCloudUsage(arr.toString().length(), true);
+            return outs;
+        } catch (Exception e) {
+            recordCloudUsage(arr.toString().length(), false);
+            throw e;
+        }
+    }
+
+    private void mlTranslateChatRow(ChatRow row, boolean cloudFallback) {
+        String srcMl = mlLang(row.detected), tgtMl = mlLang(targetLang());
+        if (srcMl.equals(tgtMl)) { ui.post(() -> renderChatRow(row)); return; }
+        String pair = srcMl + "->" + tgtMl;
+        Translator tr;
+        synchronized (chatTranslators) {
+            tr = chatTranslators.get(pair);
+            if (tr == null) {
+                tr = Translation.getClient(new TranslatorOptions.Builder()
+                        .setSourceLanguage(srcMl).setTargetLanguage(tgtMl).build());
+                chatTranslators.put(pair, tr);
+            }
+        }
+        final Translator ftr = tr;
+        Runnable doIt = () -> {
+            final java.util.concurrent.atomic.AtomicBoolean done =
+                    new java.util.concurrent.atomic.AtomicBoolean(false);
+            ui.postDelayed(() -> {
+                if (done.compareAndSet(false, true))
+                    failChatTranslation(row, "翻譯逾時，顯示原文");
+            }, 10000);
+            ftr.translate(protectChatText(row))
+                    .addOnSuccessListener(out -> {
+                        if (done.compareAndSet(false, true))
+                            finishChatTranslation(row, out);
+                    })
+                    .addOnFailureListener(e -> {
+                        if (!done.compareAndSet(false, true)) return;
+                        if (cloudFallback) {
+                            net.execute(() -> {
+                                try {
+                                    String out = cloudTranslate(protectChatText(row),
+                                            LANG_NAMES[langSpinner
+                                                    .getSelectedItemPosition()]);
+                                    finishChatTranslation(row, out);
+                                } catch (Exception ex) {
+                                    failChatTranslation(row, "翻譯失敗，顯示原文");
+                                }
+                            });
+                        } else failChatTranslation(row, "翻譯失敗，顯示原文");
+                    });
+        };
+        synchronized (chatModelReady) {
+            if (chatModelReady.contains(pair)) { doIt.run(); return; }
+        }
+        // 模型未下載：先顯示原文，下載完成後補翻（不卡其他訊息）
+        row.note = "語言模型下載中，稍後補翻";
+        ui.post(() -> renderChatRow(row));
+        synchronized (chatModelDownloading) {
+            if (chatModelDownloading.contains(pair)) {
+                // 已在下載：排回佇列稍後再試
+                ui.postDelayed(() -> {
+                    synchronized (chatPending) { chatPending.addLast(row); }
+                    scheduleChatQueue();
+                }, 3000);
+                return;
+            }
+            chatModelDownloading.add(pair);
+        }
+        ftr.downloadModelIfNeeded(new DownloadConditions.Builder().build())
+                .addOnSuccessListener(v -> {
+                    synchronized (chatModelReady) { chatModelReady.add(pair); }
+                    synchronized (chatModelDownloading) {
+                        chatModelDownloading.remove(pair);
+                    }
+                    row.note = "";
+                    doIt.run();
+                })
+                .addOnFailureListener(e -> {
+                    synchronized (chatModelDownloading) {
+                        chatModelDownloading.remove(pair);
+                    }
+                    failChatTranslation(row, "語言模型下載失敗，顯示原文"
+                            + "（確認網路後新訊息會再試）");
+                });
+    }
+
+    private void finishChatTranslation(ChatRow row, String rawOut) {
+        String out = restoreChatText(row, rawOut);
+        if (out == null || out.isEmpty()) {
+            failChatTranslation(row, "翻譯無結果，顯示原文");
+            return;
+        }
+        row.translated = out;
+        row.note = "";
+        chatTranslated++;
+        String cacheKey = row.detected + "|" + targetLang() + "|"
+                + LiveChat.normalizeRepeat(row.msg.text);
+        synchronized (chatCache) {
+            chatCache.put(cacheKey, out);
+            while (chatCache.size() > 200) {
+                java.util.Iterator<String> it = chatCache.keySet().iterator();
+                it.next(); it.remove();
+            }
+        }
+        ui.post(() -> renderChatRow(row));
+        chatRefreshStatus();
+    }
+
+    private void failChatTranslation(ChatRow row, String note) {
+        row.note = note;
+        ui.post(() -> renderChatRow(row));
+        chatRefreshStatus();
+    }
+
     // ---------- 播放 ----------
     private void playUrl(String url) {
         if (url.isEmpty()) { toast("先貼上直播連結，或按「貼上連結」"); updateReadyInfo(); return; }
         saveSettings();
         currentUrl = url;
         prefs.edit().putString("recentUrl", url).apply();
+        chatOnUrl(url); // v1.6.9 自動辨識平台連公開聊天（免登入免金鑰）
         updateReadyInfo();
         String ytId = youtubeId(url);
         if (url.contains(".m3u8")) {
@@ -5102,6 +5959,10 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        chatGen++;
+        java.net.Socket cs = chatSocket;
+        if (cs != null) { try { cs.close(); } catch (Exception ignored) {} }
+        for (Translator t : chatTranslators.values()) { try { t.close(); } catch (Exception ignored) {} }
         if (internalActive) stopInternal();
         recording = false;
         internalActive = false;

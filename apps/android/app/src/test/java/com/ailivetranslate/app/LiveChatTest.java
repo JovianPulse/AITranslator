@@ -1,0 +1,164 @@
+package com.ailivetranslate.app;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+import org.json.JSONObject;
+import org.junit.Test;
+
+import java.util.List;
+
+// v1.6.9 聊天解析單元測試。YouTube fixture 依 2026-12-20 公開直播
+// （Al Jazeera English／三立新聞 24 小時直播）真連線錄製的 get_live_chat
+// 結構修剪；Twitch fixture 依匿名 IRC（tags）格式錄製。沙盒直連 TCP 被擋，
+// Twitch 真連線未在此驗證，以 fixture 補齊解析、真機再驗。
+public class LiveChatTest {
+
+    @Test public void youtubeIdAndTwitchChannel() {
+        assertEquals("gCNeDWCI0vo",
+                LiveChat.youtubeId("https://www.youtube.com/watch?v=gCNeDWCI0vo"));
+        assertEquals("yeYC0mbSIOo",
+                LiveChat.youtubeId("https://youtube.com/live/yeYC0mbSIOo?si=x"));
+        assertEquals("abc123XYZ_-", LiveChat.youtubeId("https://youtu.be/abc123XYZ_-"));
+        assertNull(LiveChat.youtubeId("https://example.com/watch?v=gCNeDWCI0vo"));
+        assertEquals("riotgames", LiveChat.twitchChannel("https://www.twitch.tv/riotgames"));
+        assertEquals("some_channel",
+                LiveChat.twitchChannel("https://m.twitch.tv/Some_Channel?x=1"));
+        assertNull(LiveChat.twitchChannel("https://www.twitch.tv/videos/123456"));
+    }
+
+    @Test public void parseYouTubeActionsRecorded() throws Exception {
+        String json = "{\"continuationContents\":{\"liveChatContinuation\":{"
+                + "\"continuations\":[{\"invalidationContinuationData\":{"
+                + "\"timeoutMs\":10000,\"continuation\":\"CONT2\"}}],"
+                + "\"actions\":["
+                + "{\"addChatItemAction\":{\"item\":{\"liveChatTextMessageRenderer\":{"
+                + "\"id\":\"m1\",\"timestampUsec\":\"1797732595575450\","
+                + "\"authorName\":{\"simpleText\":\"@AnaMae69\"},"
+                + "\"message\":{\"runs\":[{\"text\":\"Felipe\"},"
+                + "{\"emoji\":{\"emojiId\":\"♾\",\"shortcuts\":[\":infinity:\"]}},"
+                + "{\"text\":\"Jade\"}]}}}}},"
+                + "{\"addChatItemAction\":{\"item\":{\"liveChatPlaceholderItemRenderer\":"
+                + "{\"id\":\"p1\"}}}},"
+                + "{\"addChatItemAction\":{\"item\":{\"liveChatTextMessageRenderer\":{"
+                + "\"id\":\"m2\",\"authorName\":{\"simpleText\":\"@mod\"},"
+                + "\"authorBadges\":[{\"liveChatAuthorBadgeRenderer\":"
+                + "{\"tooltip\":\"Moderator\"}}],"
+                + "\"message\":{\"runs\":[{\"text\":\"こんにちは\"},"
+                + "{\"emoji\":{\"emojiId\":\"UCabc/custom1\","
+                + "\"shortcuts\":[\":_wave:\"]}}]}}}}},"
+                + "{\"addChatItemAction\":{\"item\":{\"liveChatPaidMessageRenderer\":{"
+                + "\"id\":\"m3\",\"authorName\":{\"simpleText\":\"@fan\"},"
+                + "\"purchaseAmountText\":{\"simpleText\":\"NT$75.00\"},"
+                + "\"message\":{\"runs\":[{\"text\":\"応援しています！\"}]}}}}},"
+                + "{\"addBannerToLiveChatCommand\":{\"bannerRenderer\":{"
+                + "\"liveChatBannerRenderer\":{\"contents\":{"
+                + "\"liveChatTextMessageRenderer\":{\"id\":\"m4\","
+                + "\"authorName\":{\"simpleText\":\"@owner\"},"
+                + "\"message\":{\"runs\":[{\"text\":\"置頂公告 hello\"}]}}}}}}}"
+                + "]}}}";
+        JSONObject resp = new JSONObject(json);
+        List<LiveChat.Msg> msgs = LiveChat.parseYouTubeActions(resp);
+        assertEquals(4, msgs.size());
+        assertEquals("@AnaMae69", msgs.get(0).author);
+        assertEquals("Felipe♾Jade", msgs.get(0).text);
+        assertEquals(1797732595575L, msgs.get(0).timestampMs);
+        assertFalse(msgs.get(0).priority);
+        assertTrue(msgs.get(1).priority);
+        assertEquals("版主", msgs.get(1).badge);
+        assertEquals("こんにちは:_wave:", msgs.get(1).text);
+        assertTrue(msgs.get(2).priority);
+        assertEquals("Super Chat NT$75.00", msgs.get(2).badge);
+        assertTrue(msgs.get(3).priority);
+        assertTrue(msgs.get(3).badge.contains("置頂"));
+        assertEquals("CONT2", LiveChat.nextContinuation(resp));
+        assertEquals(10000L, LiveChat.nextTimeoutMs(resp));
+    }
+
+    @Test public void findYtChatInfoAndReplay() throws Exception {
+        String live = "{\"contents\":{\"x\":{\"liveChatRenderer\":{"
+                + "\"isReplay\":false,\"continuations\":[{\"invalidationContinuationData\":"
+                + "{\"continuation\":\"ABC\",\"timeoutMs\":5000}}]}}}}";
+        LiveChat.YtInfo info = LiveChat.findYtChatInfo(new JSONObject(live));
+        assertTrue(info.hasRenderer);
+        assertFalse(info.isReplay);
+        assertEquals("ABC", info.continuation);
+
+        String replay = "{\"contents\":{\"liveChatRenderer\":{\"isReplay\":true,"
+                + "\"continuations\":[{\"reloadContinuationData\":"
+                + "{\"continuation\":\"XYZ\"}}]}}}";
+        LiveChat.YtInfo r = LiveChat.findYtChatInfo(new JSONObject(replay));
+        assertTrue(r.isReplay);
+
+        LiveChat.YtInfo none = LiveChat.findYtChatInfo(new JSONObject("{\"a\":1}"));
+        assertFalse(none.hasRenderer);
+        assertNull(none.continuation);
+    }
+
+    @Test public void parseTwitchLines() {
+        String line = "@badge-info=subscriber/12;badges=moderator/1,subscriber/12;"
+                + "display-name=ModUser;id=abc-123;tmi-sent-ts=1797732595575 "
+                + ":moduser!moduser@moduser.tmi.twitch.tv PRIVMSG #somechannel "
+                + ":こんにちは Kappa こんにちは";
+        LiveChat.Msg m = LiveChat.parseTwitchLine(line);
+        assertNotNull(m);
+        assertEquals("abc-123", m.id);
+        assertEquals("ModUser", m.author);
+        assertEquals("こんにちは Kappa こんにちは", m.text);
+        assertTrue(m.priority);
+        assertEquals("版主", m.badge);
+        assertEquals(1797732595575L, m.timestampMs);
+
+        LiveChat.Msg sub = LiveChat.parseTwitchLine(
+                "@badges=subscriber/3;display-name=Fan;id=x1 "
+                        + ":fan!fan@fan.tmi.twitch.tv PRIVMSG #ch :hola gracias");
+        assertNotNull(sub);
+        assertTrue(sub.priority);
+        assertEquals("訂閱者", sub.badge);
+
+        LiveChat.Msg plain = LiveChat.parseTwitchLine(
+                ":viewer!viewer@viewer.tmi.twitch.tv PRIVMSG #ch :hello world");
+        assertNotNull(plain);
+        assertFalse(plain.priority);
+        assertEquals("viewer", plain.author);
+
+        assertNull(LiveChat.parseTwitchLine(
+                ":tmi.twitch.tv ROOMSTATE #ch"));
+        assertNull(LiveChat.parseTwitchLine(
+                ":justinfan123!justinfan123@justinfan123.tmi.twitch.tv JOIN #ch"));
+        assertTrue(LiveChat.isTwitchPing("PING :tmi.twitch.tv"));
+        assertFalse(LiveChat.isTwitchPing(":x PRIVMSG #ch :PING"));
+    }
+
+    @Test public void detectLangAndTarget() {
+        assertEquals("ja", LiveChat.detectLang("こんにちは、元気ですか"));
+        assertEquals("ko", LiveChat.detectLang("안녕하세요"));
+        assertEquals("zh-TW", LiveChat.detectLang("這個直播真的很好看，我們一起看"));
+        assertEquals("zh-CN", LiveChat.detectLang("这个直播真的很好看，我们一起看"));
+        assertEquals("en", LiveChat.detectLang("hello everyone, great stream"));
+        assertEquals("es", LiveChat.detectLang("hola, muchas gracias"));
+        assertEquals("th", LiveChat.detectLang("สวัสดีครับ"));
+        assertEquals("ru", LiveChat.detectLang("привет всем"));
+        assertTrue(LiveChat.isTargetLang("zh-TW", "zh-TW"));
+        assertTrue(LiveChat.isTargetLang("zh", "zh-TW"));
+        assertFalse(LiveChat.isTargetLang("zh-CN", "zh-TW"));
+        assertFalse(LiveChat.isTargetLang("ja", "zh-TW"));
+        assertEquals("日文", LiveChat.langLabel("ja"));
+    }
+
+    @Test public void skippableAndRepeat() {
+        assertTrue(LiveChat.isSkippable("😂😂😂"));
+        assertTrue(LiveChat.isSkippable("https://example.com/abc"));
+        assertTrue(LiveChat.isSkippable("12345"));
+        assertTrue(LiveChat.isSkippable(":_wave: :_wave:"));
+        assertTrue(LiveChat.isSkippable("@someone"));
+        assertFalse(LiveChat.isSkippable("hello 😂"));
+        assertFalse(LiveChat.isSkippable("好看 https://example.com"));
+        assertEquals(LiveChat.normalizeRepeat("GG！ GG"),
+                LiveChat.normalizeRepeat("gg gg"));
+        assertEquals("草草草", LiveChat.normalizeRepeat("草 草 草！"));
+    }
+}

@@ -50,7 +50,8 @@ jobs:
         run: |
           # 一律 assembleRelease：debug 建置原生庫未最佳化，辨識會慢到逾時。
           # 無 keystore secrets 時 build.gradle 退回 debug 簽章（僅供測試）。
-          gradle assembleRelease
+          # v1.6.9 先跑聊天解析單元測試（fixture），再一律 assembleRelease
+          gradle testReleaseUnitTest assembleRelease
           APK=$(find app/build/outputs/apk -name '*.apk' | head -1)
           VER=$(grep -o 'versionName "[^"]*"' app/build.gradle | cut -d'"' -f2)
           cp "$APK" "AITranslator-android-v${VER}.apk"
@@ -80,3 +81,5 @@ jobs:
           files: apps/android/AITranslator-android-v*.apk
           body_path: apps/android/release-signing-note.md
           append_body: true
+          # 無正式 keystore 的 debug 簽章測試版標 prerelease，不冒充正式版
+          prerelease: ${{ env.HAS_KEYSTORE != '1' }}

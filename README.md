@@ -7,9 +7,9 @@
 
 | 版本 | 目錄 | 狀態 |
 |---|---|---|
-| Android App | `apps/android/` | v1.6.8：對話／語音／畫面・截圖・文字翻譯不用直播連結（進入不顯示連結欄位／播放器／貼連結步驟，語音啟動不再被「先貼上直播連結」擋下）；v1.6.7：本地/雲端模型設定優化（供應商範本、辨識/翻譯/OCR 分開模型、GET /models 清單、逾時/重試/溫度/串流、備援順序、分項連線測試、用量估算、設定匯出入不含金鑰、恢復預設）＋四大功能入口（影片即時翻譯→對話翻譯→語音翻譯→畫面・截圖・文字翻譯 OCR）＋直觀三步流程（貼連結→開始翻譯→看字幕）、推薦模型一鍵下載、進階設定收合；三模式（內部音訊／麥克風／本地後端串流）＋CPU ONNX 辨識（SenseVoice 預設・Moonshine Base JA・Streaming Zipformer 八語）＋ML Kit 翻譯＋硬體檢測建議 |
-| Windows 本地版 | `apps/windows/` | 待上傳：yt-dlp 抓串流＋STT/翻譯供應商 |
-| 瀏覽器插件 | `apps/extension/` | v0.3.1（prerelease，XPI 未簽章）：頁面字幕/captureStream 切塊送後端；本地/雲端模型設定優化 |
+| Android App | `apps/android/` | v1.6.9：YouTube＋Twitch 公開直播聊天室翻譯（免登入免金鑰，見下方專節）；v1.6.8：對話／語音／畫面・截圖・文字翻譯不用直播連結（進入不顯示連結欄位／播放器／貼連結步驟，語音啟動不再被「先貼上直播連結」擋下）；v1.6.7：本地/雲端模型設定優化（供應商範本、辨識/翻譯/OCR 分開模型、GET /models 清單、逾時/重試/溫度/串流、備援順序、分項連線測試、用量估算、設定匯出入不含金鑰、恢復預設）＋四大功能入口（影片即時翻譯→對話翻譯→語音翻譯→畫面・截圖・文字翻譯 OCR）＋直觀三步流程（貼連結→開始翻譯→看字幕）、推薦模型一鍵下載、進階設定收合；三模式（內部音訊／麥克風／本地後端串流）＋CPU ONNX 辨識（SenseVoice 預設・Moonshine Base JA・Streaming Zipformer 八語）＋ML Kit 翻譯＋硬體檢測建議 |
+| Windows 本地版 | `apps/windows/` | v1.6.0：YouTube＋Twitch 公開直播聊天室翻譯；v1.5.0 四入口、本地/雲端模型設定、yt-dlp/ffmpeg 抓串流 |
+| 瀏覽器插件 | `apps/extension/` | v0.4.0：YouTube＋Twitch 公開直播聊天室翻譯；頁面字幕/captureStream 切塊送後端；本地/雲端模型設定優化（XPI 未簽章） |
 | Muse 空間版 | `apps/space/` | 待上傳：規格與匯出（沙盒無法擷取嵌入播放器音訊） |
 | 共用規格 | `shared/` | 待上傳：診斷欄位、字幕格式、簡繁對照 |
 
@@ -22,6 +22,47 @@
 ```bash
 cd apps/android && ./gradlew assembleRelease
 ```
+
+## Android 聊天室翻譯（v1.6.9）
+
+影片翻譯入口貼 YouTube／Twitch 公開直播連結播放後，播放器下方聊天面板
+自動辨識平台並連公開聊天（面板右上開關可關，預設開）：
+
+- **YouTube**：自寫最小 Innertube 解析（`/next` 取 continuation 後輪詢
+  `get_live_chat`，解析 `addChatItemAction` 作者／訊息 runs／表情），
+  不引入 NewPipeExtractor 或任何 GPL 程式碼。
+- **Twitch**：匿名 IRC 唯讀（TLS 連 `irc.chat.twitch.tv:6697`，
+  `justinfan`＋隨機數，處理 PING/PONG、JOIN、PRIVMSG 與 tags 徽章），
+  頻道名由 `twitch.tv/<channel>` 連結取得。
+- 公開聊天免登入、免金鑰。會員限定／私人／聊天已關閉／已結束直播
+  讀不到，面板會白話說明原因與下一步；不繞過登入／地區／年齡限制，
+  不產生假訊息。HLS／其他網站沒有公開聊天室，面板會明示不支援。
+- 四版統一預設：每則先偵測語系，已是目標語言（預設繁體中文）只顯示
+  原文、其他語系才翻（簡體中文轉繁體）；設定可改「全翻（熱門也不
+  抽樣）」或「只翻選定語系」。純表情／純連結／純數字／重複刷屏不送
+  翻譯，重複合併計數（×N），同句短時間重複用翻譯快取；表情符號、
+  連結與 @提及保留原文不翻。
+- 冷門台全翻；熱門台（>40 則/分鐘）抽樣只翻最新並顯示丟棄數，佇列
+  上限 40。Super Chat／Super Sticker／會員／置頂／版主／頻道主／
+  Twitch 訂閱者・VIP（解析得到標記時）優先、永遠翻譯、不抽樣丟棄。
+- 顯示原文＋譯文雙行、譯文標語系小標籤（如 `[日文]`），可暫停、
+  可切只看譯文；狀態顯示聊天來源／連線狀態／每分鐘訊息數／丟棄數／
+  錯誤白話原因與下一步。翻譯沿用既有引擎（ML Kit 預設、雲端已設定
+  時沿用影片功能開關），同語系批次合併（雲端一次請求最多 8 則），
+  單則失敗顯示原文不卡整體。關鍵字高亮不做。
+- 全螢幕時聊天面板不在畫面內（退出全螢幕看聊天），不擋字幕與播放；
+  對話／語音／畫面・截圖・文字三入口不顯示聊天面板、不要求直播連結。
+
+實測狀態（v1.6.9）：YouTube 解析已以當下公開直播真連線驗證
+（Al Jazeera English、三立新聞 24 小時直播，各取得 60+ 則真實聊天
+並正確解析作者／訊息／表情；已結束直播正確判為聊天重播）。
+Twitch 匿名 IRC 因建置沙盒直連 TCP 被擋，未能在此真連線，以錄製
+fixture 單元測試（`LiveChatTest`，Actions 建置時執行）驗證解析，
+真連線待真機實測。真機手感、熱門台節流、會員聊天、全螢幕聊天面板
+均待紅米 Note 10 5G 實測，不要宣稱已驗證。
+
+簽章維持 debug 簽章測試版（prerelease，非正式版）：正式 keystore
+尚未產生，安裝 v1.6.9 前請先解除安裝舊版，設定與已下載模型會重設。
 
 ## Android 模式與辨識引擎（v1.6.3）
 
@@ -90,7 +131,7 @@ GitHub Actions（`.github/workflows/android.yml`）：push 到
 
 ```
 AITranslator/
-  apps/android/      # Android App（v1.6.8）
+  apps/android/      # Android App（v1.6.9）
   apps/windows/      # Windows 本地版（待補上）
   apps/extension/    # 瀏覽器插件（待補上）
   apps/space/        # Muse 空間版規格/匯出（待補上）
