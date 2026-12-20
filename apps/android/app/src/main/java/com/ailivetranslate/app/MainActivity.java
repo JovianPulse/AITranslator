@@ -317,6 +317,9 @@ public class MainActivity extends Activity {
     // v1.6.8：影片專屬欄位（直播連結/播放器/翻譯方式/主按鈕等）只在影片功能顯示，
     // 對話/語音/畫面文字不需直播連結，進入時不應看到連結欄位或貼連結步驟。
     private final ArrayList<View> videoOnlyViews = new ArrayList<>();
+    // v1.6.17：語音辨識模型相關 UI（推薦卡/下載/音量/診斷）只供影片/對話/語音；
+    // 畫面/截圖/文字走 OCR＋翻譯，不顯示，避免誤以為圖文用語音模型。
+    private final ArrayList<View> speechModelViews = new ArrayList<>();
     private TextView voiceResult, textResult;
     // v1.6.6 對話翻譯（雙語面對面）：上下兩區、各自按鈕說話
     private LinearLayout convSection, convTopPanel, convBottomPanel;
@@ -967,7 +970,7 @@ public class MainActivity extends Activity {
                         + rp.shortName + "，約 " + rp.sizeText()
                         + (modelPackReady(rp) ? "，已下載 ✓ 沿用不重下" : "，尚未下載")
                         + "\n" + recommendationReason(sourceBase()));
-                    recBtn.setVisibility(View.VISIBLE);
+                    recBtn.setVisibility(featureIdx != 3 ? View.VISIBLE : View.GONE);
                     recBtn.setText(modelPackReady(rp) ? "✓ 推薦模型已就緒" : "⬇ 下載推薦模型（" + rp.sizeText() + "）");
                 }
             }
@@ -1049,6 +1052,8 @@ public class MainActivity extends Activity {
             voiceSection.setVisibility(idx == 1 || idx == 2 ? View.VISIBLE : View.GONE);
         if (textSection != null) textSection.setVisibility(idx == 3 ? View.VISIBLE : View.GONE);
         for (View v : videoOnlyViews) v.setVisibility(idx == 0 ? View.VISIBLE : View.GONE);
+        for (View v : speechModelViews) v.setVisibility(idx != 3 ? View.VISIBLE : View.GONE);
+        if (idx == 3 && micInfo != null) micInfo.setVisibility(View.GONE);
         if (idx == 1 || idx == 2) setConvMode(idx == 1);
         if (idx == 0) {
             // 影片功能預設內部音訊：語音功能留下的麥克風設定不帶進影片，
@@ -2152,7 +2157,7 @@ public class MainActivity extends Activity {
         textSection = section(root); textSection.setVisibility(View.GONE);
         textSection.addView(label("畫面／截圖／文字翻譯"));
         TextView textHint = infoText();
-        textHint.setText("貼文字直接翻譯；或選圖片/截圖，OCR 離線辨識文字後翻譯。"
+        textHint.setText("圖片先用 ML Kit OCR 辨識文字（或你啟用的雲端視覺），再翻譯；不使用語音模型。純文字不需 OCR，貼上直接翻譯。"
             + "系統畫面即時擷取尚未支援，請先截圖再選圖。OCR 依來源語言選中文/日文/韓文/拉丁字母。");
         textSection.addView(textHint);
         textInput = field("貼上要翻譯的文字", false);
@@ -2243,7 +2248,7 @@ public class MainActivity extends Activity {
         readyInfo = infoText(); readyInfo.setTextColor(C_TEXT); readyInfo.setTextSize(14);
         root.addView(readyInfo); videoOnlyViews.add(readyInfo);
         recInfo = infoText(); recInfo.setTextColor(C_TEXT); recInfo.setTextSize(14);
-        root.addView(recInfo);
+        root.addView(recInfo); speechModelViews.add(recInfo);
         recBtn = btn("⬇ 下載推薦模型");
         recBtn.setOnClickListener(v -> {
             int rec = recommendedEngineFor(sourceBase());
@@ -2257,7 +2262,7 @@ public class MainActivity extends Activity {
         });
         LinearLayout.LayoutParams recLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         recLp.topMargin = dp(8); recBtn.setLayoutParams(recLp);
-        root.addView(recBtn);
+        root.addView(recBtn); speechModelViews.add(recBtn);
 
         // 播放器 + 字幕疊加
         stage = new FrameLayout(this);
@@ -2463,9 +2468,9 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(10));
         volLp.topMargin = dp(12); volLp.bottomMargin = dp(6);
         volumeBar.setLayoutParams(volLp);
-        root.addView(volumeBar);
+        root.addView(volumeBar); speechModelViews.add(volumeBar);
         diagSummary = infoText(); diagSummary.setTextColor(C_TEXT);
-        root.addView(diagSummary);
+        root.addView(diagSummary); speechModelViews.add(diagSummary);
         Button diagToggle = btn("詳細診斷（出問題時看）▾");
         micInfo = infoText();
         micInfo.setText("未啟動");
@@ -2475,7 +2480,7 @@ public class MainActivity extends Activity {
             micInfo.setVisibility(show ? View.VISIBLE : View.GONE);
             diagToggle.setText(show ? "詳細診斷（出問題時看）▴" : "詳細診斷（出問題時看）▾");
         });
-        root.addView(diagToggle);
+        root.addView(diagToggle); speechModelViews.add(diagToggle);
         root.addView(micInfo);
 
         // ---- 共用設定 ----
@@ -2493,10 +2498,10 @@ public class MainActivity extends Activity {
                 if (rec >= 0 && !engineSupports(engineIdx(), newBase)) {
                     prefs.edit().putInt("engineIdx", rec).apply();
                     if (engineSpinner != null) engineSpinner.setSelection(rec);
-                    setStatus("來源語言已變更，原引擎不適用，已自動改用推薦引擎 "
+                    if (featureIdx != 3) setStatus("來源語言已變更，原語音引擎不適用，已自動改用推薦引擎 "
                             + packForEngine(rec).shortName + "。" + recommendationReason(newBase));
                 } else if (rec < 0) {
-                    setStatus("此來源語言手機端無適用辨識引擎。"
+                    if (featureIdx != 3) setStatus("此來源語言手機端無適用語音辨識引擎。"
                             + recommendationReason(newBase));
                 }
                 updateHardwareInfo(); updateReadyInfo();
@@ -2580,9 +2585,9 @@ public class MainActivity extends Activity {
 
         // ---- 內部音訊區 ----
         internalSection = section(advancedSection);
-        internalSection.addView(label("辨識引擎與模型"));
+        internalSection.addView(label("語音辨識引擎與模型（影片／對話／語音用，圖文翻譯不用）"));
         TextView engineGuide = infoText();
-        engineGuide.setText("辨識引擎皆為 CPU（ONNX，sherpa-onnx），所有裝置可用。"
+        engineGuide.setText("這區是語音辨識（SenseVoice／Moonshine／Zipformer），只供影片／對話／語音；畫面／截圖／文字走 ML Kit OCR＋翻譯，不用這裡的模型。辨識引擎皆為 CPU（ONNX，sherpa-onnx），所有裝置可用。"
                 + "語系對照：SenseVoice＝中/英/日/韓/粵（預設）；Moonshine＝僅日文；"
                 + "Zipformer＝阿/英/印尼/日/俄/泰/越/中，合計約 10 種。"
                 + "法/德/西/義/葡等歐洲與冷門語系手機端無引擎，請改本地後端串流或麥克風後端。"
@@ -2701,7 +2706,7 @@ public class MainActivity extends Activity {
         LinearLayout cloudSection = section(advancedSection);
         cloudSection.addView(label("雲端/本地模型（OpenAI 相容，預設本地）"));
         TextView cloudGuide = infoText();
-        cloudGuide.setText("三種模型分開填：辨識 STT／翻譯／OCR 視覺。模型名可按「取得清單」"
+        cloudGuide.setText("三種模型分開填：辨識 STT（語音用，圖文不用）／翻譯／OCR 視覺（圖文用）。模型名可按「取得清單」"
                 + "從供應商 GET /models 選，也可手填。金鑰只存手機本機、遮罩顯示、"
                 + "不進匯出檔。雲端可能收費（依供應商單價，App 無法換算金額）、有延遲，"
                 + "文字/圖片會送到該服務，注意隱私；本地端點（Ollama/LM Studio）免金鑰、"
@@ -2723,7 +2728,7 @@ public class MainActivity extends Activity {
                             + "並確認電腦已開啟該服務且允許區網連入。" : "請填金鑰與模型名。"));
         });
         cloudSection.addView(applyProvider);
-        cloudSection.addView(label("辨識 STT 端點"));
+        cloudSection.addView(label("辨識 STT 端點（語音用，圖文不用）"));
         fSttEndpoint = field("https://api.openai.com/v1", false); cloudSection.addView(fSttEndpoint);
         cloudSection.addView(label("辨識 STT 模型（例 whisper-1，依供應商）"));
         fSttModel = field("例如 whisper-1", false); cloudSection.addView(fSttModel);
