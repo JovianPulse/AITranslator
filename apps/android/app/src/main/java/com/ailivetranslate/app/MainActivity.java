@@ -294,6 +294,8 @@ public class MainActivity extends Activity {
     private int stageIndex = -1;
     private ViewGroup.LayoutParams stageLpSaved;
     private Button fullscreenBtn;
+    private Button subtitleToggleBtn, subtitleToggleBtn2;
+    private boolean subtitleVisible = true;
     private FrameLayout fullscreenContainer;
     private View customView;
     private WebChromeClient.CustomViewCallback customCallback;
@@ -479,6 +481,7 @@ public class MainActivity extends Activity {
         super.onCreate(b);
         prefs = getSharedPreferences("settings", MODE_PRIVATE);
         fontSize = prefs.getFloat("fontSize", 20f);
+        subtitleVisible = prefs.getBoolean("subtitleVisible", true);
         // v1.5 模式遷移：舊版 mode 0/1/2（裝置/串流/後端）對應新版 1/2/3，
         // 並把預設切到新模式「內部音訊（推薦）」（只做一次）
         // v1.5.3：播放卡住修復，效能預設改省電 2 執行緒（只強制一次，之後尊重使用者選擇）
@@ -983,6 +986,26 @@ public class MainActivity extends Activity {
     private int subtitleMaxLines() {
         return fontSize >= 30 ? 2 : fontSize >= 24 ? 3 : 4;
     }
+    // v1.6.14 翻譯字幕顯示/隱藏：播放器左上明顯開關＋字幕樣式列同步按鈕，
+    // 偏好記住；隱藏只藏字幕疊加，辨識/翻譯與聊天疊加照常運作。
+    private void applySubtitleVisibility() {
+        if (subtitle != null)
+            subtitle.setVisibility(subtitleVisible ? View.VISIBLE : View.GONE);
+        String label = subtitleVisible ? "字幕：開" : "字幕：關";
+        if (subtitleToggleBtn != null) {
+            subtitleToggleBtn.setText(label);
+            subtitleToggleBtn.setContentDescription(
+                    subtitleVisible ? "隱藏翻譯字幕" : "顯示翻譯字幕");
+        }
+        if (subtitleToggleBtn2 != null) subtitleToggleBtn2.setText(label);
+    }
+    private void toggleSubtitleVisible() {
+        subtitleVisible = !subtitleVisible;
+        prefs.edit().putBoolean("subtitleVisible", subtitleVisible).apply();
+        applySubtitleVisibility();
+        if (subtitleVisible) showSubtitlePreview();
+        toast(subtitleVisible ? "翻譯字幕已顯示" : "翻譯字幕已隱藏（聊天不受影響）");
+    }
     private void showSubtitlePreview() {
         if (subtitle == null) return;
         subtitle.setMaxLines(subtitleMaxLines());
@@ -1400,7 +1423,7 @@ public class MainActivity extends Activity {
             "sourceLangIdx", "backend", "engineIdx", "perfIdx", "featureIdx",
             "subtitleBgIdx", "convLangA", "convLangB", "providerIdx", "fallbackIdx",
             "cloudTimeoutIdx", "cloudRetryIdx", "cloudTempIdx", "chatMode", "chatLangIdx"};
-    private static final String[] EXPORT_BOOL = {"bilingual", "subtitleTop", "convTts",
+    private static final String[] EXPORT_BOOL = {"bilingual", "subtitleTop", "subtitleVisible", "convTts",
             "convRotate", "cloudEnabled", "cloud_video", "cloud_conv", "cloud_voice",
             "cloud_text", "cloudStream", "chatEnabled", "chatOnlyTranslated"};
     private void exportSettings() {
@@ -2079,7 +2102,7 @@ public class MainActivity extends Activity {
         root.setPadding(dp(16), dp(18), dp(16), dp(28));
 
         TextView title = new TextView(this);
-        title.setText("愛翻譯（AI 翻譯）"); title.setTextSize(26);
+        title.setText("愛翻譯（AI 翻譯）"); title.setTextSize(24);
         title.setTextColor(C_TEXT); title.setTypeface(Typeface.DEFAULT_BOLD);
         root.addView(title);
         TextView subtitleHint = new TextView(this);
@@ -2088,7 +2111,7 @@ public class MainActivity extends Activity {
         subtitleHint.setPadding(dp(2), dp(2), 0, dp(14));
         root.addView(subtitleHint);
         stepsView = infoText();
-        stepsView.setText("只要三步：① 貼連結　② 按開始翻譯　③ 看字幕（進階設定在最下方，平常不用動）");
+        stepsView.setText("只要三步：① 貼連結或搜尋　② 按開始翻譯　③ 看字幕（播放器左上可隱藏字幕）");
         stepsView.setTextColor(C_TEXT); stepsView.setTextSize(14);
         stepsView.setBackground(rounded(C_CARD, 14, C_STROKE, 1));
         stepsView.setPadding(dp(14), dp(12), dp(14), dp(12));
@@ -2100,7 +2123,7 @@ public class MainActivity extends Activity {
             final int idx = i;
             Button fb = btn(featNames[i]);
             if (i == 0) stylePrimary(fb);
-            fb.setMinWidth(0); fb.setSingleLine(false);
+            fb.setMinWidth(0); fb.setSingleLine(false); fb.setMinHeight(dp(56)); fb.setTextSize(14);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
             lp.setMarginEnd(dp(8)); lp.topMargin = dp(12); fb.setLayoutParams(lp);
             featureBtns[i] = fb;
@@ -2292,7 +2315,8 @@ public class MainActivity extends Activity {
         fullscreenBtn.setTextSize(13); fullscreenBtn.setAllCaps(false);
         fullscreenBtn.setTextColor(Color.WHITE);
         fullscreenBtn.setBackground(rounded(Color.argb(160, 5, 10, 24), 10, 0, 0));
-        fullscreenBtn.setMinWidth(0); fullscreenBtn.setMinHeight(dp(44));
+        fullscreenBtn.setMinWidth(0); fullscreenBtn.setMinHeight(dp(48));
+        fullscreenBtn.setContentDescription("全螢幕");
         fullscreenBtn.setPadding(dp(12), dp(6), dp(12), dp(6));
         fullscreenBtn.setStateListAnimator(null);
         FrameLayout.LayoutParams fsLp = new FrameLayout.LayoutParams(
@@ -2304,6 +2328,22 @@ public class MainActivity extends Activity {
             if (isFullscreen) exitFullscreen(true); else enterFullscreen(null, null);
         });
         stage.addView(fullscreenBtn);
+        // v1.6.14 字幕開關：播放器左上角，與右上全螢幕對稱、觸控 48dp
+        subtitleToggleBtn = new Button(this);
+        subtitleToggleBtn.setTextSize(13); subtitleToggleBtn.setAllCaps(false);
+        subtitleToggleBtn.setTextColor(Color.WHITE);
+        subtitleToggleBtn.setBackground(rounded(Color.argb(160, 5, 10, 24), 10, 0, 0));
+        subtitleToggleBtn.setMinWidth(0); subtitleToggleBtn.setMinHeight(dp(48));
+        subtitleToggleBtn.setPadding(dp(12), dp(6), dp(12), dp(6));
+        subtitleToggleBtn.setStateListAnimator(null);
+        FrameLayout.LayoutParams stLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        stLp.gravity = Gravity.TOP | Gravity.START;
+        stLp.setMargins(dp(8), dp(8), 0, 0);
+        subtitleToggleBtn.setLayoutParams(stLp);
+        subtitleToggleBtn.setOnClickListener(v -> toggleSubtitleVisible());
+        stage.addView(subtitleToggleBtn);
+        applySubtitleVisibility();
         root.addView(stage); videoOnlyViews.add(stage);
 
         buildChatUi(root); // v1.6.9 聊天室翻譯面板（影片入口專屬，不擋字幕/播放）
@@ -2346,6 +2386,7 @@ public class MainActivity extends Activity {
         micBtn = btn("▶ 開始翻譯");
         stylePrimary(micBtn);
         micBtn.setMinWidth(0); micBtn.setSingleLine(true);
+        micBtn.setMinHeight(dp(64)); micBtn.setTextSize(18);
         LinearLayout.LayoutParams micLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         micLp.topMargin = dp(12);
@@ -2391,15 +2432,18 @@ public class MainActivity extends Activity {
         row1.addView(smaller); row1.addView(bigger);
         root.addView(row1); videoOnlyViews.add(row1);
         LinearLayout rowStyle = new LinearLayout(this);
+        subtitleToggleBtn2 = btn("字幕：開");
+        subtitleToggleBtn2.setOnClickListener(v -> toggleSubtitleVisible());
         Button bgBtn = btn("字幕背景"), posBtn = btn("字幕位置 上/下");
         bgBtn.setOnClickListener(v -> { subtitleBgIdx = (subtitleBgIdx + 1) % 4; applySubtitleStyle(); });
         posBtn.setOnClickListener(v -> { subtitleTop = !subtitleTop; applySubtitleStyle(); });
-        for (Button b : new Button[]{bgBtn, posBtn}) {
+        for (Button b : new Button[]{subtitleToggleBtn2, bgBtn, posBtn}) {
             b.setMinWidth(0); b.setSingleLine(true);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
             lp.setMarginEnd(dp(8)); lp.topMargin = dp(8); b.setLayoutParams(lp); rowStyle.addView(b);
         }
         root.addView(rowStyle); videoOnlyViews.add(rowStyle);
+        applySubtitleVisibility();
 
         volumeBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         volumeBar.setMax(100); volumeBar.setProgress(0);
@@ -3056,7 +3100,8 @@ public class MainActivity extends Activity {
         if (convLangB != null) convLangB.setSelection(prefs.getInt("convLangB", 3));
         subtitleBgIdx = prefs.getInt("subtitleBgIdx", 1);
         subtitleTop = prefs.getBoolean("subtitleTop", false);
-        if (subtitle != null) applySubtitleStyle();
+        subtitleVisible = prefs.getBoolean("subtitleVisible", true);
+        if (subtitle != null) { applySubtitleStyle(); applySubtitleVisibility(); }
         String recent = prefs.getString("recentUrl", "");
         if (!recent.isEmpty() && urlInput.getText().toString().trim().isEmpty()) urlInput.setText(recent);
         updateModeSections();
@@ -3234,6 +3279,7 @@ public class MainActivity extends Activity {
             subtitle.setLayoutParams(sp);
         }
         if (fullscreenBtn != null) fullscreenBtn.bringToFront();
+        if (subtitleToggleBtn != null) subtitleToggleBtn.bringToFront();
         renderOverlayChat();
     }
 
@@ -3274,6 +3320,13 @@ public class MainActivity extends Activity {
             fsLp.gravity = Gravity.TOP | Gravity.END;
             fsLp.setMargins(0, dp(8), dp(8), 0);
             fullscreenContainer.addView(fullscreenBtn, fsLp);
+            // v1.6.14 字幕開關一併移入全螢幕（左上），全螢幕也能切換
+            stage.removeView(subtitleToggleBtn);
+            FrameLayout.LayoutParams stLp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            stLp.gravity = Gravity.TOP | Gravity.START;
+            stLp.setMargins(dp(8), dp(8), 0, 0);
+            fullscreenContainer.addView(subtitleToggleBtn, stLp);
         } else {
             // HLS VideoView 搬移會重建 surface，先記位置/播放狀態，搬完恢復
             final int hlsPos = (video.getVisibility() == View.VISIBLE)
@@ -3317,6 +3370,12 @@ public class MainActivity extends Activity {
             fsLp.gravity = Gravity.TOP | Gravity.END;
             fsLp.setMargins(0, dp(8), dp(8), 0);
             stage.addView(fullscreenBtn, fsLp);
+            fullscreenContainer.removeView(subtitleToggleBtn);
+            FrameLayout.LayoutParams stLp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            stLp.gravity = Gravity.TOP | Gravity.START;
+            stLp.setMargins(dp(8), dp(8), 0, 0);
+            stage.addView(subtitleToggleBtn, stLp);
             fullscreenContainer.removeView(customView);
             customView = null;
         } else if (stageParent != null) {
