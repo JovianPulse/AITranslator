@@ -17,9 +17,9 @@ def msg(text, author="user", mid="", kind="normal", priority=False, emotes=None,
 
 class TestVersionAndSettings(unittest.TestCase):
     def test_version_and_defaults(self):
-        self.assertEqual(app.VERSION, "1.6.4")
+        self.assertEqual(app.VERSION, "1.6.5")
         self.assertIn("v1.6.1", app.HTML)
-        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.4")
+        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.5")
         cfg = app.normalize_config({})
         self.assertEqual(cfg["chat_translate_mode"], "auto")
         self.assertFalse(cfg["chat_only_translated"])

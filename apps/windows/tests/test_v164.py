@@ -20,8 +20,8 @@ app.BILI_MIN_INTERVAL = 0
 
 class TestVersion(unittest.TestCase):
     def test_version(self):
-        self.assertEqual(app.VERSION, "1.6.4")
-        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.4")
+        self.assertEqual(app.VERSION, "1.6.5")
+        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.5")
         self.assertTrue(CFG["bilibili_danmaku"])
 
 
@@ -326,3 +326,34 @@ class TestHtmlAndEndpoints(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestIndexTranslateIntegration(unittest.TestCase):
+    def test_prompt_temperature_thinking_ua(self):
+        cfg = app.apply_provider_template(dict(CFG), "bilibili-index")
+        cfg["fallback_order"] = "cloud_only"
+        captured = {}
+
+        def fake_http(url, data=None, headers=None, timeout=30):
+            captured.update(url=url, data=data, headers=headers or {})
+            return {"choices": [{"message": {"content": "這場直播超好看。"}}]}
+
+        with mock.patch.object(app, "_http_json", side_effect=fake_http):
+            out, via, _warn = app.translate_with_fallback(
+                "昨日の配信、超面白かった", "ja", "zh-TW", cfg)
+        self.assertEqual(out, "這場直播超好看。")
+        self.assertEqual(via, "cloud")
+        payload = captured["data"]
+        self.assertEqual(payload["temperature"], 0)
+        self.assertEqual(payload["chat_template_kwargs"],
+                         {"enable_thinking": False})
+        system = payload["messages"][0]["content"]
+        self.assertIn("繁體中文（台灣用語，", system)
+        self.assertIn("不要使用簡體字", system)
+        self.assertIn("AILiveTranslate", captured["headers"]["User-Agent"])
+        self.assertEqual(app.translate_batch_size(cfg), 15)
+        self.assertTrue(app.is_index_translate(
+            {"cloud_endpoint": "https://index-translate.bilibili.com/v1"}))
+        self.assertFalse(app.is_index_translate(
+            {"cloud_endpoint": "https://api.openai.com/v1",
+             "cloud_provider": "openai"}))

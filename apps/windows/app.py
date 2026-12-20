@@ -13,15 +13,17 @@ from pathlib import Path
 BASE = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("AILT_DATA_DIR", BASE / "data"))
 TOOLS = BASE / "tools"
-VERSION = "1.6.4"
+VERSION = "1.6.5"
 SETTINGS_VERSION = 6
 CHANGELOG = [
+    {"version": "1.6.5", "date": "2026-12-21",
+     "items": ["修正 Bilibili Index-Translate 範本整合（依評估報告實測）：內建繁體中文（台灣用語）prompt 模板（只寫「中文」會輸出簡體）、temperature 0、chat_template_kwargs enable_thinking=false、自訂 User-Agent（urllib 預設 UA 會被 WAF 回 412）；併發 1、批次 15 句、失敗退回既有引擎。單句實測延遲 1.3–2.2 秒、批次 15 句約 6.5 秒；官方無限流/條款/SLA 明示，文字會送 Bilibili，非預設、不取代既有雲端模型，不能取得站內 AI 字幕或影片音訊"]},
     {"version": "1.6.4", "date": "2026-12-21",
      "items": ["新增 Bilibili：貼 BV/av、b23.tv 短連結、多 P、番劇/影視 ep/ss、直播房間連結或分享文字即可解析播放（官方外鏈播放器 player.bilibili.com/player.html 與官方直播嵌入；彈幕可開關、翻譯字幕疊在播放器外層不被彈幕遮住；地區/大會員/付費/下架由官方播放器如實顯示，不繞過）",
                "Bilibili 搜尋：影片/直播/番劇/影視關鍵字搜尋（自寫最小 WBI 簽名、免登入免金鑰、快取＋自我限流、排序、下一頁、歷史、點結果播放；關鍵字會送到 Bilibili 並標示；412/風控/介面變更明示並給 Bilibili 搜尋頁備援，不顯示假結果）",
                "Bilibili 翻譯字幕：先查官方 CC/AI 字幕軌，匿名取得得到就解析時間軸翻譯（雙語/隱藏/延遲校正）；匿名查不到明示可能需登入主站，不要求貼 SESSDATA/Cookie，退回既有 yt-dlp/ffmpeg 公開音訊→STT→翻譯。官方播放器無可靠進度回報，字幕用可校正本地計時同步（開始/暫停/±5 秒/手動秒數），seek/暫停/切 P 重新對位",
                "登入邊界明示：不實作主站 Cookie 登入；官方 OAuth 不等於主站登入、不能解鎖大會員/付費/地區/字幕軌；不繞 DRM/地區/會員/付費/年齡/風控，不偽造指紋",
-               "可選翻譯供應商範本「Bilibili Index-Translate（免費公開 API，文字會送 Bilibili）」：預填 https://index-translate.bilibili.com/v1 與 Index-Translate-35B-A3B、免金鑰；非預設、不覆寫既有模型，免費公開服務無 SLA、實測延遲約 10 秒級，失敗退回既有引擎；只能翻譯文字，不能取得站內 AI 字幕或影片音訊"]},
+               "可選翻譯供應商範本「Bilibili Index-Translate（免費公開 API，文字會送 Bilibili）」：預填 https://index-translate.bilibili.com/v1 與 Index-Translate-35B-A3B、免金鑰；非預設、不覆寫既有模型，免費公開服務無官方限流/條款/SLA、單句實測 1.3–2.2 秒，失敗退回既有引擎；只能翻譯文字，不能取得站內 AI 字幕或影片音訊"]},
     {"version": "1.6.3", "date": "2026-12-20",
      "items": ["同步 Android v1.6.15：Twitch 搜尋兩層——免金鑰公開目錄備援（精確頻道 user(login)／精確分類 game(name) 直播＋熱門與中／日／英／韓目錄首頁關鍵字過濾，明講非全站搜尋、零結果誠實提示並給官方登入引導入口）；searchFor 已被 integrity check 擋下，不偽造 integrity、不冒充登入、不繞驗證",
                "Twitch 官方登入（裝置代碼 device code，免 secret、免 redirect）：搜尋頁未設定時直接給逐步引導（註冊應用程式→複製 Client ID→貼回→twitch.tv/activate 輸入代碼），一般用戶照步驟做；登入後官方 Helix search/channels（live_only＋分頁 cursor）全站搜尋，token 與聊天發言共用、scope 最小只取 user:write:chat",
@@ -136,7 +138,7 @@ PROVIDER_TEMPLATES = {
                "note": "Bilibili 官方開源 Index-Translate 的免費公開 OpenAI 相容 API，"
                        "免金鑰、預填模型 Index-Translate-35B-A3B（翻譯欄已有模型時不覆寫，"
                        "請自行確認改為此模型名）。文字會送到 Bilibili；免費公開服務"
-                       "無 SLA、可能限流/變更/停用，實測延遲約 10 秒級，不適合即時"
+                       "無 SLA、可能限流/變更/停用，實測單句延遲 1.3–2.2 秒、批次 15 句約 6.5 秒，不適合當即時"
                        "直播字幕主線，較適合官方字幕批次翻譯/聊天/文字。失敗依備援"
                        "順序退回既有引擎。不是預設、不取代你既有雲端模型設定；"
                        "它只能翻譯文字，不能取得站內 AI 字幕或影片音訊。"},
@@ -1931,8 +1933,11 @@ def search_headless(query, platform, live_only, sort, cfg):
 
 def _http_json(url, data=None, headers=None, timeout=30):
     body = json.dumps(data).encode() if data is not None else None
+    # 自訂 UA：部分服務（如 Bilibili Index-Translate WAF）對 urllib 預設 UA 回 412
     req = urllib.request.Request(url, data=body, method="POST" if body else "GET",
-                                 headers={"Content-Type": "application/json", **(headers or {})})
+                                 headers={"Content-Type": "application/json",
+                                          "User-Agent": "AILiveTranslate/" + VERSION + " (Windows local)",
+                                          **(headers or {})})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read().decode("utf-8", "ignore"))
 
@@ -2662,9 +2667,44 @@ def parse_sse_chat(lines):
 
 def _http_sse_lines(url, data, headers=None, timeout=60):
     req = urllib.request.Request(url, data=json.dumps(data).encode(), method="POST",
-                                 headers={"Content-Type": "application/json", **(headers or {})})
+                                 headers={"Content-Type": "application/json",
+                                          "User-Agent": "AILiveTranslate/" + VERSION + " (Windows local)",
+                                          **(headers or {})})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.read().decode("utf-8", "ignore").splitlines()
+
+INDEX_TRANSLATE_HOST = "index-translate.bilibili.com"
+_index_translate_lock = threading.Lock()  # 併發 1：免費公開 API 自我節流
+
+def is_index_translate(cfg):
+    cfg = cfg or {}
+    if cfg.get("cloud_provider") == "bilibili-index":
+        return True
+    host = (urllib.parse.urlparse(cfg.get("cloud_endpoint") or "")
+            .hostname or "").lower()
+    return host == INDEX_TRANSLATE_HOST
+
+def index_translate_system_prompt(target_lang, glossary=None):
+    """官方 prompt 只寫「中文」會輸出簡體；繁中必須明寫台灣用語。"""
+    if target_lang == "zh-TW":
+        system = ("請將以下文本翻譯為繁體中文（台灣用語，使用台灣慣用詞彙"
+                  "與標點，不要使用簡體字或中國大陸用語），直接輸出翻譯"
+                  "結果，不要進行任何解釋。保留專有名詞與編號格式。")
+    elif target_lang == "zh-CN":
+        system = ("请将以下文本翻译为简体中文，直接输出翻译结果，"
+                  "不要进行任何解释。保留专有名词与编号格式。")
+    else:
+        target_name = LANGS.get(target_lang, target_lang)
+        system = (f"請將以下文本翻譯為{target_name}，直接輸出翻譯結果，"
+                  "不要進行任何解釋。保留專有名詞與編號格式。")
+    if glossary:
+        system += " 術語表（必須照用）：" + "；".join(
+            f"{x}→{y}" for x, y in glossary.items())
+    return system
+
+def translate_batch_size(cfg):
+    # Index-Translate 批次 10–20 句較划算（實測 15 句約 6.5 秒）
+    return 15 if is_index_translate(cfg) else 8
 
 def _cloud_chat(messages, cfg, timeout=None, purpose="translate"):
     endpoint = (cfg.get("cloud_endpoint") or "").strip().rstrip("/")
@@ -2672,13 +2712,28 @@ def _cloud_chat(messages, cfg, timeout=None, purpose="translate"):
     if not endpoint or not model:
         label = {"translate": "翻譯", "vision": "視覺 OCR", "stt": "語音辨識"}.get(purpose, purpose)
         raise RuntimeError(f"尚未設定雲端端點/{label}模型。" + CLOUD_SETUP_HINT)
-    headers = {}
+    headers = {"User-Agent": "AILiveTranslate/" + VERSION + " (Windows local)"}
     if cfg.get("cloud_key"): headers["Authorization"] = "Bearer " + cfg["cloud_key"]
     eff_timeout = timeout if timeout else _clamp_num(cfg.get("cloud_timeout"), 5, 300, 60)
     retries = int(_clamp_num(cfg.get("cloud_retries"), 0, 5, 1))
+    index = is_index_translate(cfg)
     payload = {"model": model,
-               "temperature": _clamp_num(cfg.get("cloud_temperature"), 0, 2, 0.2),
+               "temperature": 0 if index else
+               _clamp_num(cfg.get("cloud_temperature"), 0, 2, 0.2),
                "messages": messages}
+    if index:
+        payload["chat_template_kwargs"] = {"enable_thinking": False}
+    last_err = None
+    # Index-Translate 併發 1（免費公開 API 自我節流）；其他供應商不鎖
+    _lock_ctx = _index_translate_lock if index else threading.Lock()
+    _lock_ctx.acquire()
+    try:
+        return _cloud_chat_attempts(payload, endpoint, headers, cfg,
+                                    eff_timeout, retries)
+    finally:
+        _lock_ctx.release()
+
+def _cloud_chat_attempts(payload, endpoint, headers, cfg, eff_timeout, retries):
     last_err = None
     for attempt in range(retries + 1):
         try:
@@ -2719,10 +2774,13 @@ def translate_with_fallback(text, source_lang, target_lang, cfg, context=None, g
     for route in seq:
         try:
             if route == "cloud":
-                system = f"你是翻譯。把使用者文字翻成{target_name}，只輸出譯文，不要解釋。保留專有名詞。"
-                if glossary:
-                    system += " 術語表（必須照用）：" + "；".join(
-                        f"{a}→{b}" for a, b in glossary.items())
+                if is_index_translate(cfg):
+                    system = index_translate_system_prompt(target_lang, glossary)
+                else:
+                    system = f"你是翻譯。把使用者文字翻成{target_name}，只輸出譯文，不要解釋。保留專有名詞。"
+                    if glossary:
+                        system += " 術語表（必須照用）：" + "；".join(
+                            f"{a}→{b}" for a, b in glossary.items())
                 messages = [{"role": "system", "content": system}]
                 for src_ctx, dst_ctx in (context or []):
                     messages += [{"role": "user", "content": src_ctx},
@@ -5031,8 +5089,9 @@ def bilibili_official_subtitles(info, cfg):
     else:
         texts = [c["source"] for c in cues]
         translated = []
-        for i in range(0, len(texts), 8):
-            translated += TRANSLATOR.translate_batch(texts[i:i + 8], cfg)
+        _bs = translate_batch_size(cfg)
+        for i in range(0, len(texts), _bs):
+            translated += TRANSLATOR.translate_batch(texts[i:i + _bs], cfg)
         for i, c in enumerate(cues):
             c["translated"] = maybe_traditional(
                 translated[i] if i < len(translated) else "", target)
@@ -7299,8 +7358,9 @@ def make_handler(app):
                         return self._json({"error": "尚未設定翻譯供應商。" + TRANSLATE_SETUP_HINT}, 400)
                     texts = [c["source"] for c in cues]
                     translated = []
-                    for i in range(0, len(texts), 8):
-                        translated += TRANSLATOR.translate_batch(texts[i:i+8], cfg)
+                    _bs = translate_batch_size(cfg)
+                    for i in range(0, len(texts), _bs):
+                        translated += TRANSLATOR.translate_batch(texts[i:i+_bs], cfg)
                     events = [subtitle_event(i, c["start"], c["end"], c["source"],
                                              translated[i] if i < len(translated) else "",
                                              "upload")
