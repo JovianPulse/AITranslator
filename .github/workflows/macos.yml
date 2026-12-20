@@ -52,17 +52,6 @@ jobs:
         run: |
           grep -E "error:|XCTAssert|Test Case .* failed|BUILD FAILED|TEST FAILED" build-test.log | head -80 || true
           tail -40 build-test.log || true
-          # PAT 讀不到 Actions log：把錯誤摘要推到暫存分支供查閱（修好後刪除）
-          grep -E "error:|warning:|BUILD FAILED|TEST FAILED" build-test.log build-archive.log 2>/dev/null | head -120 > /tmp/ci-errors.txt || true
-          cd "$GITHUB_WORKSPACE"
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git checkout --orphan ci-log-macos
-          git rm -rf . >/dev/null 2>&1 || true
-          cp /tmp/ci-errors.txt ci-errors.txt
-          git add ci-errors.txt
-          git commit -m "ci: macos build errors (temporary)" || true
-          git push -f origin ci-log-macos || true
       - name: Archive universal app (ad-hoc signed)
         run: |
           set -o pipefail
