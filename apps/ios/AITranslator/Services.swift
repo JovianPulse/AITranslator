@@ -3,8 +3,13 @@ import Security
 import AVFoundation
 import Speech
 import Network
+import AuthenticationServices
+import CryptoKit
+import UIKit
 
-// 愛翻譯 iOS 原型 v0.1.0 — 設定、金鑰（Keychain）、翻譯後端、語音辨識、聊天連線。
+// 愛翻譯 iOS 原型 v0.2.0 — 設定、金鑰（Keychain）、翻譯後端、語音辨識、
+// 聊天連線（直播／聊天重播／無聊天室三狀態）、免金鑰搜尋、登入發言。
+// 同步 Android v1.6.12／v1.6.13，Swift 自行實作，不碰 GPL。
 // 邊界：iOS 版不能直接連 Muse（Muse 沒有給 App 用的公開 API）；
 // 翻譯靠使用者自備的 OpenAI 相容端點，或 Windows 本地版區網端點。
 // 沒有後端時只顯示原文並引導到設定，不假裝已翻譯。
@@ -117,6 +122,56 @@ public final class SettingsStore: ObservableObject {
     @Published public var lanToken: String {
         didSet { KeychainStore.save(lanToken, account: "lanToken") }
     }
+    // 發言三條路：自建 Client ID（不內建共用 ID）；token 存 Keychain。
+    @Published public var googleClientId: String {
+        didSet { UserDefaults.standard.set(googleClientId, forKey: "googleClientId") }
+    }
+    @Published public var twitchClientId: String {
+        didSet { UserDefaults.standard.set(twitchClientId, forKey: "twitchClientId") }
+    }
+    // 搜尋官方 API 金鑰備援（選填，Keychain 保存、遮罩顯示）
+    @Published public var ytApiKey: String {
+        didSet { KeychainStore.save(ytApiKey, account: "ytApiKey") }
+    }
+    @Published public var chatFontSize: Double {
+        didSet { UserDefaults.standard.set(chatFontSize, forKey: "chatFontSize") }
+    }
+    @Published public var chatPanelHeightIdx: Int {
+        didSet { UserDefaults.standard.set(chatPanelHeightIdx, forKey: "chatPanelHeightIdx") }
+    }
+    // 全螢幕（橫向 App 內畫面）聊天疊加
+    @Published public var overlayEnabled: Bool {
+        didSet { UserDefaults.standard.set(overlayEnabled, forKey: "chatOverlayEnabled") }
+    }
+    @Published public var overlayAlphaIdx: Int {
+        didSet { UserDefaults.standard.set(overlayAlphaIdx, forKey: "chatOverlayAlphaIdx") }
+    }
+    @Published public var overlayFontSize: Double {
+        didSet { UserDefaults.standard.set(overlayFontSize, forKey: "chatOverlayFontSize") }
+    }
+    // 免金鑰搜尋
+    @Published public var searchLiveOnly: Bool {
+        didSet { UserDefaults.standard.set(searchLiveOnly, forKey: "searchLiveOnly") }
+    }
+    @Published public var searchPlatformIdx: Int {
+        didSet { UserDefaults.standard.set(searchPlatformIdx, forKey: "searchPlatformIdx") }
+    }
+    @Published public var searchSortIdx: Int {
+        didSet { UserDefaults.standard.set(searchSortIdx, forKey: "searchSortIdx") }
+    }
+    @Published public var searchHistory: [String] {
+        didSet { UserDefaults.standard.set(searchHistory, forKey: "searchHistory") }
+    }
+    // 發言翻譯
+    @Published public var chatSendLang: String {
+        didSet { UserDefaults.standard.set(chatSendLang, forKey: "chatSendLang") }
+    }
+    @Published public var chatSendTranslate: Bool {
+        didSet { UserDefaults.standard.set(chatSendTranslate, forKey: "chatSendTranslate") }
+    }
+    @Published public var replayFollow: Bool {
+        didSet { UserDefaults.standard.set(replayFollow, forKey: "chatReplayFollow") }
+    }
 
     public init() {
         let d = UserDefaults.standard
@@ -133,6 +188,21 @@ public final class SettingsStore: ObservableObject {
         }
         apiKey = KeychainStore.load(account: "apiKey")
         lanToken = KeychainStore.load(account: "lanToken")
+        googleClientId = d.string(forKey: "googleClientId") ?? ""
+        twitchClientId = d.string(forKey: "twitchClientId") ?? ""
+        ytApiKey = KeychainStore.load(account: "ytApiKey")
+        chatFontSize = d.object(forKey: "chatFontSize") as? Double ?? 14
+        chatPanelHeightIdx = d.object(forKey: "chatPanelHeightIdx") as? Int ?? 1
+        overlayEnabled = d.object(forKey: "chatOverlayEnabled") as? Bool ?? true
+        overlayAlphaIdx = d.object(forKey: "chatOverlayAlphaIdx") as? Int ?? 1
+        overlayFontSize = d.object(forKey: "chatOverlayFontSize") as? Double ?? 13
+        searchLiveOnly = d.object(forKey: "searchLiveOnly") as? Bool ?? true
+        searchPlatformIdx = d.object(forKey: "searchPlatformIdx") as? Int ?? 0
+        searchSortIdx = d.object(forKey: "searchSortIdx") as? Int ?? 0
+        searchHistory = d.array(forKey: "searchHistory") as? [String] ?? []
+        chatSendLang = d.string(forKey: "chatSendLang") ?? "ja"
+        chatSendTranslate = d.object(forKey: "chatSendTranslate") as? Bool ?? true
+        replayFollow = d.object(forKey: "chatReplayFollow") as? Bool ?? true
     }
 
     public var hasBackend: Bool {
@@ -385,174 +455,1120 @@ public final class SpeechRecognizer: ObservableObject {
     }
 }
 
-// ---------- 聊天連線（YouTube Innertube 輪詢／Twitch 匿名 IRC） ----------
+// ---------- 共用 HTTP（與 Android 版相同 headers，降低 consent／機器人牆） ----------
+enum ChatHTTP {
+    static func request(_ urlString: String, method: String = "GET",
+                        jsonBody: [String: Any]? = nil,
+                        formBody: String? = nil,
+                        extraHeaders: [String: String] = [:]) async throws
+        -> (code: Int, text: String) {
+        guard let url = URL(string: urlString) else { throw TranslationError.badURL }
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        req.timeoutInterval = 25
+        req.setValue("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36",
+                     forHTTPHeaderField: "User-Agent")
+        req.setValue("zh-TW,zh;q=0.9,en;q=0.8", forHTTPHeaderField: "Accept-Language")
+        req.setValue("application/json, text/html;q=0.9", forHTTPHeaderField: "Accept")
+        req.setValue("https://www.youtube.com/", forHTTPHeaderField: "Referer")
+        req.setValue("CONSENT=YES+cb; SOCS=CAI", forHTTPHeaderField: "Cookie")
+        req.setValue("1", forHTTPHeaderField: "X-YouTube-Client-Name")
+        if let jsonBody = jsonBody {
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.setValue("https://www.youtube.com", forHTTPHeaderField: "Origin")
+            req.httpBody = try JSONSerialization.data(withJSONObject: jsonBody)
+        }
+        if let formBody = formBody {
+            req.setValue("application/x-www-form-urlencoded",
+                         forHTTPHeaderField: "Content-Type")
+            req.httpBody = Data(formBody.utf8)
+        }
+        for (k, v) in extraHeaders { req.setValue(v, forHTTPHeaderField: k) }
+        let (data, response) = try await URLSession.shared.data(for: req)
+        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+        return (code, String(data: data, encoding: .utf8) ?? "")
+    }
+
+    static func innertubeContext(_ version: String) -> [String: Any] {
+        ["client": ["clientName": "WEB", "clientVersion": version,
+                    "hl": "zh-TW", "gl": "TW"]]
+    }
+}
+
+// ---------- 聊天連線（YouTube 三狀態／Twitch 匿名 IRC） ----------
+// 直播中：雙路徑取得入口（觀看頁 ytInitialData／首頁抓 key→/next）後
+// 輪詢 get_live_chat，失敗自動重取入口。已結束存檔：get_live_chat_replay
+// 逐頁載入＋playerSeek 跳窗，跟隨播放進度或全部載入瀏覽。一般影片：
+// 明講沒有聊天室與下一步，不留空白。只讀公開聊天，不繞限制、不產生假訊息。
+@MainActor
 public final class ChatConnection {
     public var onMessage: ((ChatMessage) -> Void)?
     public var onStatus: ((String) -> Void)?
+    public var onKind: ((ChatKind) -> Void)?
+    // 重播顯示重排（seek／切換模式／首次對齊）：清單為要重新顯示的訊息
+    public var onReplayReset: (([ChatMessage]) -> Void)?
+    // 重播已載入清單（供密度計算），每次載入新頁後更新
+    public var onReplayLoaded: (([ChatMessage]) -> Void)?
 
+    public private(set) var kind: ChatKind = .unknown
+    public private(set) var replayFollowMode: Bool = true
+    public private(set) var replayExhausted: Bool = false
+    public private(set) var replayLoading: Bool = false
+
+    private var gen = 0
     private var ytTask: Task<Void, Never>?
     private var twitchConnection: NWConnection?
     private var twitchBuffer = Data()
     private var stopped = false
     private var seenIds: Set<String> = []
 
-    public func startYouTube(videoId: String) {
+    // 重播狀態
+    private var replayMsgs: [ChatMessage] = []
+    private var replayIds: Set<String> = []
+    private var replayKey = ""
+    private var replayVer = ""
+    private var replayNextCont: String?
+    private var replaySeekCont: String?
+    private var replayShownCount = 0
+    private var replayPlayerMs: Int64 = -1
+    private var replayLastPlayerMs: Int64 = -1
+    private var replayPlayerKnown = false
+    private var replayPaused = false
+
+    public init() {}
+
+    public func startYouTube(videoId: String, followMode: Bool) {
         stop()
         stopped = false
+        gen += 1
+        let g = gen
         seenIds = []
+        replayFollowMode = followMode
+        setKind(.unknown)
+        onStatus?("連線中（確認直播中／聊天重播／無聊天室）…")
         ytTask = Task { [weak self] in
-            await self?.youtubeLoop(videoId: videoId)
+            await self?.youtubeLoop(gen: g, videoId: videoId)
         }
     }
 
     public func startTwitch(channel: String) {
         stop()
         stopped = false
+        gen += 1
         seenIds = []
         twitchBuffer = Data()
+        setKind(.twitch)
         let host = NWEndpoint.Host("irc.chat.twitch.tv")
         let port = NWEndpoint.Port(rawValue: 6697)!
         let params = NWParameters(tls: NWProtocolTLS.Options())
         let conn = NWConnection(host: host, port: port, using: params)
         twitchConnection = conn
         conn.stateUpdateHandler = { [weak self] state in
-            guard let self = self else { return }
-            switch state {
-            case .ready:
-                self.onStatus?("Twitch 聊天已連線（匿名唯讀）")
-                let nick = "justinfan" + String(Int.random(in: 10000...99999))
-                let hello = "CAP REQ :twitch.tv/tags\r\nPASS SCHMOOPIIE\r\nNICK \(nick)\r\nJOIN #\(channel)\r\n"
-                conn.send(content: Data(hello.utf8), completion: .contentProcessed { _ in })
-                self.twitchReceive(conn)
-            case .failed(let error):
-                if !self.stopped {
-                    self.onStatus?("Twitch 聊天連線失敗：\(error.localizedDescription)。請檢查網路後重試。")
+            Task { @MainActor in
+                guard let self = self, !self.stopped else { return }
+                switch state {
+                case .ready:
+                    self.onStatus?("Twitch 直播聊天已連線（匿名唯讀，不用登入）")
+                    let nick = "justinfan" + String(Int.random(in: 10000...99999))
+                    let hello = "CAP REQ :twitch.tv/tags\r\nPASS SCHMOOPIIE\r\nNICK \(nick)\r\nJOIN #\(channel)\r\n"
+                    conn.send(content: Data(hello.utf8),
+                              completion: .contentProcessed { _ in })
+                    self.twitchReceive(conn)
+                case .failed(let error):
+                    self.onStatus?("Twitch 聊天連線失敗：\(error.localizedDescription)。下一步：確認頻道正在直播、網路正常後按「重新連線」；會員／私人聊天匿名讀不到，不繞限制。")
+                default:
+                    break
                 }
-            case .cancelled:
-                break
-            default:
-                break
             }
         }
         onStatus?("Twitch 聊天連線中…")
         conn.start(queue: .global(qos: .utility))
     }
 
-    private func twitchReceive(_ conn: NWConnection) {
-        conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
-            guard let self = self, !self.stopped else { return }
-            if let data = data, !data.isEmpty {
-                self.twitchBuffer.append(data)
-                while let nl = self.twitchBuffer.firstIndex(of: 0x0A) {
-                    let lineData = self.twitchBuffer[..<nl]
-                    self.twitchBuffer.removeSubrange(...nl)
-                    let line = String(data: Data(lineData), encoding: .utf8) ?? ""
-                    if LiveChatCore.isTwitchPing(line) {
-                        conn.send(content: Data("PONG :tmi.twitch.tv\r\n".utf8),
-                                  completion: .contentProcessed { _ in })
-                    } else if let msg = LiveChatCore.parseTwitchLine(line) {
-                        DispatchQueue.main.async { self.onMessage?(msg) }
-                    }
-                }
-            }
-            if isComplete || error != nil {
-                if !self.stopped {
-                    DispatchQueue.main.async {
-                        self.onStatus?("Twitch 聊天已中斷。頻道可能未直播或聊天已關閉；會員／私人聊天匿名讀不到，不繞限制。")
-                    }
-                }
-                return
-            }
-            self.twitchReceive(conn)
-        }
-    }
-
-    private func innertubePost(path: String, body: [String: Any]) async throws -> [String: Any] {
-        guard let url = URL(string: "https://www.youtube.com/youtubei/v1/" + path + "?prettyPrint=false") else {
-            throw TranslationError.badURL
-        }
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.timeoutInterval = 20
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
-        req.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let (data, response) = try await URLSession.shared.data(for: req)
-        if let http = response as? HTTPURLResponse, http.statusCode != 200 {
-            throw TranslationError.http(http.statusCode, "")
-        }
-        guard let json = LiveChatCore.parseJSON(data) else {
-            throw TranslationError.badResponse
-        }
-        return json
-    }
-
-    private func youtubeLoop(videoId: String) async {
-        let context: [String: Any] = [
-            "client": ["clientName": "WEB", "clientVersion": "2.20241201.00.00",
-                       "hl": "zh-TW", "gl": "TW"],
-        ]
-        await MainActor.run { onStatus?("YouTube 聊天連線中…") }
-        do {
-            let next = try await innertubePost(
-                path: "next", body: ["context": context, "videoId": videoId])
-            let info = LiveChatCore.findYtChatInfo(next)
-            guard info.hasRenderer, var continuation = info.continuation else {
-                await MainActor.run {
-                    onStatus?("讀不到公開聊天：可能未在直播、聊天已關閉，或為會員限定／私人直播。會員與私人聊天讀不到，本 App 不繞過登入、DRM 或地區限制。")
-                }
-                return
-            }
-            if info.isReplay {
-                await MainActor.run {
-                    onStatus?("這是已結束直播的聊天重播，不是即時聊天；原型不播放重播聊天。")
-                }
-                return
-            }
-            await MainActor.run { onStatus?("YouTube 聊天已連線（公開聊天，免登入）") }
-            while !stopped && !Task.isCancelled {
-                let resp = try await innertubePost(
-                    path: "live_chat/get_live_chat",
-                    body: ["context": context, "continuation": continuation])
-                let msgs = LiveChatCore.parseYouTubeActions(resp)
-                for msg in msgs {
-                    if !msg.id.isEmpty {
-                        if seenIds.contains(msg.id) { continue }
-                        seenIds.insert(msg.id)
-                        if seenIds.count > 2000 { seenIds = [msg.id] }
-                    }
-                    let m = msg
-                    await MainActor.run { onMessage?(m) }
-                }
-                guard let nextCont = LiveChatCore.nextContinuation(resp) else {
-                    await MainActor.run {
-                        onStatus?("YouTube 聊天已結束或中斷（直播可能已結束）。")
-                    }
-                    return
-                }
-                continuation = nextCont
-                let timeoutMs = LiveChatCore.nextTimeoutMs(resp)
-                let delaySec = min(10.0, max(2.0, Double(timeoutMs) / 1000.0))
-                try await Task.sleep(nanoseconds: UInt64(delaySec * 1_000_000_000))
-            }
-        } catch is CancellationError {
-            return
-        } catch {
-            if !stopped {
-                let msg = (error as? LocalizedError)?.errorDescription
-                    ?? error.localizedDescription
-                await MainActor.run {
-                    onStatus?("YouTube 聊天連線失敗：\(msg)。請檢查網路與連結後重試。")
-                }
-            }
-        }
-    }
-
     public func stop() {
         stopped = true
+        gen += 1
         ytTask?.cancel()
         ytTask = nil
         twitchConnection?.cancel()
         twitchConnection = nil
+    }
+
+    private func setKind(_ k: ChatKind) {
+        kind = k
+        onKind?(k)
+    }
+
+    private func twitchReceive(_ conn: NWConnection) {
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
+            Task { @MainActor in
+                guard let self = self, !self.stopped else { return }
+                if let data = data, !data.isEmpty {
+                    self.twitchBuffer.append(data)
+                    while let nl = self.twitchBuffer.firstIndex(of: 0x0A) {
+                        let lineData = self.twitchBuffer[..<nl]
+                        self.twitchBuffer.removeSubrange(...nl)
+                        let line = String(data: Data(lineData), encoding: .utf8) ?? ""
+                        if LiveChatCore.isTwitchPing(line) {
+                            conn.send(content: Data("PONG :tmi.twitch.tv\r\n".utf8),
+                                      completion: .contentProcessed { _ in })
+                        } else if let msg = LiveChatCore.parseTwitchLine(line) {
+                            self.emit(msg)
+                        }
+                    }
+                }
+                if isComplete || error != nil {
+                    if !self.stopped {
+                        self.onStatus?("Twitch 聊天已中斷。頻道可能未直播或聊天已關閉；會員／私人聊天匿名讀不到，不繞限制。下一步：確認直播中後按「重新連線」。")
+                    }
+                    return
+                }
+                self.twitchReceive(conn)
+            }
+        }
+    }
+
+    private func emit(_ msg: ChatMessage) {
+        if !msg.id.isEmpty {
+            if seenIds.contains(msg.id) { return }
+            seenIds.insert(msg.id)
+            if seenIds.count > 2000 { seenIds = [msg.id] }
+        }
+        onMessage?(msg)
+    }
+
+    // ---------- YouTube 入口（雙路徑） ----------
+    private struct YtEntry {
+        var key: String
+        var version: String
+        var continuation: String
+    }
+
+    // 回傳直播輪詢入口；重播／無聊天室已另行處理時回 nil；
+    // 暫時性失敗 throw 供外層重試。
+    private func ytChatEntry(gen g: Int, videoId: String) async throws -> YtEntry? {
+        // 路徑①：觀看頁 ytInitialData 內含 liveChatRenderer
+        if let watch = try? await ChatHTTP.request(
+            "https://www.youtube.com/watch?v=\(videoId)"),
+           watch.code == 200,
+           let key = LiveChatCore.innertubeApiKey(watch.text),
+           let initial = LiveChatCore.extractYtInitialData(watch.text) {
+            let ver = LiveChatCore.innertubeClientVersion(watch.text)
+                ?? "2.20240101.00.00"
+            let info = LiveChatCore.findYtChatInfo(initial)
+            if info.hasRenderer {
+                return entryResult(gen: g, key: key, version: ver, info: info)
+            }
+        }
+        // 路徑②：首頁抓 key → /next
+        let home = try await ChatHTTP.request("https://www.youtube.com/")
+        guard let key = LiveChatCore.innertubeApiKey(home.text) else {
+            throw TranslationError.network(
+                "無法取得 YouTube 公開聊天入口（HTTP \(home.code)，頁面可能被 consent／機器人檢查擋下）")
+        }
+        let ver = LiveChatCore.innertubeClientVersion(home.text)
+            ?? "2.20240101.00.00"
+        let r = try await ChatHTTP.request(
+            "https://www.youtube.com/youtubei/v1/next?key=\(key)",
+            method: "POST",
+            jsonBody: ["context": ChatHTTP.innertubeContext(ver),
+                       "videoId": videoId])
+        guard r.code == 200, let json = LiveChatCore.parseJSON(Data(r.text.utf8))
+        else {
+            throw TranslationError.http(r.code, "/next")
+        }
+        let info = LiveChatCore.findYtChatInfo(json)
+        return entryResult(gen: g, key: key, version: ver, info: info)
+    }
+
+    private func entryResult(gen g: Int, key: String, version: String,
+                             info: YtChatInfo) -> YtEntry? {
+        guard g == gen else { return nil }
+        let k = LiveChatCore.classify(info)
+        setKind(k)
+        switch k {
+        case .replay:
+            // 已結束直播／首播存檔真的載入聊天重播，不再叫使用者換直播。
+            replayKey = key
+            replayVer = version
+            replayNextCont = info.continuation
+            replaySeekCont = nil
+            replayExhausted = false
+            replayShownCount = 0
+            replayMsgs = []
+            replayIds = []
+            replayPlayerMs = -1
+            replayLastPlayerMs = -1
+            replayPlayerKnown = false
+            for m in info.initialActions { replayAppend(m) }
+            onStatus?("聊天重播模式：這是已結束直播／首播存檔，訊息依播放進度同步顯示；也可切「全部載入瀏覽」。載入聊天重播中…")
+            replayFetchPages(gen: g, maxPages: replayFollowMode ? 2 : 8,
+                             targetOffsetMs: -1)
+            return nil
+        case .none:
+            if info.hasRenderer && info.isReplay {
+                onStatus?("此影片沒有聊天室：這是直播存檔，但聊天重播未開放或已被關閉，無法載入。下一步：換一支有聊天重播的存檔或進行中的直播；播放與字幕不受影響。")
+            } else if info.hasRenderer {
+                onStatus?("此影片沒有聊天室：聊天已關閉、尚未開播、會員限定或私人直播，本 App 不繞過登入／會員限制。下一步：確認聊天公開後按「重新連線」。")
+            } else {
+                onStatus?("此影片沒有聊天室：這是一般影片（不是直播，也沒有直播聊天重播）。下一步：貼上進行中的直播，或已結束直播／首播存檔連結看聊天重播；播放與字幕不受影響。")
+            }
+            return nil
+        default:
+            onStatus?("直播中聊天已連線，接收公開聊天中")
+            for m in info.initialActions {
+                if g != gen { break }
+                emit(m)
+            }
+            return YtEntry(key: key, version: version,
+                           continuation: info.continuation ?? "")
+        }
+    }
+
+    private func youtubeLoop(gen g: Int, videoId: String) async {
+        var failures = 0
+        while g == gen && !stopped {
+            do {
+                guard let entry = try await ytChatEntry(gen: g, videoId: videoId)
+                else { return }  // 重播已另行載入，或確定無聊天室
+                var continuation: String? = entry.continuation
+                var firstBatch = true
+                while g == gen && !stopped, let cont = continuation {
+                    let r = try await ChatHTTP.request(
+                        "https://www.youtube.com/youtubei/v1/live_chat/get_live_chat?key=\(entry.key)",
+                        method: "POST",
+                        jsonBody: ["context": ChatHTTP.innertubeContext(entry.version),
+                                   "continuation": cont])
+                    if g != gen { return }
+                    if r.code == 429 {
+                        onStatus?("YouTube 要求放慢請求（429），30 秒後自動重試…")
+                        try await Task.sleep(nanoseconds: 30_000_000_000)
+                        continue
+                    }
+                    guard r.code == 200,
+                          let resp = LiveChatCore.parseJSON(Data(r.text.utf8))
+                    else { throw TranslationError.http(r.code, "get_live_chat") }
+                    var msgs = LiveChatCore.parseYouTubeActions(resp)
+                    failures = 0
+                    if firstBatch && msgs.count > 12 {
+                        msgs = Array(msgs.suffix(12))
+                    }
+                    firstBatch = false
+                    for m in msgs {
+                        if g != gen { return }
+                        emit(m)
+                    }
+                    continuation = LiveChatCore.nextContinuation(resp)
+                    if continuation == nil { break }
+                    var waitMs = LiveChatCore.nextTimeoutMs(resp)
+                    if waitMs < 2000 { waitMs = 3000 }
+                    if waitMs > 10000 { waitMs = 10000 }
+                    try await Task.sleep(
+                        nanoseconds: UInt64(waitMs) * 1_000_000)
+                }
+                if g != gen { return }
+                failures += 1
+                if failures > 3 {
+                    onStatus?("YouTube 聊天連線已結束（直播可能剛結束或聊天關閉）。下一步：按「重新連線」，若已結束且有聊天重播會自動切聊天重播模式，不需換連結。")
+                    return
+                }
+                onStatus?("聊天連線中斷，自動重新取得入口（第 \(failures) 次）…")
+                try await Task.sleep(nanoseconds: UInt64(3 * failures) * 1_000_000_000)
+            } catch is CancellationError {
+                return
+            } catch {
+                if g != gen { return }
+                failures += 1
+                let msg = (error as? LocalizedError)?.errorDescription
+                    ?? error.localizedDescription
+                if failures > 4 {
+                    onStatus?("YouTube 聊天連線失敗：\(msg)。下一步：確認網路後按「重新連線」；會員限定／私人內容讀不到，不繞過限制。")
+                    return
+                }
+                onStatus?("YouTube 聊天連線失敗（\(msg)），\(3 * failures) 秒後自動重試（第 \(failures)/4 次）…")
+                try? await Task.sleep(nanoseconds: UInt64(3 * failures) * 1_000_000_000)
+            }
+        }
+    }
+
+    // ---------- 聊天重播引擎 ----------
+    // Innertube live_chat/get_live_chat_replay：continuation 逐頁載入
+    // （liveChatReplayContinuationData），seek 用 playerSeekContinuationData
+    // ＋currentPlayerState.playerOffsetMs。真連線驗證（2026-12-20 沙盒）：
+    // 存檔首頁 offset 0～97.9 秒、逐頁遞增，seek 跳窗 offset 對齊目標。
+    private func replayAppend(_ m: ChatMessage) {
+        let id = m.id.isEmpty
+            ? "\(m.author)|\(m.videoOffsetMs)|\(m.text)" : m.id
+        if replayIds.contains(id) { return }
+        replayIds.insert(id)
+        var i = replayMsgs.count
+        while i > 0 && replayMsgs[i - 1].videoOffsetMs > m.videoOffsetMs { i -= 1 }
+        replayMsgs.insert(m, at: i)
+        while replayMsgs.count > 5000 {
+            let old = replayMsgs.removeFirst()
+            replayIds.remove(old.id.isEmpty
+                ? "\(old.author)|\(old.videoOffsetMs)|\(old.text)" : old.id)
+            if replayShownCount > 0 { replayShownCount -= 1 }
+        }
+    }
+
+    private func replayLoadedToMs() -> Int64 {
+        replayMsgs.last?.videoOffsetMs ?? -1
+    }
+
+    public var replayLoadedCount: Int { replayMsgs.count }
+    public var replayLoadedToText: String {
+        replayMsgs.isEmpty ? "—"
+            : LiveChatCore.formatVideoTime(replayLoadedToMs())
+    }
+
+    // 背景逐頁載入；targetOffsetMs>=0 時載入到該影片時間為止（最多 maxPages 頁）。
+    private func replayFetchPages(gen g: Int, maxPages: Int,
+                                  targetOffsetMs: Int64) {
+        if replayLoading || replayExhausted || replayNextCont == nil { return }
+        replayLoading = true
+        Task { [weak self] in
+            guard let self = self else { return }
+            var pages = 0
+            do {
+                while g == self.gen && self.kind == .replay
+                    && pages < maxPages && self.replayNextCont != nil
+                    && (targetOffsetMs < 0
+                        || self.replayLoadedToMs() < targetOffsetMs) {
+                    let offset = max(0, self.replayLoadedToMs())
+                    let r = try await ChatHTTP.request(
+                        "https://www.youtube.com/youtubei/v1/live_chat/get_live_chat_replay?key=\(self.replayKey)",
+                        method: "POST",
+                        jsonBody: [
+                            "context": ChatHTTP.innertubeContext(self.replayVer),
+                            "continuation": self.replayNextCont ?? "",
+                            "currentPlayerState": [
+                                "playerOffsetMs": String(offset)],
+                        ])
+                    if g != self.gen { self.replayLoading = false; return }
+                    guard r.code == 200,
+                          let resp = LiveChatCore.parseJSON(Data(r.text.utf8))
+                    else {
+                        throw TranslationError.http(r.code, "get_live_chat_replay")
+                    }
+                    for m in LiveChatCore.parseYouTubeActions(resp) {
+                        self.replayAppend(m)
+                    }
+                    if let seek = LiveChatCore.replaySeekContinuation(resp) {
+                        self.replaySeekCont = seek
+                    }
+                    self.replayNextCont =
+                        LiveChatCore.replayNextContinuation(resp)
+                    if self.replayNextCont == nil { self.replayExhausted = true }
+                    pages += 1
+                    self.onReplayLoaded?(self.replayMsgs)
+                    if !self.replayFollowMode {
+                        self.replayFeedBrowseNew()
+                    } else {
+                        self.handleReplayPlayerTime()
+                    }
+                }
+                if g == self.gen && self.kind == .replay {
+                    self.onStatus?(self.replayExhausted
+                        ? "聊天重播已全部載入。"
+                        : "聊天重播模式：訊息依播放進度同步顯示，也可切「全部載入瀏覽」。")
+                }
+            } catch {
+                if g == self.gen {
+                    let msg = (error as? LocalizedError)?.errorDescription
+                        ?? error.localizedDescription
+                    self.onStatus?("聊天重播載入失敗：\(msg)。下一步：確認網路後按「重新連線」。")
+                }
+            }
+            self.replayLoading = false
+        }
+    }
+
+    public func replayLoadMore() {
+        guard kind == .replay else { return }
+        if replayExhausted {
+            onStatus?("聊天重播已全部載入。")
+            return
+        }
+        replayFetchPages(gen: gen, maxPages: 10, targetOffsetMs: -1)
+    }
+
+    public func setReplayFollowMode(_ follow: Bool) {
+        replayFollowMode = follow
+        guard kind == .replay else { return }
+        replayPaused = false
+        if follow {
+            replayResetDisplayTo(replayPlayerKnown ? replayPlayerMs + 2000 : -1)
+            onStatus?("聊天重播模式：跟隨播放進度同步顯示。")
+        } else {
+            replayResetDisplayTo(Int64.max)
+            replayFetchPages(gen: gen, maxPages: 8, targetOffsetMs: -1)
+            onStatus?("聊天重播模式：全部載入瀏覽（不跟隨播放進度），可捲動看已載入訊息，按「載入更多」繼續。")
+        }
+    }
+
+    public func setReplayPaused(_ paused: Bool) {
+        replayPaused = paused
+    }
+
+    // 重排顯示：offset <= upToMs 的訊息（-1＝開頭前 60 則；
+    // Int64.max＝全部已載入的最近 300 則）。
+    private func replayResetDisplayTo(_ upToMs: Int64) {
+        let snapshot = replayMsgs
+        let target: Int
+        if upToMs == Int64.max {
+            target = snapshot.count
+        } else if upToMs < 0 {
+            target = min(60, snapshot.count)
+        } else {
+            target = LiveChatCore.countUpToOffset(snapshot, upToMs)
+        }
+        replayShownCount = target
+        let from = max(0, target - (upToMs == Int64.max ? 300 : 80))
+        onReplayReset?(Array(snapshot[from..<target]))
+    }
+
+    private func replayFeedBrowseNew() {
+        if replayFollowMode { return }
+        if replayShownCount > replayMsgs.count {
+            replayShownCount = replayMsgs.count
+        }
+        for i in replayShownCount..<replayMsgs.count {
+            onMessage?(replayMsgs[i])
+        }
+        replayShownCount = replayMsgs.count
+    }
+
+    // 播放器進度回報（View 每秒讀 WKWebView 內 IFrame infoDelivery）。
+    // 只信任播放器實際載入同一支影片時的進度（由 View 保證 known）。
+    public func updatePlayerTime(ms: Int64, known: Bool) {
+        guard kind == .replay && replayFollowMode else { return }
+        if known && ms >= 0 {
+            let firstKnown = !replayPlayerKnown
+            replayPlayerKnown = true
+            replayPlayerMs = ms
+            if firstKnown {
+                let target = LiveChatCore.countUpToOffset(replayMsgs, ms + 2000)
+                if target < replayShownCount - 5 || target > replayShownCount + 30 {
+                    replayResetDisplayTo(ms + 2000)
+                }
+            } else if LiveChatCore.isSeekJump(replayLastPlayerMs, ms) {
+                replayOnSeek(targetMs: ms)
+            }
+            replayLastPlayerMs = ms
+            handleReplayPlayerTime()
+        } else if !replayPlayerKnown && replayShownCount == 0
+                    && !replayMsgs.isEmpty {
+            // 尚未播放／未載入播放器時先顯示開頭訊息不空白
+            replayResetDisplayTo(-1)
+        }
+    }
+
+    private func replayOnSeek(targetMs: Int64) {
+        let loadedTo = replayLoadedToMs()
+        let loadedFrom = replayMsgs.first?.videoOffsetMs ?? -1
+        if targetMs <= loadedTo && (loadedFrom < 0 || targetMs >= loadedFrom - 60000) {
+            replayResetDisplayTo(targetMs + 2000)
+            onStatus?("聊天重播模式：已跳到影片 \(LiveChatCore.formatVideoTime(targetMs)) 附近的訊息。")
+            return
+        }
+        // 跳到已載入範圍外：用 playerSeek continuation 直接跳抓該時間窗
+        guard let seekCont = replaySeekCont else {
+            replayFetchPages(gen: gen, maxPages: 20,
+                             targetOffsetMs: targetMs + 180000)
+            replayResetDisplayTo(targetMs + 2000)
+            return
+        }
+        if replayLoading { return }
+        replayLoading = true
+        let g = gen
+        onStatus?("聊天重播模式：跳轉到影片 \(LiveChatCore.formatVideoTime(targetMs))，載入該時間附近訊息…")
+        Task { [weak self] in
+            guard let self = self else { return }
+            do {
+                let r = try await ChatHTTP.request(
+                    "https://www.youtube.com/youtubei/v1/live_chat/get_live_chat_replay?key=\(self.replayKey)",
+                    method: "POST",
+                    jsonBody: [
+                        "context": ChatHTTP.innertubeContext(self.replayVer),
+                        "continuation": seekCont,
+                        "currentPlayerState": [
+                            "playerOffsetMs": String(targetMs)],
+                    ])
+                if g != self.gen { self.replayLoading = false; return }
+                guard r.code == 200,
+                      let resp = LiveChatCore.parseJSON(Data(r.text.utf8))
+                else {
+                    throw TranslationError.http(r.code, "get_live_chat_replay")
+                }
+                self.replayMsgs = []
+                self.replayIds = []
+                for m in LiveChatCore.parseYouTubeActions(resp) {
+                    self.replayAppend(m)
+                }
+                if let seek = LiveChatCore.replaySeekContinuation(resp) {
+                    self.replaySeekCont = seek
+                }
+                self.replayNextCont = LiveChatCore.replayNextContinuation(resp)
+                self.replayExhausted = self.replayNextCont == nil
+                self.onReplayLoaded?(self.replayMsgs)
+                self.replayResetDisplayTo(targetMs + 2000)
+                self.onStatus?("聊天重播模式：已跳到影片 \(LiveChatCore.formatVideoTime(targetMs)) 附近的訊息，跟隨播放進度同步顯示。")
+            } catch {
+                if g == self.gen {
+                    let msg = (error as? LocalizedError)?.errorDescription
+                        ?? error.localizedDescription
+                    self.onStatus?("聊天重播跳轉載入失敗：\(msg)。下一步：按「重新連線」或切「全部載入瀏覽」。")
+                }
+            }
+            self.replayLoading = false
+            if g == self.gen {
+                self.replayFetchPages(gen: g, maxPages: 2,
+                                      targetOffsetMs: targetMs + 600000)
+            }
+        }
+    }
+
+    // 跟隨模式：顯示到目前播放進度為止的訊息，並預載前方緩衝。
+    private func handleReplayPlayerTime() {
+        guard kind == .replay && replayFollowMode && !replayPaused else { return }
+        if !replayPlayerKnown {
+            if replayShownCount == 0 && !replayMsgs.isEmpty {
+                replayResetDisplayTo(-1)
+            }
+            return
+        }
+        let target = LiveChatCore.countUpToOffset(replayMsgs, replayPlayerMs + 2000)
+        if target < replayShownCount {
+            replayResetDisplayTo(replayPlayerMs + 2000)
+        } else {
+            let feedTo = min(target, replayShownCount + 60)
+            if feedTo > replayShownCount {
+                for i in replayShownCount..<feedTo {
+                    onMessage?(replayMsgs[i])
+                }
+                replayShownCount = feedTo
+            }
+        }
+        if !replayExhausted && replayLoadedToMs() < replayPlayerMs + 300000 {
+            replayFetchPages(gen: gen, maxPages: 3,
+                             targetOffsetMs: replayPlayerMs + 600000)
+        }
+    }
+}
+
+// ---------- 免金鑰搜尋服務 ----------
+public struct SearchService {
+    public let settings: SettingsStore
+    public let auth: ChatAuthService
+
+    public init(settings: SettingsStore, auth: ChatAuthService) {
+        self.settings = settings
+        self.auth = auth
+    }
+
+    // 回傳 (page, 來源說明)；失敗 throw 白話訊息（不假裝結果）。
+    public func searchYouTube(keyword: String, liveOnly: Bool, sortIdx: Int,
+                              continuation: String?,
+                              state: inout (key: String, version: String,
+                                            usingDataApi: Bool))
+        async throws -> (page: SearchPage, source: String) {
+        let apiKey = settings.ytApiKey
+        if let continuation = continuation, state.usingDataApi {
+            let page = try await searchYouTubeDataApi(
+                keyword: keyword, liveOnly: liveOnly, sortIdx: sortIdx,
+                pageToken: continuation, apiKey: apiKey)
+            return (page, "官方 Data API（金鑰備援）")
+        }
+        do {
+            if let continuation = continuation {
+                let r = try await ChatHTTP.request(
+                    "https://www.youtube.com/youtubei/v1/search?key=\(state.key)",
+                    method: "POST",
+                    jsonBody: ["context": ChatHTTP.innertubeContext(state.version),
+                               "continuation": continuation])
+                guard r.code == 200,
+                      let json = LiveChatCore.parseJSON(Data(r.text.utf8))
+                else {
+                    throw TranslationError.network("Innertube search HTTP \(r.code)")
+                }
+                let page = SearchCore.parseYouTube(json)
+                if page.results.isEmpty {
+                    throw TranslationError.network("下一頁沒有解析到結果（格式可能已變）")
+                }
+                return (page, "免金鑰 Innertube")
+            }
+            let sp = SearchCore.youtubeSp(liveOnly: liveOnly, sortIdx: sortIdx)
+            var url = "https://www.youtube.com/results?search_query="
+                + ChatAuthCore.enc(keyword)
+            if let sp = sp { url += "&sp=" + ChatAuthCore.enc(sp) }
+            let r = try await ChatHTTP.request(url)
+            guard r.code == 200 else {
+                throw TranslationError.network(
+                    "搜尋頁 HTTP \(r.code)"
+                    + (r.code == 429 ? "（YouTube 要求放慢請求，稍後再試）" : ""))
+            }
+            guard let initial = LiveChatCore.extractYtInitialData(r.text) else {
+                throw TranslationError.network(
+                    "搜尋頁解析失敗（可能被 consent／機器人檢查擋下）")
+            }
+            if let key = LiveChatCore.innertubeApiKey(r.text) { state.key = key }
+            state.version = LiveChatCore.innertubeClientVersion(r.text)
+                ?? "2.20240101.00.00"
+            var page = SearchCore.parseYouTube(initial)
+            if liveOnly {
+                page.results = page.results.filter { $0.live }
+            }
+            return (page, "免金鑰 Innertube")
+        } catch {
+            if !apiKey.isEmpty && continuation == nil {
+                state.usingDataApi = true
+                let page = try await searchYouTubeDataApi(
+                    keyword: keyword, liveOnly: liveOnly, sortIdx: sortIdx,
+                    pageToken: nil, apiKey: apiKey)
+                let msg = (error as? LocalizedError)?.errorDescription
+                    ?? error.localizedDescription
+                return (page, "官方 Data API（金鑰備援，免金鑰失敗：\(msg)）")
+            }
+            throw error
+        }
+    }
+
+    private func searchYouTubeDataApi(keyword: String, liveOnly: Bool,
+                                      sortIdx: Int, pageToken: String?,
+                                      apiKey: String) async throws -> SearchPage {
+        if apiKey.isEmpty {
+            throw TranslationError.network("尚未填 YouTube Data API 金鑰備援")
+        }
+        let order = sortIdx == 1 ? "viewCount" : (sortIdx == 2 ? "date" : "relevance")
+        var url = "https://www.googleapis.com/youtube/v3/search"
+            + "?part=snippet&type=video&maxResults=20"
+            + "&q=" + ChatAuthCore.enc(keyword)
+            + (liveOnly ? "&eventType=live" : "")
+            + "&order=" + order
+            + "&key=" + ChatAuthCore.enc(apiKey)
+        if let pageToken = pageToken {
+            url += "&pageToken=" + ChatAuthCore.enc(pageToken)
+        }
+        let r = try await ChatHTTP.request(url)
+        guard r.code == 200 else {
+            throw TranslationError.network(
+                "Data API HTTP \(r.code)（金鑰／配額可能有問題）")
+        }
+        return SearchCore.parseYouTubeDataApi(
+            LiveChatCore.parseJSON(Data(r.text.utf8)))
+    }
+
+    public func searchTwitch(keyword: String, liveOnly: Bool,
+                             cursor: String?)
+        async throws -> (page: SearchPage, source: String) {
+        // 已設定 Client ID＋登入：官方 Helix 搜尋（可分頁）
+        if auth.isConfigured("twitch") && auth.isLoggedIn("twitch"),
+           let token = try? await auth.validAccessToken("twitch") {
+            var url = "https://api.twitch.tv/helix/search/channels"
+                + "?query=" + ChatAuthCore.enc(keyword)
+                + "&live_only=\(liveOnly)&first=20"
+            if let cursor = cursor {
+                url += "&after=" + ChatAuthCore.enc(cursor)
+            }
+            let r = try await ChatHTTP.request(url, extraHeaders: [
+                "Authorization": "Bearer \(token)",
+                "Client-Id": settings.twitchClientId,
+            ])
+            guard r.code == 200 else {
+                throw TranslationError.network(
+                    "Twitch 官方搜尋 HTTP \(r.code)（登入可能過期，請重新登入）")
+            }
+            return (SearchCore.parseTwitchHelix(
+                        LiveChatCore.parseJSON(Data(r.text.utf8)),
+                        liveOnly: liveOnly),
+                    "官方 Helix（你的 Client ID 登入）")
+        }
+        if cursor != nil {
+            throw TranslationError.network(
+                "免金鑰 Twitch 搜尋不支援下一頁，完成登入設定後可用官方搜尋分頁")
+        }
+        // 免金鑰嘗試：公開 GraphQL searchFor。Client-Id 為 Twitch 網頁
+        // 公開識別（非使用者憑證、只讀搜尋、不用於登入發言，與 Android 版
+        // 相同）；被 integrity check 擋下就明講，不假裝無結果。
+        let body: [String: Any] = [
+            "query": "query Search($query:String!){searchFor(userQuery:$query,platform:\"web\"){channels{items{id login displayName stream{id viewersCount title game{displayName}}}}}}",
+            "variables": ["query": keyword],
+        ]
+        let r = try await ChatHTTP.request(
+            "https://gql.twitch.tv/gql", method: "POST", jsonBody: body,
+            extraHeaders: ["Client-Id": "kimne78kx3ncx6brgo4mv6wki5h1ko"])
+        guard r.code == 200 else {
+            throw TranslationError.network("Twitch 免金鑰搜尋 HTTP \(r.code)")
+        }
+        let resp = LiveChatCore.parseJSON(Data(r.text.utf8))
+        if SearchCore.twitchGqlBlocked(resp) {
+            throw TranslationError.network("Twitch 擋下免金鑰搜尋（integrity check）")
+        }
+        return (SearchCore.parseTwitchGql(resp, liveOnly: liveOnly),
+                "免金鑰 GraphQL")
+    }
+
+    public static func platformSearchURL(platformIdx: Int,
+                                         keyword: String) -> String {
+        platformIdx == 1
+            ? "https://www.twitch.tv/search?term=" + ChatAuthCore.enc(keyword)
+            : "https://www.youtube.com/results?search_query="
+                + ChatAuthCore.enc(keyword)
+    }
+}
+
+// ---------- 登入發言服務（官方 OAuth，自建 Client ID） ----------
+// Google：iOS 類型用戶端＋PKCE＋ASWebAuthenticationSession 系統授權頁
+// （不用 WebView 登入），reversed client ID scheme 回呼，無 client secret。
+// Twitch：官方 device code flow。token 只存 Keychain、遮罩顯示，不進 repo。
+@MainActor
+public final class ChatAuthService: ObservableObject {
+    @Published public var statusText: String = ""
+
+    private let settings: SettingsStore
+    private var authSession: ASWebAuthenticationSession?
+    private var presentationProvider = AuthPresentationProvider()
+
+    public init(settings: SettingsStore) {
+        self.settings = settings
+    }
+
+    public func isConfigured(_ platform: String) -> Bool {
+        platform == "google"
+            ? !settings.googleClientId.isEmpty
+            : !settings.twitchClientId.isEmpty
+    }
+
+    public func isLoggedIn(_ platform: String) -> Bool {
+        loadToken(platform) != nil
+    }
+
+    public func tokenState(_ platform: String) -> String {
+        guard let tok = loadToken(platform) else { return "未登入" }
+        let exp = (tok["expiresAt"] as? NSNumber)?.doubleValue ?? 0
+        let access = (tok["access"] as? String) ?? ""
+        let valid = exp > Date().timeIntervalSince1970 * 1000
+        return "已登入（token \(ChatAuthCore.mask(access))，"
+            + (valid ? "有效中" : "已過期將自動刷新") + "）"
+    }
+
+    public func logout(_ platform: String) {
+        KeychainStore.save("", account: "token-\(platform)")
+        statusText = "\(platform == "google" ? "Google" : "Twitch") 已登出。"
+        objectWillChange.send()
+    }
+
+    private func saveToken(_ platform: String, _ resp: [String: Any],
+                           oldRefresh: String?) {
+        var tok: [String: Any] = [:]
+        tok["access"] = (resp["access_token"] as? String) ?? ""
+        let refresh = (resp["refresh_token"] as? String) ?? oldRefresh ?? ""
+        tok["refresh"] = refresh
+        let expiresIn = (resp["expires_in"] as? NSNumber)?.doubleValue ?? 3600
+        tok["expiresAt"] = (Date().timeIntervalSince1970 + expiresIn) * 1000
+        if let data = try? JSONSerialization.data(withJSONObject: tok) {
+            KeychainStore.save(String(data: data, encoding: .utf8) ?? "",
+                               account: "token-\(platform)")
+        }
+        objectWillChange.send()
+    }
+
+    private func loadToken(_ platform: String) -> [String: Any]? {
+        let raw = KeychainStore.load(account: "token-\(platform)")
+        if raw.isEmpty { return nil }
+        return LiveChatCore.parseJSON(Data(raw.utf8))
+    }
+
+    // 取得有效 access token（過期自動 refresh）；未登入回 nil
+    public func validAccessToken(_ platform: String) async throws -> String? {
+        guard let tok = loadToken(platform) else { return nil }
+        let exp = (tok["expiresAt"] as? NSNumber)?.doubleValue ?? 0
+        if exp > Date().timeIntervalSince1970 * 1000 + 60000 {
+            return (tok["access"] as? String) ?? ""
+        }
+        let refresh = (tok["refresh"] as? String) ?? ""
+        if refresh.isEmpty { return nil }
+        let r: (code: Int, text: String)
+        if platform == "google" {
+            r = try await ChatHTTP.request(
+                "https://oauth2.googleapis.com/token", method: "POST",
+                formBody: ChatAuthCore.googleRefreshBody(
+                    clientId: settings.googleClientId, refreshToken: refresh))
+        } else {
+            r = try await ChatHTTP.request(
+                "https://id.twitch.tv/oauth2/token", method: "POST",
+                formBody: ChatAuthCore.twitchRefreshBody(
+                    clientId: settings.twitchClientId, refreshToken: refresh))
+        }
+        guard r.code == 200,
+              let json = LiveChatCore.parseJSON(Data(r.text.utf8)) else {
+            throw TranslationError.network(ChatAuthCore.classifySendError(
+                platform: platform == "google" ? "Google" : "Twitch",
+                httpCode: r.code, body: r.text))
+        }
+        saveToken(platform, json, oldRefresh: refresh)
+        return (loadToken(platform)?["access"] as? String) ?? ""
+    }
+
+    // ---------- Google 登入 ----------
+    public func googleLogin() async throws {
+        let clientId = settings.googleClientId
+            .trimmingCharacters(in: .whitespaces)
+        guard let scheme = ChatAuthCore.reversedClientScheme(clientId) else {
+            throw TranslationError.network(
+                "Google Client ID 格式不對：iOS 類型用戶端的 ID 以 .apps.googleusercontent.com 結尾。下一步：照逐步引導建立「iOS」類型用戶端（Bundle ID 填 \(ChatAuthCore.bundleId)）後再登入。")
+        }
+        let verifier = Self.randomBase64URL(bytes: 48)
+        let state = Self.randomBase64URL(bytes: 16)
+        let challenge = Self.codeChallenge(verifier)
+        guard let urlString = ChatAuthCore.googleAuthURL(
+                clientId: clientId, challenge: challenge, state: state),
+              let url = URL(string: urlString) else {
+            throw TranslationError.badURL
+        }
+        let callbackURL: URL = try await withCheckedThrowingContinuation { cont in
+            let session = ASWebAuthenticationSession(
+                url: url, callbackURLScheme: scheme) { cbURL, error in
+                if let cbURL = cbURL {
+                    cont.resume(returning: cbURL)
+                } else {
+                    cont.resume(throwing: TranslationError.network(
+                        "授權被取消或失敗（\(error?.localizedDescription ?? "無回應")）。下一步：確認 Client ID 類型為「iOS」、同意畫面已加測試使用者，再重新登入。"))
+                }
+            }
+            session.presentationContextProvider = presentationProvider
+            session.prefersEphemeralWebBrowserSession = false
+            authSession = session
+            if !session.start() {
+                cont.resume(throwing: TranslationError.network(
+                    "無法開啟系統授權頁。下一步：重新按登入再試一次。"))
+            }
+        }
+        let parsed = ChatAuthCore.parseCallback(callbackURL)
+        guard parsed.error.isEmpty, !parsed.code.isEmpty,
+              parsed.state == state else {
+            throw TranslationError.network(
+                "授權被取消或 state 不符（\(parsed.error.isEmpty ? "無回應" : parsed.error)）。下一步：重新登入。")
+        }
+        guard let body = ChatAuthCore.googleTokenBody(
+            clientId: clientId, code: parsed.code, verifier: verifier) else {
+            throw TranslationError.badURL
+        }
+        let r = try await ChatHTTP.request(
+            "https://oauth2.googleapis.com/token", method: "POST",
+            formBody: body)
+        guard r.code == 200,
+              let json = LiveChatCore.parseJSON(Data(r.text.utf8)) else {
+            throw TranslationError.network(ChatAuthCore.classifySendError(
+                platform: "Google", httpCode: r.code, body: r.text))
+        }
+        saveToken("google", json, oldRefresh: nil)
+        statusText = "Google／YouTube 登入成功。"
+    }
+
+    private static func randomBase64URL(bytes: Int) -> String {
+        var data = Data(count: bytes)
+        _ = data.withUnsafeMutableBytes { ptr in
+            SecRandomCopyBytes(kSecRandomDefault, bytes, ptr.baseAddress!)
+        }
+        return data.base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+
+    private static func codeChallenge(_ verifier: String) -> String {
+        let digest = SHA256.hash(data: Data(verifier.utf8))
+        return Data(digest).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+
+    // ---------- Twitch 登入（device code） ----------
+    // onCode(userCode, verificationURI)：顯示代碼並開啟啟用頁。
+    public func twitchLogin(onCode: (String, String) -> Void) async throws {
+        let clientId = settings.twitchClientId
+            .trimmingCharacters(in: .whitespaces)
+        if clientId.isEmpty {
+            throw TranslationError.network("尚未設定 Twitch Client ID，請照逐步引導設定。")
+        }
+        let r = try await ChatHTTP.request(
+            "https://id.twitch.tv/oauth2/device", method: "POST",
+            formBody: ChatAuthCore.twitchDeviceBody(clientId: clientId))
+        guard r.code == 200,
+              let d = LiveChatCore.parseJSON(Data(r.text.utf8)) else {
+            throw TranslationError.network(ChatAuthCore.classifySendError(
+                platform: "Twitch", httpCode: r.code, body: r.text))
+        }
+        let userCode = (d["user_code"] as? String) ?? ""
+        let verify = (d["verification_uri"] as? String)
+            ?? "https://www.twitch.tv/activate"
+        let deviceCode = (d["device_code"] as? String) ?? ""
+        let interval = max(5, (d["interval"] as? NSNumber)?.intValue ?? 5)
+        let deadline = Date().addingTimeInterval(
+            (d["expires_in"] as? NSNumber)?.doubleValue ?? 1800)
+        onCode(userCode, verify)
+        while Date() < deadline {
+            try await Task.sleep(nanoseconds: UInt64(interval) * 1_000_000_000)
+            let tr = try await ChatHTTP.request(
+                "https://id.twitch.tv/oauth2/token", method: "POST",
+                formBody: ChatAuthCore.twitchDeviceTokenBody(
+                    clientId: clientId, deviceCode: deviceCode))
+            if tr.code == 200,
+               let json = LiveChatCore.parseJSON(Data(tr.text.utf8)) {
+                saveToken("twitch", json, oldRefresh: nil)
+                statusText = "Twitch 登入成功。"
+                return
+            }
+            if !tr.text.contains("authorization_pending")
+                && !tr.text.contains("slow_down") {
+                throw TranslationError.network(ChatAuthCore.classifySendError(
+                    platform: "Twitch", httpCode: tr.code, body: tr.text))
+            }
+        }
+        throw TranslationError.network("裝置代碼已過期，請重新登入。")
+    }
+
+    // 測試連線：驗證 token 有效與權限（不送訊息、不耗發言配額）。
+    public func testConnection(_ platform: String) async -> (ok: Bool, message: String) {
+        do {
+            guard let token = try await validAccessToken(platform) else {
+                return (false, "尚未登入：先按上方登入按鈕授權，再測試連線。")
+            }
+            if platform == "google" {
+                let r = try await ChatHTTP.request(
+                    "https://oauth2.googleapis.com/tokeninfo?access_token="
+                    + ChatAuthCore.enc(token))
+                if r.code == 200,
+                   let o = LiveChatCore.parseJSON(Data(r.text.utf8)) {
+                    let scopeOk = ((o["scope"] as? String) ?? "")
+                        .contains("youtube.force-ssl")
+                    let expires = (o["expires_in"] as? NSNumber)?.intValue ?? 0
+                    return scopeOk
+                        ? (true, "✓ 連線成功：Google 登入有效，權限包含送聊天訊息（約 \(expires) 秒後過期，App 會自動刷新）。")
+                        : (false, "登入有效但權限缺少送聊天訊息，請重新登入授權。")
+                }
+                return (false, "測試失敗（HTTP \(r.code)）：登入可能已過期，請重新登入。")
+            }
+            let r = try await ChatHTTP.request(
+                "https://id.twitch.tv/oauth2/validate",
+                extraHeaders: ["Authorization": "OAuth \(token)"])
+            if r.code == 200,
+               let o = LiveChatCore.parseJSON(Data(r.text.utf8)) {
+                let login = (o["login"] as? String) ?? ""
+                return (true, "✓ 連線成功：Twitch 登入有效（帳號 \(login)），可送聊天訊息。")
+            }
+            return (false, "測試失敗（HTTP \(r.code)）：登入可能已過期，請重新登入。")
+        } catch {
+            return (false, "測試連線失敗：\(error.localizedDescription)。確認網路後再試，或重新登入。")
+        }
+    }
+
+    // ---------- 送出 ----------
+    public func sendYouTube(videoId: String, text: String) async -> String {
+        if settings.googleClientId.isEmpty {
+            return "尚未設定 Google 登入發言（按發言框旁「設定登入發言」逐步引導）"
+        }
+        do {
+            guard let token = try await validAccessToken("google") else {
+                return "尚未登入 Google／YouTube（登入後再送）"
+            }
+            let v = try await ChatHTTP.request(
+                "https://www.googleapis.com/youtube/v3/videos"
+                + "?part=liveStreamingDetails&id=" + ChatAuthCore.enc(videoId),
+                extraHeaders: ["Authorization": "Bearer \(token)"])
+            guard v.code == 200 else {
+                return ChatAuthCore.classifySendError(
+                    platform: "YouTube", httpCode: v.code, body: v.text)
+            }
+            guard let liveChatId = ChatAuthCore.activeLiveChatId(
+                LiveChatCore.parseJSON(Data(v.text.utf8))) else {
+                return "找不到進行中的聊天室：直播未開始／已結束／聊天關閉，無法發言"
+            }
+            let r = try await ChatHTTP.request(
+                "https://www.googleapis.com/youtube/v3/liveChat/messages?part=snippet",
+                method: "POST",
+                jsonBody: ChatAuthCore.youtubeInsertBody(
+                    liveChatId: liveChatId, text: text),
+                extraHeaders: ["Authorization": "Bearer \(token)"])
+            guard r.code == 200 else {
+                return ChatAuthCore.classifySendError(
+                    platform: "YouTube", httpCode: r.code, body: r.text)
+            }
+            return "已送出到 YouTube 聊天室"
+        } catch {
+            return (error as? LocalizedError)?.errorDescription
+                ?? error.localizedDescription
+        }
+    }
+
+    public func sendTwitch(channel: String, text: String) async -> String {
+        let clientId = settings.twitchClientId
+        if clientId.isEmpty {
+            return "尚未設定 Twitch 登入發言（按發言框旁「設定登入發言」逐步引導）"
+        }
+        do {
+            guard let token = try await validAccessToken("twitch") else {
+                return "尚未登入 Twitch（登入後再送）"
+            }
+            let headers = ["Authorization": "Bearer \(token)",
+                           "Client-Id": clientId]
+            let me = try await ChatHTTP.request(
+                "https://api.twitch.tv/helix/users", extraHeaders: headers)
+            guard me.code == 200 else {
+                return ChatAuthCore.classifySendError(
+                    platform: "Twitch", httpCode: me.code, body: me.text)
+            }
+            let senderId = ChatAuthCore.helixUserId(
+                LiveChatCore.parseJSON(Data(me.text.utf8)))
+            let bc = try await ChatHTTP.request(
+                "https://api.twitch.tv/helix/users?login="
+                + ChatAuthCore.enc(channel), extraHeaders: headers)
+            guard bc.code == 200 else {
+                return ChatAuthCore.classifySendError(
+                    platform: "Twitch", httpCode: bc.code, body: bc.text)
+            }
+            let broadcasterId = ChatAuthCore.helixUserId(
+                LiveChatCore.parseJSON(Data(bc.text.utf8)))
+            guard let senderId = senderId, let broadcasterId = broadcasterId
+            else {
+                return "找不到 Twitch 頻道或登入帳號，無法發言"
+            }
+            let r = try await ChatHTTP.request(
+                "https://api.twitch.tv/helix/chat/messages", method: "POST",
+                jsonBody: ChatAuthCore.twitchSendBody(
+                    broadcasterId: broadcasterId, senderId: senderId,
+                    message: text),
+                extraHeaders: headers)
+            guard r.code == 200 else {
+                return ChatAuthCore.classifySendError(
+                    platform: "Twitch", httpCode: r.code, body: r.text)
+            }
+            let drop = ChatAuthCore.twitchDropReason(
+                LiveChatCore.parseJSON(Data(r.text.utf8)))
+            return drop == nil
+                ? "已送出到 Twitch 聊天室（#\(channel)）"
+                : "Twitch 未送出：\(drop ?? "")"
+        } catch {
+            return (error as? LocalizedError)?.errorDescription
+                ?? error.localizedDescription
+        }
+    }
+}
+
+final class AuthPresentationProvider: NSObject,
+    ASWebAuthenticationPresentationContextProviding {
+    func presentationAnchor(for session: ASWebAuthenticationSession)
+        -> ASPresentationAnchor {
+        let scenes = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+        for scene in scenes {
+            if let window = scene.windows.first(where: { $0.isKeyWindow }) {
+                return window
+            }
+        }
+        return scenes.first?.windows.first ?? ASPresentationAnchor()
     }
 }

@@ -1,25 +1,60 @@
-# 愛翻譯 iOS 原型 v0.1.0
+# 愛翻譯 iOS 原型 v0.2.0
 
 SwiftUI 原型，bundle id `com.ailivetranslate.app`，繁體中文介面，
 目標語言預設繁體中文。四入口順序：**影片 → 對話 → 語音 → 畫面／截圖／文字**
-（設定為第五分頁）。
+（設定為第五分頁）。v0.2.0 同步 Android v1.6.12（聊天重播三狀態、
+聊天介面改善、發言三條路）與 v1.6.13（免金鑰搜尋、全螢幕聊天疊加），
+Swift 自行實作，不引入 NewPipeExtractor 或任何 GPL 程式碼。
 
 ## 功能
 
-- **影片翻譯**：貼 YouTube／Twitch 連結，WKWebView 官方嵌入播放器播放；
-  下方聊天面板自動連公開聊天室翻譯：
-  - YouTube：自寫最小 Innertube live chat 解析（`/next` 取 continuation 後
-    輪詢 `get_live_chat`），不引入 NewPipeExtractor 或任何 GPL 程式碼。
-  - Twitch：匿名 IRC 唯讀（TLS 連 `irc.chat.twitch.tv:6697`，
-    `justinfan`＋隨機數，PING/PONG、PRIVMSG 與 tags 徽章）。
-  - 公開聊天免登入、免金鑰。會員限定／私人／聊天關閉／已結束直播讀不到，
-    面板白話說明；不繞 DRM、會員、登入或地區限制，不產生假訊息。
+- **免金鑰搜尋直播**（影片入口，可收合）：YouTube＋Twitch 關鍵字搜尋，
+  自寫最小 Innertube search 解析。只看直播預設開（`sp=EgJAAQ==`）、
+  排序（相關性／收看觀看人數／最新直播優先）、下一頁、搜尋歷史，
+  點結果直接播放並連聊天（含存檔重播）。Twitch 免金鑰 GraphQL 可能被
+  integrity check 擋下，被擋明講並給平台搜尋／登入官方 Helix 備援，
+  不假裝結果；YouTube 官方 Data API 金鑰選填備援（設定頁，Keychain）。
+- **影片翻譯**：貼 YouTube／Twitch 連結（含分享格式），WKWebView 官方
+  嵌入播放器播放；下方聊天面板自動連公開聊天室翻譯，三種狀態明示：
+  - **直播中聊天**：YouTube 自寫最小 Innertube（雙路徑取得入口後輪詢
+    `get_live_chat`，失敗自動重取）；Twitch 匿名 IRC 唯讀
+    （TLS 連 `irc.chat.twitch.tv:6697`，`justinfan`＋隨機數）。
+  - **直播存檔・聊天重播**：已結束直播／首播存檔自動載入
+    `get_live_chat_replay`（`replayChatItemAction.videoOffsetTimeMsec`
+    跟隨播放進度、seek 用 `playerSeekContinuationData` 跳窗），
+    可切「跟隨播放進度／全部載入瀏覽」，翻譯沿用智慧預設
+    （目標語言只原文、刷屏合併、熱門抽樣丟棄數、重要優先、
+    雙行／只看譯文；重播密度以影片時間軸計算不誤判熱門）。
+  - **此影片沒有聊天室**：一般影片／聊天關閉／重播未開放明講原因與
+    下一步，不留空白。
+  - 聊天介面：作者／時間（直播時鐘或重播時間戳）／原文／譯文層次、
+    重要訊息（Super Chat／會員／置頂／版主）暖色醒目、自動跟隨＋
+    上滑暫停＋回最新（含新訊息數）、只看譯文、字體大小、面板高度
+    收合、翻譯中先顯示原文、空狀態白話＋下一步。
   - 推薦預設：每則先偵測語系，已是目標語言只顯示原文、其他才翻
-    （簡體中文本地轉繁體）；設定可改「只翻選定語系」或「全翻（熱門不抽樣）」。
-    純表情／連結／數字／刷屏不送翻譯、重複合併 ×N、同句快取；熱門台
-    （>40 則/分鐘）抽樣只翻最新並顯示丟棄數，佇列上限 40；
-    Super Chat／會員／置頂／版主優先永遠翻譯。原文＋譯文雙行、
-    語系小標籤（如 `[日文]`），可暫停、可切只看譯文。
+    （簡體中文本地轉繁體）；設定可改「只翻選定語系」或「全翻」。
+    純表情／連結／數字／刷屏不送翻譯、重複合併 ×N、同句快取；
+    熱門台抽樣只翻最新並顯示丟棄數。
+- **橫向聊天疊加**：橫向使用 App 內畫面時，半透明聊天疊加在播放器
+  右上（最近 8 則、作者＋譯文），可開關、調透明度與字體，不接收觸控
+  不擋控制、避開底部官方字幕。**WKWebView 系統全螢幕（播放器全螢幕
+  按鈕）由 iOS 接管畫面，App 無法在上面疊加介面**；要看疊加請橫向
+  使用 App 內畫面，不要按播放器全螢幕（介面與設定頁皆明示）。
+- **發言三條路**：
+  1. **免登入複製貼上（預設主要方式）**：「複製譯文」「複製並開啟
+     官方 App」（深連結 `youtube://`／`twitch://` 開該直播，失敗退
+     瀏覽器），不用設定。
+  2. **自建 Client ID 登入直接發言（進階）**：Google／Twitch 分開的
+     逐步白話引導精靈（一步一畫面、開啟主控台、要填的值一鍵複製、
+     完成打勾、最後登入＋測試連線）。App 不內建共用 ID；token 存
+     Keychain。iOS 差異：Google 用「iOS」類型用戶端（填 Bundle ID
+     `com.ailivetranslate.app`、無 Client Secret）＋PKCE＋系統授權頁
+     （ASWebAuthenticationSession，不用 WebView 登入）；Twitch 用官方
+     device code flow。送出前翻譯預覽（送出譯文／原文／取消）。
+     發言翻譯走設定頁翻譯後端（iOS 無 Android 的裝置端 ML Kit），
+     無後端明講、可送原文，不假裝已翻譯或已登入。
+  3. **官方 App／瀏覽器插件頁面發言**：介面文案明示。
+  聊天重播與無聊天室不能發言，介面明講。
 - **對話翻譯**：雙區（我方／對方），對方區可旋轉 180 度面對面；
   各區選語言、麥克風辨識或打字，譯文大字顯示在對方區。
 - **語音翻譯**：麥克風＋Apple Speech 框架辨識 → 後端翻譯。
@@ -32,27 +67,32 @@ SwiftUI 原型，bundle id `com.ailivetranslate.app`，繁體中文介面，
 
 ## 邊界（明示）
 
+- **未簽章 IPA 無法直接裝真 iPhone**：需 Apple Developer 簽章／TestFlight
+  才能安裝。CI 產出的未簽章 IPA 與模擬器 .app 僅供建置驗證與模擬器測試。
 - **iOS 沒有 Android 的內部音訊擷取，原型不做 ReplayKit**：影片字幕靠
   播放器內官方字幕、聊天翻譯、麥克風語音翻譯，或 Windows 本地版。
   畫面翻譯用相簿選圖 OCR，不是即時螢幕擷取。
-- **未簽章 IPA 無法直接裝真 iPhone**：需 Apple Developer 簽章／TestFlight
-  才能安裝。CI 產出的未簽章 IPA 與模擬器 .app 僅供建置驗證與模擬器測試。
 - **未真機實測**：開發者沒有 iPhone，本原型只做到模擬器建置＋單元測試。
-  真機麥克風／語音辨識、WKWebView 嵌入播放（尤其 Twitch parent 限制）、
-  聊天真連線、OCR、區網連 Windows 本地版都待有 iPhone 時實測。
+  真機安裝／播放／手感、Speech、OCR、Keychain、登入發言、深連結開啟
+  官方 App、橫向疊加實際觀感都待有 iPhone 時實測，不要宣稱已確認。
+- 公開聊天免登入、免金鑰。會員限定／私人／聊天關閉讀不到，面板白話
+  說明；不繞 DRM、會員、登入或地區限制，不產生假訊息。
 - 權限文案齊全（Info.plist）：麥克風、語音辨識、相簿、本地網路。
 
-## 驗證狀態（v0.1.0）
+## 驗證狀態（v0.2.0）
 
-- 核心邏輯（聊天解析 YT／Twitch、語系偵測過濾、刷屏合併、快取、
-  節流抽樣、連結解析）抽在 `AITranslator/ChatCore.swift`（純 Foundation），
-  單元測試 `AITranslatorTests/ChatCoreTests.swift` 在 CI 模擬器執行；
-  fixture 依公開直播真連線錄製的格式修剪（與 Android 版同源），
-  不以假訊息冒充真連線。
-- YouTube 解析已以公開直播真連線驗證（2026-12-20 建置沙盒連
-  Al Jazeera English、三立新聞 24 小時直播，各取得 66／70 則真實聊天
-  並正確解析作者／訊息）。Twitch 匿名 IRC 因沙盒直連 TCP 被政策擋下，
-  未能真連線，以 fixture 單元測試驗證解析，真連線待真機／一般網路實測。
+- 核心邏輯（聊天解析／重播對齊／三狀態／搜尋解析／發言組裝／語系
+  偵測／管線）抽在 `AITranslator/ChatCore.swift` 與
+  `AITranslator/SearchAuthCore.swift`（純 Foundation），單元測試
+  `AITranslatorTests/ChatCoreTests.swift` 在 CI 模擬器執行。
+- 真連線驗證（2026-12-20 建置沙盒，以程式相同 headers/body）：
+  直播中 `get_live_chat` 取得 74 actions；已結束歌回存檔重播逐頁
+  offset 遞增（0～97.9 秒→98.7～185.8 秒→187.0～197.3 秒），
+  seek 跳到 1997.3 秒附近回傳 offset 1976.1～2019.2 秒對齊；
+  一般影片無 liveChatRenderer（判無聊天室）；YouTube 搜尋只看直播
+  20/20 直播徽章；Twitch 免金鑰 GraphQL 被 integrity check 擋下
+  （介面明講＋備援）；Twitch 匿名 IRC 沙盒 TLS 被擋，以 fixture
+  單元測試驗證解析，真連線待真機／一般網路實測。
 
 ## 建置
 

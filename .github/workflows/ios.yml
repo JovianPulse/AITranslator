@@ -94,12 +94,15 @@ jobs:
             ## ⚠️ 未簽章，無法直接裝真 iPhone
             本 Release 的 IPA 是**未簽章**建置（CODE_SIGNING_ALLOWED=NO），**無法直接安裝到真 iPhone**，需 Apple Developer 簽章／TestFlight 才能安裝。模擬器 .app zip 供模擬器測試。**未真機實測**（開發者沒有 iPhone），僅 CI 模擬器建置＋單元測試通過。
 
-            ## 功能
-            - 影片：貼 YouTube/Twitch 連結，WKWebView 官方嵌入播放；公開聊天翻譯（YouTube 自寫最小 Innertube live chat 解析，不碰 GPL；Twitch 匿名 IRC 唯讀 justinfan）。推薦預設已是目標語言只顯示原文、其他才翻，可改只翻選定語系／全翻；純表情/連結/數字/刷屏不送翻譯並合併 ×N、同句快取；熱門抽樣顯示丟棄數；Super Chat/會員/置頂/版主優先；原文＋譯文雙行、可切只看譯文、語系小標籤。
+            ## 功能（v0.2.0 同步 Android v1.6.12／v1.6.13）
+            - 免金鑰搜尋直播：YouTube＋Twitch 關鍵字、自寫最小 Innertube search 解析（不碰 GPL），只看直播預設開、排序、下一頁、搜尋歷史，點結果播放並連聊天（含存檔重播）；Twitch 免金鑰被 integrity check 擋下時明講並給平台搜尋／登入官方 Helix 備援，不假裝結果；YouTube Data API 金鑰選填備援（Keychain）。
+            - 聊天三狀態：直播中聊天（YouTube Innertube 雙路徑輪詢／Twitch 匿名 IRC 唯讀）／直播存檔聊天重播（get_live_chat_replay 跟隨播放進度、seek 跳窗、跟隨／全部載入瀏覽切換）／一般影片沒有聊天室明講下一步。翻譯智慧預設（目標語言只原文、刷屏合併 ×N、熱門抽樣丟棄數、重要優先、雙行／只看譯文）；介面含作者／時間／原文／譯文層次、重要醒目、自動跟隨＋上滑暫停＋回最新、字體、面板高度收合、翻譯中先原文。
+            - 發言三條路：①免登入「複製譯文」「複製並開啟官方 App」為預設主要方式（深連結開該直播，失敗退瀏覽器）②自建 Client ID 登入直接發言（Google／Twitch 分開逐步白話引導、開啟主控台、一鍵複製、完成打勾、測試連線；不內建共用 ID，token 存 Keychain；Google 用 iOS 類型用戶端＋PKCE＋系統授權頁）③官方 App／插件頁面發言文案明示。重播／無聊天室不能發言明講。
+            - 橫向聊天疊加：半透明可開關、調透明度字體，不擋控制、避開底部官方字幕。WKWebView 系統全螢幕由 iOS 接管、App 無法疊加，橫向 App 內畫面替代（介面明示）。
             - 翻譯後端：設定頁填 OpenAI 相容端點/模型/金鑰（Keychain 保存、遮罩顯示）或 Windows 本地版區網端點；無後端只顯示原文並引導設定。iOS 版不能直接連 Muse。
             - 語音/對話：麥克風＋Apple Speech 辨識→後端翻譯；對話雙區可旋轉 180 度。畫面/文字：貼文字翻譯＋選圖 Vision OCR→翻譯。
 
             ## 邊界
             - iOS 沒有 Android 的內部音訊擷取，原型不做 ReplayKit：影片字幕靠官方字幕/聊天翻譯/麥克風或 Windows 本地版；畫面翻譯用相簿選圖 OCR，非即時螢幕擷取。
             - 會員限定/私人聊天讀不到，不繞 DRM、會員或地區限制。
-            - YouTube 聊天解析已以公開直播真連線驗證；Twitch IRC 因建置沙盒 TCP 被擋未真連線，以 fixture 單元測試驗證，真連線待實測。
+            - 真連線驗證（建置沙盒，程式相同 headers/body）：直播 get_live_chat 74 actions、存檔重播 offset 逐頁遞增＋seek 跳窗對齊、一般影片無聊天室、搜尋只看直播 20/20 直播徽章；Twitch GQL integrity 被擋（明講備援）、IRC 沙盒 TLS 被擋以 fixture 驗證。真 iPhone 安裝/播放/手感/Speech/OCR/Keychain/登入發言未驗證。

@@ -1,6 +1,8 @@
 import Foundation
 
-// 愛翻譯 iOS 原型 v0.1.0 — 聊天核心邏輯（純 Foundation，可單元測試）。
+// 愛翻譯 iOS 原型 v0.2.0 — 聊天核心邏輯（純 Foundation，可單元測試）。
+// v0.2.0 同步 Android v1.6.12（聊天重播三狀態／介面／發言三條路）與
+// v1.6.13（免金鑰搜尋／全螢幕聊天疊加）的邏輯，Swift 自行實作。
 // YouTube 為自寫最小 Innertube live chat 解析，不引入 NewPipeExtractor
 // 或任何 GPL 程式碼；Twitch 為匿名 IRC 唯讀（justinfan）。只讀公開聊天，
 // 不登入、不用金鑰，不繞過會員限定／私人／地區／年齡限制，不產生假訊息。
@@ -13,6 +15,7 @@ public struct ChatMessage: Identifiable, Equatable {
     public var timestampMs: Int64
     public var priority: Bool   // Super Chat／會員／置頂／版主，永遠翻譯、不抽樣丟棄
     public var badge: String    // 顯示標籤，如「Super Chat NT$75」「版主」「會員」「置頂」
+    public var videoOffsetMs: Int64 = -1  // 聊天重播：訊息在影片中的時間點（毫秒）；-1＝非重播
 
     public init(id: String = "", author: String = "", text: String = "",
                 timestampMs: Int64 = 0, priority: Bool = false, badge: String = "") {
@@ -29,18 +32,55 @@ public struct YtChatInfo {
     public var continuation: String?
     public var isReplay: Bool = false
     public var hasRenderer: Bool = false
+    public var initialActions: [ChatMessage] = []
+}
+
+// v0.2.0 三種狀態（狀態列明示，不再把重播／一般影片都寫成等待中）：
+// 直播中聊天、直播存檔聊天重播、一般影片無聊天室。
+public enum ChatKind: Equatable {
+    case unknown
+    case live
+    case replay
+    case none
+    case twitch
+
+    public var label: String {
+        switch self {
+        case .live: return "直播中聊天"
+        case .replay: return "直播存檔・聊天重播"
+        case .none: return "此影片沒有聊天室"
+        case .twitch: return "Twitch 直播聊天"
+        case .unknown: return "聊天狀態確認中"
+        }
+    }
 }
 
 public enum LiveChatCore {
 
     // ---------- 連結辨識 ----------
+    // 分享連結常見 watch?si=…&v=…（v 不是第一個參數），路徑型與查詢參數
+    // v=（任意位置）都認，含 m.／music.／nocookie 網域與分享文字夾帶連結。
     public static func youtubeId(_ url: String?) -> String? {
         guard let url = url else { return nil }
-        let pattern = "(?:youtube\\.com/(?:watch\\?v=|live/|shorts/|embed/)|youtu\\.be/)([A-Za-z0-9_-]{6,})"
+        let pathPattern = "(?:youtube(?:-nocookie)?\\.com/(?:live/|shorts/|embed/|v/)|youtu\\.be/)([A-Za-z0-9_-]{6,})"
+        if let id = regexGroup(pathPattern, in: url, group: 1) { return id }
+        let queryPattern = "youtube(?:-nocookie)?\\.com/watch\\?[^\\s#]*[?&]v=([A-Za-z0-9_-]{6,})|youtube(?:-nocookie)?\\.com/watch\\?v=([A-Za-z0-9_-]{6,})"
+        if let id = regexGroup(queryPattern, in: url, group: 1) { return id }
+        return regexGroup(queryPattern, in: url, group: 2)
+    }
+
+    public static func regexGroup(_ pattern: String, in text: String, group: Int) -> String? {
         guard let re = try? NSRegularExpression(pattern: pattern),
-              let m = re.firstMatch(in: url, range: NSRange(url.startIndex..., in: url)),
-              let r = Range(m.range(at: 1), in: url) else { return nil }
-        return String(url[r])
+              let m = re.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+              group < m.numberOfRanges,
+              let r = Range(m.range(at: group), in: text) else { return nil }
+        return String(text[r])
+    }
+
+    public static func classify(_ info: YtChatInfo?) -> ChatKind {
+        guard let info = info, info.hasRenderer,
+              let cont = info.continuation, !cont.isEmpty else { return .none }
+        return info.isReplay ? .replay : .live
     }
 
     public static func twitchChannel(_ url: String?) -> String? {
@@ -80,6 +120,9 @@ public enum LiveChatCore {
                 info.hasRenderer = true
                 info.isReplay = (r["isReplay"] as? Bool) ?? false
                 info.continuation = firstContinuation(arr(r["continuations"]))
+                if let acts = arr(r["actions"]) {
+                    info.initialActions = parseActionsArray(acts)
+                }
                 return true
             }
             for v in j.values {
@@ -113,9 +156,35 @@ public enum LiveChatCore {
     }
 
     // get_live_chat 回應的下一段 continuation 與建議輪詢間隔（毫秒，0＝未知）。
+    // 依類型挑選，避免重播回應誤拿 playerSeekContinuationData 當下一頁。
     public static func nextContinuation(_ resp: [String: Any]) -> String? {
+        if let c = typedContinuation(resp, "invalidationContinuationData") { return c }
+        if let c = typedContinuation(resp, "liveChatReplayContinuationData") { return c }
+        if let c = typedContinuation(resp, "reloadContinuationData") { return c }
         guard let cc = liveChatContinuation(resp) else { return nil }
         return firstContinuation(arr(cc["continuations"]))
+    }
+
+    // 聊天重播逐頁載入的下一段 continuation（liveChatReplayContinuationData）。
+    public static func replayNextContinuation(_ resp: [String: Any]) -> String? {
+        typedContinuation(resp, "liveChatReplayContinuationData")
+    }
+
+    // 聊天重播 seek 用的 continuation（playerSeekContinuationData），
+    // 搭配 currentPlayerState.playerOffsetMs 跳到指定影片時間附近。
+    public static func replaySeekContinuation(_ resp: [String: Any]) -> String? {
+        typedContinuation(resp, "playerSeekContinuationData")
+    }
+
+    public static func typedContinuation(_ resp: [String: Any], _ type: String) -> String? {
+        guard let cc = liveChatContinuation(resp),
+              let conts = arr(cc["continuations"]) else { return nil }
+        for c in conts {
+            guard let cd = dict(c), let v = dict(cd[type]) else { continue }
+            let cont = str(v["continuation"])
+            if !cont.isEmpty { return cont }
+        }
+        return nil
     }
 
     public static func nextTimeoutMs(_ resp: [String: Any]) -> Int64 {
@@ -135,13 +204,36 @@ public enum LiveChatCore {
     // 解析 get_live_chat 的 actions：一般訊息、Super Chat、Super Sticker、
     // 會員里程碑、置頂橫幅。佔位／系統提示等非聊天項目略過，不產生假訊息。
     public static func parseYouTubeActions(_ resp: [String: Any]) -> [ChatMessage] {
-        var out: [ChatMessage] = []
         guard let cc = liveChatContinuation(resp),
-              let actions = arr(cc["actions"]) else { return out }
+              let actions = arr(cc["actions"]) else { return [] }
+        return parseActionsArray(actions)
+    }
+
+    // actions 陣列解析（get_live_chat、get_live_chat_replay 與
+    // liveChatRenderer 初始 actions 共用），含 replayChatItemAction／
+    // replaceChatItemAction 變體，避免整批漏訊息。
+    public static func parseActionsArray(_ actions: [Any]) -> [ChatMessage] {
+        var out: [ChatMessage] = []
         for a in actions {
             guard let ad = dict(a) else { continue }
             if let add = dict(ad["addChatItemAction"]) {
                 if let m = parseYtItem(dict(add["item"])) { out.append(m) }
+                continue
+            }
+            if let replay = dict(ad["replayChatItemAction"]) {
+                if let inner = arr(replay["actions"]) {
+                    // videoOffsetTimeMsec 是訊息在影片中的時間點（真連線
+                    // 驗證欄位為字串），跟隨播放進度／seek 對齊都靠它。
+                    let offset = parseOffsetMs(replay["videoOffsetTimeMsec"])
+                    for var m in parseActionsArray(inner) {
+                        if m.videoOffsetMs < 0 { m.videoOffsetMs = offset }
+                        out.append(m)
+                    }
+                }
+                continue
+            }
+            if let replace = dict(ad["replaceChatItemAction"]) {
+                if let m = parseYtItem(dict(replace["replacementItem"])) { out.append(m) }
                 continue
             }
             if let banner = dict(ad["addBannerToLiveChatCommand"]),
@@ -155,6 +247,89 @@ public enum LiveChatCore {
             }
         }
         return out
+    }
+
+    public static func parseOffsetMs(_ v: Any?) -> Int64 {
+        if let n = v as? NSNumber { return n.int64Value }
+        if let s = v as? String { return Int64(s.trimmingCharacters(in: .whitespaces)) ?? -1 }
+        return -1
+    }
+
+    // ---------- 聊天重播對齊（純邏輯，單元測試覆蓋） ----------
+    // 影片時間戳顯示：59:59 以內 m:ss，超過 h:mm:ss。
+    public static func formatVideoTime(_ ms: Int64) -> String {
+        let sec = max(0, ms) / 1000
+        let h = sec / 3600, m = (sec % 3600) / 60, s = sec % 60
+        if h > 0 { return String(format: "%d:%02d:%02d", h, m, s) }
+        return String(format: "%d:%02d", m, s)
+    }
+
+    // 直播時鐘顯示（HH:mm:ss，本機時區）。
+    public static func formatClockTime(_ timestampMs: Int64) -> String {
+        guard timestampMs > 0 else { return "" }
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        return f.string(from: Date(timeIntervalSince1970: Double(timestampMs) / 1000))
+    }
+
+    // 已依 videoOffsetMs 排序的清單中，offset <= timeMs 的訊息數（upper bound）。
+    public static func countUpToOffset(_ sorted: [ChatMessage], _ timeMs: Int64) -> Int {
+        var lo = 0, hi = sorted.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            let off = sorted[mid].videoOffsetMs
+            if off >= 0 && off <= timeMs { lo = mid + 1 } else { hi = mid }
+        }
+        return lo
+    }
+
+    // 播放進度跳動判定：與上次時間差超過門檻視為 seek（暫停／緩衝不算，
+    // 因為暫停時時間不動、正常播放每秒約前進 1 秒）。
+    public static func isSeekJump(_ prevMs: Int64, _ nowMs: Int64) -> Bool {
+        prevMs >= 0 && nowMs >= 0 && abs(nowMs - prevMs) > 10000
+    }
+
+    // 重播抽樣密度：以訊息在影片時間軸前 60 秒內的則數計算，
+    // 不以載入當下的到達速度計算（整頁載入不應被誤判熱門刷屏）。
+    public static func densityPerMinute(_ sorted: [ChatMessage], _ offsetMs: Int64) -> Int {
+        guard offsetMs >= 0 else { return 0 }
+        return countUpToOffset(sorted, offsetMs)
+            - countUpToOffset(sorted, offsetMs - 60001)
+    }
+
+    // 從觀看頁／搜尋頁 HTML 取 ytInitialData JSON（平衡大括號掃描）。
+    public static func extractYtInitialData(_ html: String) -> [String: Any]? {
+        guard let idx = html.range(of: "ytInitialData")?.upperBound,
+              let start = html[idx...].firstIndex(of: "{") else { return nil }
+        var depth = 0
+        var inStr = false, esc = false
+        var i = start
+        while i < html.endIndex {
+            let c = html[i]
+            if inStr {
+                if esc { esc = false }
+                else if c == "\\" { esc = true }
+                else if c == "\"" { inStr = false }
+            } else if c == "\"" { inStr = true }
+            else if c == "{" { depth += 1 }
+            else if c == "}" {
+                depth -= 1
+                if depth == 0 {
+                    let json = String(html[start...i])
+                    return parseJSON(Data(json.utf8))
+                }
+            }
+            i = html.index(after: i)
+        }
+        return nil
+    }
+
+    public static func innertubeApiKey(_ html: String) -> String? {
+        regexGroup("\"INNERTUBE_API_KEY\":\"([^\"]+)\"", in: html, group: 1)
+    }
+
+    public static func innertubeClientVersion(_ html: String) -> String? {
+        regexGroup("\"INNERTUBE_CLIENT_VERSION\":\"([^\"]+)\"", in: html, group: 1)
     }
 
     private static func parseYtItem(_ item: [String: Any]?) -> ChatMessage? {
@@ -193,6 +368,30 @@ public enum LiveChatCore {
             m.priority = true
             m.badge = "會員"
             m.timestampMs = usecToMs(str(member["timestampUsec"]))
+            return m.author.isEmpty ? nil : m
+        }
+        // 真連線重播常見：會員贈禮公告（購買／領取），屬重要訊息。
+        if let gift = dict(item["liveChatSponsorshipsGiftPurchaseAnnouncementRenderer"]) {
+            var m = ChatMessage()
+            let hr = dict(dict(gift["header"])?["liveChatSponsorshipsHeaderRenderer"])
+            m.id = str(gift["id"])
+            m.author = simpleText(dict(hr?["authorName"]))
+            m.text = runsToText(arr(dict(hr?["primaryText"])?["runs"]))
+            if m.text.trimmingCharacters(in: .whitespaces).isEmpty { m.text = "（贈送會員）" }
+            m.priority = true
+            m.badge = "會員贈禮"
+            m.timestampMs = usecToMs(str(gift["timestampUsec"]))
+            return m.author.isEmpty ? nil : m
+        }
+        if let redeem = dict(item["liveChatSponsorshipsGiftRedemptionAnnouncementRenderer"]) {
+            var m = ChatMessage()
+            m.id = str(redeem["id"])
+            m.author = simpleText(dict(redeem["authorName"]))
+            m.text = runsToText(arr(dict(redeem["message"])?["runs"]))
+            if m.text.trimmingCharacters(in: .whitespaces).isEmpty { m.text = "（領取贈送會員）" }
+            m.priority = true
+            m.badge = "會員贈禮"
+            m.timestampMs = usecToMs(str(redeem["timestampUsec"]))
             return m.author.isEmpty ? nil : m
         }
         return nil
@@ -535,7 +734,20 @@ public final class ChatPipeline {
         cache[key] = (translation, now)
     }
 
-    public func ingest(_ msg: ChatMessage, now: Date = Date()) -> PipelineOutcome {
+    // 重播顯示重排時重置計數與刷屏窗，但保留同句翻譯快取避免重翻。
+    public func resetDisplayCounters() {
+        receivedCount = 0
+        droppedCount = 0
+        mergedCount = 0
+        arrivalTimes = []
+        repeatSeen = [:]
+        lastSampledTranslate = nil
+    }
+
+    // ratePerMinuteOverride：聊天重播以影片時間軸密度傳入（見
+    // densityPerMinute），不以整頁載入的到達速度誤判熱門。
+    public func ingest(_ msg: ChatMessage, now: Date = Date(),
+                       ratePerMinuteOverride: Int? = nil) -> PipelineOutcome {
         receivedCount += 1
         arrivalTimes.append(now)
         arrivalTimes.removeAll { now.timeIntervalSince($0) > 60 }
@@ -590,7 +802,7 @@ public final class ChatPipeline {
         }
 
         // 熱門抽樣：超過門檻時只翻最新幾則，丟棄計數；全翻模式與優先訊息不抽樣
-        let hot = arrivalTimes.count > hotThresholdPerMinute
+        let hot = (ratePerMinuteOverride ?? arrivalTimes.count) > hotThresholdPerMinute
         if hot && mode != .all && !msg.priority {
             if let last = lastSampledTranslate,
                now.timeIntervalSince(last) < sampleMinInterval {

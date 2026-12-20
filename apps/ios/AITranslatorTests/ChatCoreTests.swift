@@ -1,7 +1,12 @@
 import XCTest
 @testable import AITranslator
 
-// iOS 原型 v0.1.0 聊天核心單元測試（模擬器執行）。
+// iOS 原型 v0.2.0 聊天核心單元測試（模擬器執行）。
+// v0.2.0 新增：重播解析／三狀態／seek 對齊／搜尋解析／發言連結組裝。
+// 2026-12-20 沙盒真連線（與程式相同 headers/body）：直播 get_live_chat
+// 74 actions、存檔重播逐頁 offset 遞增＋seek 跳窗對齊、一般影片無
+// renderer、搜尋只看直播 20/20 直播徽章；Twitch GQL integrity 被擋、
+// IRC 沙盒 TLS 被擋，以 fixture 驗證解析。
 // YouTube fixture 依公開直播（Al Jazeera English／三立新聞 24 小時直播）
 // 真連線錄製的 get_live_chat 結構修剪（與 Android LiveChatTest 同源）；
 // 2026-12-20 建置沙盒再次真連兩台公開直播，各取得 66／70 則真實聊天並
@@ -157,6 +162,10 @@ final class ChatCoreTests: XCTestCase {
     }
 
     // ---------- 管線 ----------
+    private func json(_ text: String) throws -> [String: Any] {
+        try XCTUnwrap(LiveChatCore.parseJSON(Data(text.utf8)))
+    }
+
     private func msg(_ text: String, priority: Bool = false) -> ChatMessage {
         ChatMessage(id: UUID().uuidString, author: "@u", text: text, priority: priority)
     }
@@ -259,5 +268,326 @@ final class ChatCoreTests: XCTestCase {
         p.endTranslation()
         XCTAssertEqual(.translate(lang: "en"),
                        p.ingest(msg("great stream"), now: now))
+    }
+
+    // ---------- v0.2.0 同步 Android v1.6.12／v1.6.13 ----------
+
+    func testYoutubeIdShareFormats() {
+        // 分享連結 v 不是第一個參數也要認
+        XCTAssertEqual("gCNeDWCI0vo", LiveChatCore.youtubeId(
+            "https://www.youtube.com/watch?si=abc&v=gCNeDWCI0vo"))
+        XCTAssertEqual("gCNeDWCI0vo", LiveChatCore.youtubeId(
+            "看這個 https://m.youtube.com/watch?feature=share&v=gCNeDWCI0vo 好看"))
+        XCTAssertEqual("gCNeDWCI0vo", LiveChatCore.youtubeId(
+            "https://www.youtube-nocookie.com/embed/gCNeDWCI0vo"))
+    }
+
+    func testClassifyThreeStates() throws {
+        // 直播中：renderer + continuation + isReplay=false
+        let live = LiveChatCore.findYtChatInfo(try json("""
+        {"contents":{"liveChatRenderer":{"isReplay":false,
+        "continuations":[{"invalidationContinuationData":{"continuation":"LIVE1"}}]}}}
+        """))
+        XCTAssertEqual(.live, LiveChatCore.classify(live))
+        XCTAssertEqual("直播中聊天", ChatKind.live.label)
+        // 已結束存檔：isReplay=true
+        let replay = LiveChatCore.findYtChatInfo(try json("""
+        {"contents":{"liveChatRenderer":{"isReplay":true,
+        "continuations":[{"liveChatReplayContinuationData":{"continuation":"REP1"}}]}}}
+        """))
+        XCTAssertEqual(.replay, LiveChatCore.classify(replay))
+        XCTAssertEqual("直播存檔・聊天重播", ChatKind.replay.label)
+        // 一般影片：無 renderer
+        let none = LiveChatCore.findYtChatInfo(try json("""
+        {"contents":{"twoColumnWatchNextResults":{}}}
+        """))
+        XCTAssertEqual(.none, LiveChatCore.classify(none))
+        XCTAssertEqual("此影片沒有聊天室", ChatKind.none.label)
+        // renderer 但無 continuation（重播未開放／聊天關閉）也判無聊天室
+        let closed = LiveChatCore.findYtChatInfo(try json("""
+        {"contents":{"liveChatRenderer":{"isReplay":true,"continuations":[]}}}
+        """))
+        XCTAssertEqual(.none, LiveChatCore.classify(closed))
+    }
+
+    func testParseReplayActionsOffsets() throws {
+        // fixture 依 2026-12-20 真連線 get_live_chat_replay 結構修剪：
+        // replayChatItemAction.videoOffsetTimeMsec 為字串
+        let resp = try json("""
+        {"continuationContents":{"liveChatContinuation":{
+        "continuations":[
+          {"liveChatReplayContinuationData":{"continuation":"NEXT1"}},
+          {"playerSeekContinuationData":{"continuation":"SEEK1"}}],
+        "actions":[
+          {"replayChatItemAction":{"videoOffsetTimeMsec":"12345","actions":[
+            {"addChatItemAction":{"item":{"liveChatTextMessageRenderer":{
+              "id":"r1","authorName":{"simpleText":"@fan"},
+              "message":{"runs":[{"text":"こんにちは"}]},
+              "timestampUsec":"1700000000000000"}}}}]}},
+          {"replayChatItemAction":{"videoOffsetTimeMsec":"67890","actions":[
+            {"addChatItemAction":{"item":{"liveChatPaidMessageRenderer":{
+              "id":"r2","authorName":{"simpleText":"@rich"},
+              "message":{"runs":[{"text":"great!"}]},
+              "purchaseAmountText":{"simpleText":"NT$75"},
+              "timestampUsec":"1700000001000000"}}}}]}},
+          {"replayChatItemAction":{"videoOffsetTimeMsec":"70000","actions":[
+            {"replaceChatItemAction":{"replacementItem":{
+              "liveChatTextMessageRenderer":{
+              "id":"r3","authorName":{"simpleText":"@mod"},
+              "message":{"runs":[{"text":"edited"}]},
+              "timestampUsec":"1700000002000000"}}}}]}}
+        ]}}}
+        """)
+        let msgs = LiveChatCore.parseYouTubeActions(resp)
+        XCTAssertEqual(3, msgs.count)
+        XCTAssertEqual(12345, msgs[0].videoOffsetMs)
+        XCTAssertEqual("こんにちは", msgs[0].text)
+        XCTAssertEqual(67890, msgs[1].videoOffsetMs)
+        XCTAssertTrue(msgs[1].priority)
+        XCTAssertEqual("Super Chat NT$75", msgs[1].badge)
+        XCTAssertEqual(70000, msgs[2].videoOffsetMs)
+        // typed continuation 不混淆：下一頁 vs seek
+        XCTAssertEqual("NEXT1", LiveChatCore.replayNextContinuation(resp))
+        XCTAssertEqual("SEEK1", LiveChatCore.replaySeekContinuation(resp))
+        XCTAssertEqual("NEXT1", LiveChatCore.nextContinuation(resp))
+    }
+
+    func testReplayAlignmentMath() {
+        func m(_ offset: Int64) -> ChatMessage {
+            var msg = ChatMessage(id: "\(offset)", author: "a", text: "t")
+            msg.videoOffsetMs = offset
+            return msg
+        }
+        let sorted = [m(0), m(10000), m(30000), m(61000), m(120000)]
+        XCTAssertEqual(0, LiveChatCore.countUpToOffset(sorted, -1))
+        XCTAssertEqual(1, LiveChatCore.countUpToOffset(sorted, 0))
+        XCTAssertEqual(3, LiveChatCore.countUpToOffset(sorted, 30000))
+        XCTAssertEqual(3, LiveChatCore.countUpToOffset(sorted, 45000))
+        XCTAssertEqual(5, LiveChatCore.countUpToOffset(sorted, 999999))
+        // seek 判定：>10 秒跳動
+        XCTAssertTrue(LiveChatCore.isSeekJump(60000, 180000))
+        XCTAssertTrue(LiveChatCore.isSeekJump(180000, 60000))
+        XCTAssertFalse(LiveChatCore.isSeekJump(60000, 61000))
+        XCTAssertFalse(LiveChatCore.isSeekJump(-1, 60000))
+        // 密度：offset 前 60 秒內則數
+        XCTAssertEqual(3, LiveChatCore.densityPerMinute(sorted, 61000))
+        XCTAssertEqual(1, LiveChatCore.densityPerMinute(sorted, 120000))
+        // 時間格式
+        XCTAssertEqual("0:00", LiveChatCore.formatVideoTime(0))
+        XCTAssertEqual("1:05", LiveChatCore.formatVideoTime(65000))
+        XCTAssertEqual("1:02:03", LiveChatCore.formatVideoTime(3723000))
+    }
+
+    func testPipelineReplayDensityOverride() {
+        // 整頁載入（到達速度快）不誤判熱門：密度低時全翻
+        let p = ChatPipeline()
+        let now = Date()
+        for i in 0..<50 {
+            let outcome = p.ingest(msg("message number \(i) hello"),
+                                   now: now, ratePerMinuteOverride: 10)
+            if case .droppedSampling = outcome {
+                XCTFail("重播密度低不應抽樣丟棄")
+            }
+        }
+        XCTAssertEqual(0, p.droppedCount)
+        // 密度高時抽樣丟棄計數、優先訊息不丟
+        let p2 = ChatPipeline()
+        _ = p2.ingest(msg("first hot message"), now: now,
+                      ratePerMinuteOverride: 200)
+        if case .droppedSampling = p2.ingest(
+            msg("second hot message"), now: now,
+            ratePerMinuteOverride: 200) {} else {
+            XCTFail("重播熱門密度應抽樣")
+        }
+        XCTAssertEqual(1, p2.droppedCount)
+        XCTAssertEqual(.translate(lang: "ja"),
+                       p2.ingest(msg("こんにちは", priority: true), now: now,
+                                 ratePerMinuteOverride: 200))
+    }
+
+    func testSearchParseYouTube() throws {
+        let root = try json("""
+        {"contents":{"sectionListRenderer":{"contents":[
+        {"itemSectionRenderer":{"contents":[
+          {"videoRenderer":{"videoId":"live1234567",
+            "title":{"runs":[{"text":"新聞直播"}]},
+            "ownerText":{"runs":[{"text":"新聞台"}]},
+            "viewCountText":{"simpleText":"6,910 人正在收看"},
+            "badges":[{"metadataBadgeRenderer":{"label":"LIVE"}}]}},
+          {"videoRenderer":{"videoId":"vod12345678",
+            "title":{"runs":[{"text":"歌回存檔"}]},
+            "shortBylineText":{"runs":[{"text":"歌手"}]},
+            "viewCountText":{"simpleText":"觀看次數：466,899次"},
+            "publishedTimeText":{"simpleText":"5 天前"},
+            "lengthText":{"simpleText":"1:23:45"}}},
+          {"videoRenderer":{"videoId":"live1234567",
+            "title":{"runs":[{"text":"重複應去重"}]}}}
+        ]}},
+        {"continuationItemRenderer":{"continuationEndpoint":{
+          "continuationCommand":{"token":"CONT_TOKEN"}}}}
+        ]}}}
+        """)
+        let page = SearchCore.parseYouTube(root)
+        XCTAssertEqual(2, page.results.count)
+        XCTAssertEqual("CONT_TOKEN", page.continuation)
+        let live = page.results[0]
+        XCTAssertTrue(live.live)
+        XCTAssertEqual(6910, live.viewers)
+        XCTAssertTrue(live.meta.contains("直播中"))
+        XCTAssertEqual("https://www.youtube.com/watch?v=live1234567", live.url)
+        let vod = page.results[1]
+        XCTAssertFalse(vod.live)
+        XCTAssertEqual(466899, vod.viewers)
+        XCTAssertEqual(5 * 1440, vod.ageMinutes)
+        // sp 參數
+        XCTAssertEqual("EgJAAQ==", SearchCore.youtubeSp(liveOnly: true, sortIdx: 0))
+        XCTAssertEqual("CAM=", SearchCore.youtubeSp(liveOnly: false, sortIdx: 1))
+        XCTAssertNil(SearchCore.youtubeSp(liveOnly: false, sortIdx: 0))
+        // 排序與歷史
+        let byViewers = SearchCore.sortResults(page.results, sortIdx: 1)
+        XCTAssertEqual("vod12345678", byViewers[0].id)
+        let byNewest = SearchCore.sortResults(page.results, sortIdx: 2)
+        XCTAssertEqual("live1234567", byNewest[0].id)
+        XCTAssertEqual(["歌回", "新聞"],
+                       SearchCore.mergeHistory(["新聞", "歌回"], "歌回"))
+        XCTAssertEqual(10, SearchCore.mergeHistory(
+            (1...15).map { "k\($0)" }, "new").count)
+        // 數量解析
+        XCTAssertEqual(12000, SearchCore.parseCount("1.2萬"))
+        XCTAssertEqual(3400000, SearchCore.parseCount("3.4M"))
+        XCTAssertEqual(-1, SearchCore.parseCount("沒有數字"))
+    }
+
+    func testSearchParseTwitchAndDataApi() throws {
+        // integrity check 被擋要能判定（誠實標示、不假裝結果）
+        let blocked = try json("""
+        {"errors":[{"message":"failed integrity check",
+        "extensions":{"code":"IntegrityCheckFailed"}}]}
+        """)
+        XCTAssertTrue(SearchCore.twitchGqlBlocked(blocked))
+        let gql = try json("""
+        {"data":{"searchFor":{"channels":{"items":[
+          {"login":"valorant","displayName":"VALORANT",
+           "stream":{"viewersCount":12345,"title":"比賽直播",
+                     "game":{"displayName":"VALORANT"}}},
+          {"login":"offline_ch","displayName":"Offline","stream":null}
+        ]}}}}
+        """)
+        XCTAssertFalse(SearchCore.twitchGqlBlocked(gql))
+        let liveOnly = SearchCore.parseTwitchGql(gql, liveOnly: true)
+        XCTAssertEqual(1, liveOnly.results.count)
+        XCTAssertTrue(liveOnly.results[0].live)
+        XCTAssertEqual(12345, liveOnly.results[0].viewers)
+        XCTAssertEqual("https://www.twitch.tv/valorant",
+                       liveOnly.results[0].url)
+        XCTAssertEqual(2, SearchCore.parseTwitchGql(gql, liveOnly: false)
+            .results.count)
+        // Helix 官方搜尋
+        let helix = try json("""
+        {"data":[{"broadcaster_login":"shroud","display_name":"shroud",
+        "title":"live now","is_live":true,"game_name":"VALORANT"}],
+        "pagination":{"cursor":"CURSOR1"}}
+        """)
+        let helixPage = SearchCore.parseTwitchHelix(helix, liveOnly: true)
+        XCTAssertEqual(1, helixPage.results.count)
+        XCTAssertEqual("CURSOR1", helixPage.continuation)
+        // Data API 備援
+        let dataApi = try json("""
+        {"items":[{"id":{"videoId":"abc12345678"},
+        "snippet":{"title":"直播標題","channelTitle":"頻道",
+        "liveBroadcastContent":"live"}}],"nextPageToken":"PAGE2"}
+        """)
+        let apiPage = SearchCore.parseYouTubeDataApi(dataApi)
+        XCTAssertEqual(1, apiPage.results.count)
+        XCTAssertTrue(apiPage.results[0].live)
+        XCTAssertEqual("PAGE2", apiPage.continuation)
+    }
+
+    func testChatAuthCore() throws {
+        let clientId = "123456789-abcdef.apps.googleusercontent.com"
+        XCTAssertEqual("com.googleusercontent.apps.123456789-abcdef",
+                       ChatAuthCore.reversedClientScheme(clientId))
+        XCTAssertNil(ChatAuthCore.reversedClientScheme("not-a-client-id"))
+        let authURL = ChatAuthCore.googleAuthURL(
+            clientId: clientId, challenge: "CHAL", state: "STATE")
+        XCTAssertTrue(authURL?.contains("code_challenge=CHAL") ?? false)
+        XCTAssertTrue(authURL?.contains("youtube.force-ssl") ?? false)
+        let tokenBody = ChatAuthCore.googleTokenBody(
+            clientId: clientId, code: "CODE", verifier: "VER")
+        XCTAssertTrue(tokenBody?.contains("code_verifier=VER") ?? false)
+        XCTAssertFalse(tokenBody?.contains("client_secret") ?? true)
+        // 回呼解析
+        let cb = URL(string: "com.googleusercontent.apps.123456789-abcdef:/oauth2redirect?code=CODE&state=STATE")!
+        let parsed = ChatAuthCore.parseCallback(cb)
+        XCTAssertEqual("CODE", parsed.code)
+        XCTAssertEqual("STATE", parsed.state)
+        // Twitch device flow body
+        XCTAssertTrue(ChatAuthCore.twitchDeviceBody(clientId: "CID")
+            .contains("user%3Awrite%3Achat"))
+        // 送出組裝
+        let insert = ChatAuthCore.youtubeInsertBody(
+            liveChatId: "LC1", text: "hello")
+        let snippet = insert["snippet"] as? [String: Any]
+        XCTAssertEqual("LC1", snippet?["liveChatId"] as? String)
+        let videos = try json("""
+        {"items":[{"liveStreamingDetails":{"activeLiveChatId":"LC9"}}]}
+        """)
+        XCTAssertEqual("LC9", ChatAuthCore.activeLiveChatId(videos))
+        XCTAssertNil(ChatAuthCore.activeLiveChatId(try json("{\"items\":[]}")))
+        let sendBody = ChatAuthCore.twitchSendBody(
+            broadcasterId: "B1", senderId: "S1", message: "hi")
+        XCTAssertEqual("B1", sendBody["broadcaster_id"] as? String)
+        let dropped = try json("""
+        {"data":[{"is_sent":false,"drop_reason":{"message":"slow mode"}}]}
+        """)
+        XCTAssertEqual("slow mode", ChatAuthCore.twitchDropReason(dropped))
+        let sent = try json("{\"data\":[{\"is_sent\":true}]}")
+        XCTAssertNil(ChatAuthCore.twitchDropReason(sent))
+        // 官方 App 深連結（免登入複製貼上）
+        let yt = ChatAuthCore.officialAppLinks(
+            youtubeId: "abc12345678", twitchChannel: nil)
+        XCTAssertEqual("youtube://watch?v=abc12345678", yt?.app)
+        XCTAssertEqual("https://www.youtube.com/watch?v=abc12345678", yt?.web)
+        let tw = ChatAuthCore.officialAppLinks(
+            youtubeId: nil, twitchChannel: "valorant")
+        XCTAssertEqual("twitch://stream/valorant", tw?.app)
+        XCTAssertEqual("https://www.twitch.tv/valorant", tw?.web)
+        // 錯誤分類白話
+        XCTAssertTrue(ChatAuthCore.classifySendError(
+            platform: "YouTube", httpCode: 401, body: "")
+            .contains("重新登入"))
+        XCTAssertTrue(ChatAuthCore.classifySendError(
+            platform: "Twitch", httpCode: 403, body: "forbidden")
+            .contains("403"))
+    }
+
+    func testWizardSteps() {
+        let google = ChatAuthCore.wizardSteps(platform: "google")
+        XCTAssertEqual(7, google.count)
+        // iOS 類型用戶端步驟要給 Bundle ID 一鍵複製
+        let bundleCopy = google.flatMap { $0.copies }
+            .first { $0.label == "Bundle ID" }
+        XCTAssertEqual("com.ailivetranslate.app", bundleCopy?.value)
+        XCTAssertEqual(1, google[5].input)
+        XCTAssertEqual(3, google[6].input)
+        let twitch = ChatAuthCore.wizardSteps(platform: "twitch")
+        XCTAssertEqual(5, twitch.count)
+        XCTAssertEqual(2, twitch[3].input)
+        XCTAssertEqual(3, twitch[4].input)
+        // 每步都有標題與白話內文
+        for step in google + twitch {
+            XCTAssertFalse(step.title.isEmpty)
+            XCTAssertFalse(step.body.isEmpty)
+        }
+    }
+
+    func testExtractYtInitialData() {
+        let html = "<script>var ytInitialData = {\"a\":{\"b\":\"}not end\"},\"c\":1};</script>"
+        let data = LiveChatCore.extractYtInitialData(html)
+        XCTAssertEqual(1, (data?["c"] as? NSNumber)?.intValue)
+        let keyHtml = "\"INNERTUBE_API_KEY\":\"KEY123\",\"INNERTUBE_CLIENT_VERSION\":\"2.20261217.11.00\""
+        XCTAssertEqual("KEY123", LiveChatCore.innertubeApiKey(keyHtml))
+        XCTAssertEqual("2.20261217.11.00",
+                       LiveChatCore.innertubeClientVersion(keyHtml))
     }
 }
