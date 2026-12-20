@@ -38,6 +38,12 @@ import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
 import android.text.Editable;
 import android.text.InputType;
+import android.text.Layout;
+import android.text.Spannable;
+import android.text.SpannableStringBuilder;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.RelativeSizeSpan;
+import android.text.style.StyleSpan;
 import android.text.TextWatcher;
 import android.util.Base64;
 import android.view.Gravity;
@@ -327,6 +333,7 @@ public class MainActivity extends Activity {
     private EditText textInput;
     private int featureIdx = 0;
     private LinearLayout advancedSection;
+    private ScrollView mainScroll;
     private int subtitleBgIdx = 1; private boolean subtitleTop = false;
     private Spinner perfSpinner, engineSpinner;
     private final TextView[] onnxInfoViews = new TextView[ONNX_PACKS.length];
@@ -970,22 +977,34 @@ public class MainActivity extends Activity {
             }
         });
     }
-    private void showSubtitlePreview() {
-        if (subtitle != null && subtitle.getText().toString().trim().isEmpty())
-            subtitle.setText(bilingualBox != null && bilingualBox.isChecked()
-                ? "字幕預覽：這是翻譯字幕\nSubtitle preview" : "字幕預覽：這是翻譯字幕");
+    // v1.6.12 字幕預覽重疊/截斷修正：舊預覽文案長、字體放大時在固定高度
+    // 舞台內換行超過可視區被裁切、與播放器控制重疊。改短文案，並依字體
+    // 大小限制行數（字越大行數越少），實際字幕長度也依字體縮短。
+    private int subtitleMaxLines() {
+        return fontSize >= 30 ? 2 : fontSize >= 24 ? 3 : 4;
     }
-    private void applySubtitleStyle() {
+    private void showSubtitlePreview() {
+        if (subtitle == null) return;
+        subtitle.setMaxLines(subtitleMaxLines());
+        if (subtitle.getText().toString().trim().isEmpty())
+            subtitle.setText(bilingualBox != null && bilingualBox.isChecked()
+                ? "字幕預覽\nSubtitle preview" : "字幕預覽");
+    }
+    private void applySubtitleStyle() { applySubtitleStyle(true); }
+    private void applySubtitleStyle(boolean showToast) {
         int[] alphas = {0, 110, 178, 230};
         String[] names = {"透明","淡","中","深"};
+        if (subtitle == null) return;
         subtitle.setBackground(rounded(Color.argb(alphas[subtitleBgIdx], 5, 10, 24), 12, 0, 0));
+        // 上方位置時避開右上全螢幕按鈕高度，避免字幕與按鈕重疊
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) subtitle.getLayoutParams();
         if (lp != null) { lp.gravity = subtitleTop ? Gravity.TOP : Gravity.BOTTOM;
-            lp.setMargins(dp(10), subtitleTop ? dp(10) : 0, dp(10), subtitleTop ? 0 : dp(10));
+            lp.setMargins(dp(10), subtitleTop ? dp(60) : 0, dp(10), subtitleTop ? 0 : dp(10));
             subtitle.setLayoutParams(lp); }
         prefs.edit().putInt("subtitleBgIdx", subtitleBgIdx).putBoolean("subtitleTop", subtitleTop).apply();
         showSubtitlePreview();
-        toast("字幕背景：" + names[subtitleBgIdx] + "，位置：" + (subtitleTop ? "上方" : "下方"));
+        if (showToast)
+            toast("字幕背景：" + names[subtitleBgIdx] + "，位置：" + (subtitleTop ? "上方" : "下方"));
     }
     // 四大功能入口（定案順序）：影片即時翻譯→對話翻譯→語音翻譯→畫面/截圖/文字
     private void selectFeature(int idx) {
@@ -2180,7 +2199,7 @@ public class MainActivity extends Activity {
             if (r.isEmpty()) toast("還沒有最近連結，播放過一次就會記住");
             else { urlInput.setText(r); updateReadyInfo(); chatOnUrl(r); }
         });
-        clearBtn.setOnClickListener(v -> { urlInput.setText(""); currentUrl = ""; chatStop("已清除連結，聊天翻譯停止"); chatSourceLabel = "尚未連線"; chatRefreshStatus(); updateReadyInfo(); });
+        clearBtn.setOnClickListener(v -> { urlInput.setText(""); currentUrl = ""; playingYtId = null; chatStop("已清除連結，聊天翻譯停止"); chatSourceLabel = "尚未連線"; clearChatDisplay(); chatRefreshStatus(); updateReadyInfo(); });
         for (Button b : new Button[]{pasteBtn, recentBtn, clearBtn}) {
             b.setMinWidth(0); b.setSingleLine(true);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
@@ -2210,8 +2229,13 @@ public class MainActivity extends Activity {
         stage = new FrameLayout(this);
         stage.setBackground(rounded(Color.BLACK, 16, C_STROKE, 1));
         stage.setClipToOutline(true);
+        // v1.6.12：舞台高度依螢幕寬度 16:9 計算（舊固定 240dp 在窄手機
+        // 留大片黑邊、字幕預覽易與黑邊/控制重疊），上下限保護平板/橫向。
+        int screenWDp = (int) (getResources().getDisplayMetrics().widthPixels
+                / getResources().getDisplayMetrics().density);
+        int stageHDp = Math.max(180, Math.min(300, (screenWDp - 32) * 9 / 16));
         LinearLayout.LayoutParams stageLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(240));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(stageHDp));
         stageLp.topMargin = dp(12);
         stage.setLayoutParams(stageLp);
         web = new WebView(this);
@@ -2250,7 +2274,9 @@ public class MainActivity extends Activity {
         subtitle.setBackground(rounded(Color.argb(178, 5, 10, 24), 12, 0, 0));
         subtitle.setShadowLayer(4f, 0f, 1f, Color.BLACK);
         subtitle.setPadding(dp(14), dp(8), dp(14), dp(8));
-        subtitle.setMaxLines(4); // v1.5.12 雙語各約 2 行，不可整屏蓋住影片
+        subtitle.setLineSpacing(0, 1.15f);
+        subtitle.setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE);
+        subtitle.setMaxLines(subtitleMaxLines()); // 依字體限制行數，不蓋住影片
         subtitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
         FrameLayout.LayoutParams sp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -2765,17 +2791,28 @@ public class MainActivity extends Activity {
         LinearLayout oauthSection = section(advancedSection);
         oauthSection.addView(label("聊天登入發言（YouTube／Twitch 官方 OAuth）"));
         TextView oauthGuide = infoText();
-        oauthGuide.setText("讀聊天免登入；發言需登入且要你自建 OAuth 用戶端（免費）：\n"
-                + "Google：Google Cloud Console 建專案→啟用 YouTube Data API v3→"
-                + "OAuth 同意畫面（外部、加入自己的測試使用者）→憑證→建立 OAuth 用戶端 ID"
-                + "（類型選「桌面應用程式」）→把 Client ID 與 Client Secret 填下方。"
-                + "登入時開系統瀏覽器授權（不用 WebView），redirect 為本機 "
-                + ChatAuth.GOOGLE_REDIRECT + "。\n"
-                + "Twitch：dev.twitch.tv/console 建應用程式→把 Client ID 填下方；"
-                + "登入用官方 device code（到 twitch.tv/activate 輸入代碼），免 secret。\n"
-                + "未填 Client ID 不能登入發言（不會假裝已登入）。token 以 Android "
-                + "Keystore 加密保存、遮罩顯示、登出清除，不進設定匯出。");
+        oauthGuide.setText("發言有三條路：①免登入複製貼上（發言框「複製譯文／"
+                + "複製並開啟官方 App」，不用設定，未設定時這是主要方式）"
+                + "②自建 Client ID 登入直接發言（進階，免費做一次，"
+                + "按下方逐步引導，不用自己找設定）"
+                + "③電腦瀏覽器插件頁面發言。\n"
+                + "讀聊天免登入免金鑰。App 不內建共用 Client ID，"
+                + "未設定不會假裝已登入。token 以 Android Keystore 加密保存、"
+                + "遮罩顯示、登出清除，不進設定匯出。");
         oauthSection.addView(oauthGuide);
+        Button gWizard = btn("逐步引導設定 Google／YouTube 登入發言");
+        stylePrimary(gWizard);
+        gWizard.setOnClickListener(v -> openChatAuthWizard("google"));
+        Button tWizard = btn("逐步引導設定 Twitch 登入發言");
+        stylePrimary(tWizard);
+        tWizard.setOnClickListener(v -> openChatAuthWizard("twitch"));
+        for (Button b : new Button[]{gWizard, tWizard}) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.topMargin = dp(8); b.setLayoutParams(lp);
+            oauthSection.addView(b);
+        }
+        oauthSection.addView(label("已自己建好用戶端的人可直接填（一般用戶用上方引導即可）"));
         fGoogleClientId = field("Google OAuth Client ID（桌面應用程式）", false);
         fGoogleClientSecret = field("Google OAuth Client Secret（遮罩保存）", true);
         fTwitchClientId = field("Twitch Client ID", false);
@@ -2870,6 +2907,7 @@ public class MainActivity extends Activity {
         root.setLayoutParams(new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         ScrollView scroll = new ScrollView(this);
+        mainScroll = scroll;
         scroll.setBackgroundColor(C_BG);
         scroll.setFillViewport(true);
         scroll.addView(root);
@@ -2881,6 +2919,7 @@ public class MainActivity extends Activity {
     private void setFont(float f) {
         fontSize = Math.max(12f, Math.min(40f, f));
         subtitle.setTextSize(fontSize);
+        subtitle.setMaxLines(subtitleMaxLines());
         prefs.edit().putFloat("fontSize", fontSize).apply();
         showSubtitlePreview();
     }
@@ -2895,8 +2934,14 @@ public class MainActivity extends Activity {
         return t.length() > 90 ? "…" + t.substring(t.length() - 90) : t;
     }
 
+    private String capSubtitleForFont(String t) {
+        if (t == null) return "";
+        t = t.trim();
+        int cap = fontSize >= 30 ? 42 : fontSize >= 24 ? 60 : 90;
+        return t.length() > cap ? "…" + t.substring(t.length() - cap) : t;
+    }
     private void showSubtitle(String translated, String original) {
-        String tr = capSubtitle(translated), og = capSubtitle(original);
+        String tr = capSubtitleForFont(translated), og = capSubtitleForFont(original);
         ui.post(() -> {
             String shown = bilingualBox.isChecked() && !og.isEmpty() && !og.equals(tr)
                     ? tr + "\n" + og : tr;
@@ -3169,6 +3214,7 @@ public class MainActivity extends Activity {
         ViewGroup decor = (ViewGroup) getWindow().getDecorView();
         if (fullscreenContainer != null) decor.removeView(fullscreenContainer);
         fullscreenContainer = null;
+        applySubtitleStyle(false); // 還原字幕上/下位置（舊版退出全螢幕一律回下方）
         fullscreenBtn.setText("⛶ 全螢幕");
         setRequestedOrientation(prevOrientation);
         applyImmersive(false);
@@ -3228,12 +3274,32 @@ public class MainActivity extends Activity {
     // 純表情／純連結／純數字／重複刷屏不送翻譯（重複合併 ×N＋快取）；
     // 冷門台全翻、熱門台抽樣只翻最新並顯示丟棄數；Super Chat／會員／
     // 置頂／版主優先永遠翻譯（解析得到標記時）。關鍵字高亮不做。
-    private LinearLayout chatSection, chatList;
+    private LinearLayout chatSection, chatList, chatBody, chatAdvanced,
+            chatReplayRow, chatPrimaryRow, chatSendRow, chatCopyRow;
     private ScrollView chatScroll;
-    private TextView chatStatus;
-    private Button chatToggleBtn, chatPauseBtn;
+    private TextView chatStatus, chatTitle;
+    private Button chatToggleBtn, chatPauseBtn, chatCollapseBtn, chatBackLatestBtn,
+            chatMoreBtn, chatHeightBtn, chatReplayFollowBtn, chatReplayBrowseBtn,
+            chatLoadMoreBtn, chatSetupBtn, chatCopyBtn, chatCopyOpenBtn;
     private CheckBox chatOnlyTrBox;
     private Spinner chatModeSpinner, chatLangSpinner;
+    private int chatKind = LiveChat.KIND_UNKNOWN;
+    private boolean chatPanelCollapsed = false;
+    private boolean chatFollowingScroll = true;
+    private int chatNewWhileAway = 0;
+    private float chatFontSize = 14f;
+    // v1.6.12 聊天重播狀態
+    private final ArrayList<LiveChat.Msg> replayMsgs = new ArrayList<>();
+    private final java.util.HashSet<String> replayIds = new java.util.HashSet<>();
+    private String replayNextCont = null, replaySeekCont = null;
+    private String replayKey = "", replayVer = "";
+    private volatile boolean replayLoading = false, replayExhausted = false;
+    private boolean replayFollowMode = true;
+    private int replayShownCount = 0, replayPagesLoaded = 0;
+    private long replayPlayerMs = -1, replayLastPlayerMs = -1;
+    private boolean replayPlayerKnown = false;
+    private String chatYtId = null;      // 目前聊天來源的 YouTube id
+    private String playingYtId = null;   // 播放器實際載入的 YouTube id
     private static final String[] CHAT_MODES = {
             "智慧翻譯（預設：已是目標語言不翻、熱門抽樣）",
             "全翻（熱門台也不抽樣，可能延遲）",
@@ -3243,7 +3309,7 @@ public class MainActivity extends Activity {
     private volatile java.net.Socket chatSocket;
     private String chatSourceKey = "";       // yt:<id> / tw:<channel>
     private String chatSourceLabel = "尚未連線";
-    private String chatState = "貼上 YouTube／Twitch 公開直播連結播放後自動連線";
+    private String chatState = "貼上 YouTube／Twitch 直播或直播存檔連結後自動連線";
     private int chatReceived = 0, chatDropped = 0, chatTranslated = 0, chatSeenCounter = 0;
     private final ArrayDeque<Long> chatRateWindow = new ArrayDeque<>();
     private final LinkedHashSet<String> chatSeenIds = new LinkedHashSet<>();
@@ -3273,6 +3339,9 @@ public class MainActivity extends Activity {
         String note = "";           // 如「熱門抽樣未翻」「翻譯失敗，顯示原文」
         int repeat = 1;
         long lastAt = 0;
+        long lastOffsetMs = -1;
+        boolean translating = false;
+        boolean failed = false;
         java.util.List<String> protectedTokens;
     }
 
@@ -3280,6 +3349,7 @@ public class MainActivity extends Activity {
     private int chatMode() { return prefIdx("chatMode", 0, CHAT_MODES.length); }
 
     private void buildChatUi(LinearLayout root) {
+        chatFontSize = prefs.getFloat("chatFontSize", 14f);
         chatSection = new LinearLayout(this);
         chatSection.setOrientation(LinearLayout.VERTICAL);
         chatSection.setBackground(rounded(C_CARD, 14, C_STROKE, 1));
@@ -3291,14 +3361,23 @@ public class MainActivity extends Activity {
 
         LinearLayout head = new LinearLayout(this);
         head.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title = new TextView(this);
-        title.setText("💬 聊天室翻譯（公開直播，免登入免金鑰）");
-        title.setTextSize(15); title.setTextColor(C_TEXT);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setLayoutParams(new LinearLayout.LayoutParams(
+        chatTitle = new TextView(this);
+        chatTitle.setText("💬 聊天室翻譯");
+        chatTitle.setTextSize(15); chatTitle.setTextColor(C_TEXT);
+        chatTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        chatTitle.setLayoutParams(new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        chatCollapseBtn = btn("收合");
+        chatCollapseBtn.setMinWidth(0); chatCollapseBtn.setMinHeight(dp(48));
+        chatCollapseBtn.setPadding(dp(10), dp(6), dp(10), dp(6));
+        chatCollapseBtn.setOnClickListener(v -> {
+            chatPanelCollapsed = !chatPanelCollapsed;
+            prefs.edit().putBoolean("chatPanelCollapsed", chatPanelCollapsed).apply();
+            refreshChatKindUi();
+        });
         chatToggleBtn = btn("");
         chatToggleBtn.setMinWidth(0); chatToggleBtn.setMinHeight(dp(48));
+        chatToggleBtn.setPadding(dp(10), dp(6), dp(10), dp(6));
         chatToggleBtn.setOnClickListener(v -> {
             boolean on = !chatEnabled();
             prefs.edit().putBoolean("chatEnabled", on).apply();
@@ -3308,31 +3387,64 @@ public class MainActivity extends Activity {
                 String u = currentUrl.isEmpty()
                         ? urlInput.getText().toString().trim() : currentUrl;
                 if (u.isEmpty()) chatSetState("聊天翻譯已開啟，貼上 YouTube／Twitch "
-                        + "公開直播連結播放後自動連線");
+                        + "直播或直播存檔連結後自動連線");
                 else chatOnUrl(u);
             } else {
                 chatStop("聊天翻譯已關閉（按右上開關可再開啟）");
             }
         });
-        head.addView(title); head.addView(chatToggleBtn);
+        head.addView(chatTitle); head.addView(chatCollapseBtn); head.addView(chatToggleBtn);
         chatSection.addView(head);
 
-        chatStatus = infoText(); chatStatus.setTextColor(C_TEXT); chatStatus.setTextSize(13);
-        chatSection.addView(chatStatus);
+        chatBody = new LinearLayout(this);
+        chatBody.setOrientation(LinearLayout.VERTICAL);
+        chatSection.addView(chatBody);
+        chatPanelCollapsed = prefs.getBoolean("chatPanelCollapsed", false);
 
-        LinearLayout row1 = new LinearLayout(this);
+        chatStatus = infoText(); chatStatus.setTextColor(C_TEXT); chatStatus.setTextSize(13);
+        chatBody.addView(chatStatus);
+
+        // 聊天重播模式切換（只在直播存檔顯示）
+        chatReplayRow = new LinearLayout(this);
+        chatReplayFollowBtn = btn("跟隨播放進度");
+        chatReplayBrowseBtn = btn("全部載入瀏覽");
+        chatReplayFollowBtn.setOnClickListener(v -> setReplayFollowMode(true));
+        chatReplayBrowseBtn.setOnClickListener(v -> setReplayFollowMode(false));
+        for (Button b : new Button[]{chatReplayFollowBtn, chatReplayBrowseBtn}) {
+            b.setMinWidth(0);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            lp.setMarginEnd(dp(8)); lp.topMargin = dp(6); b.setLayoutParams(lp);
+            chatReplayRow.addView(b);
+        }
+        chatReplayRow.setVisibility(View.GONE);
+        chatBody.addView(chatReplayRow);
+        chatLoadMoreBtn = btn("載入更多聊天重播");
+        chatLoadMoreBtn.setOnClickListener(v -> replayLoadMore());
+        LinearLayout.LayoutParams lmLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lmLp.topMargin = dp(6); chatLoadMoreBtn.setLayoutParams(lmLp);
+        chatLoadMoreBtn.setVisibility(View.GONE);
+        chatBody.addView(chatLoadMoreBtn);
+
+        // 主要控制列：暫停／回最新／只看譯文（其餘收進顯示設定，不擠手機寬度）
+        chatPrimaryRow = new LinearLayout(this);
+        chatPrimaryRow.setGravity(Gravity.CENTER_VERTICAL);
         chatPauseBtn = btn("⏸ 暫停");
         chatPauseBtn.setOnClickListener(v -> {
             chatPaused = !chatPaused;
-            chatPauseBtn.setText(chatPaused ? "▶ 繼續" : "⏸ 暫停");
+            refreshChatPauseBtn();
             chatRefreshStatus();
+            if (!chatPaused && chatKind == LiveChat.KIND_REPLAY && replayFollowMode)
+                handleReplayPlayerTime();
         });
-        Button reconnectBtn = btn("重新連線");
-        reconnectBtn.setOnClickListener(v -> {
-            String u = currentUrl.isEmpty()
-                    ? urlInput.getText().toString().trim() : currentUrl;
-            if (u.isEmpty()) { toast("先貼上直播連結"); return; }
-            chatSourceKey = ""; chatOnUrl(u);
+        chatBackLatestBtn = btn("↓ 回最新");
+        chatBackLatestBtn.setVisibility(View.GONE);
+        chatBackLatestBtn.setOnClickListener(v -> {
+            chatFollowingScroll = true; chatNewWhileAway = 0;
+            chatBackLatestBtn.setVisibility(View.GONE);
+            if (chatScroll != null)
+                chatScroll.post(() -> chatScroll.fullScroll(View.FOCUS_DOWN));
         });
         chatOnlyTrBox = new CheckBox(this);
         chatOnlyTrBox.setText("只看譯文");
@@ -3347,16 +3459,32 @@ public class MainActivity extends Activity {
                 if (tag instanceof ChatRow) renderChatRow((ChatRow) tag);
             }
         });
-        for (View v : new View[]{chatPauseBtn, reconnectBtn, chatOnlyTrBox}) {
+        for (View v : new View[]{chatPauseBtn, chatBackLatestBtn, chatOnlyTrBox}) {
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
             lp.setMarginEnd(dp(8)); lp.topMargin = dp(4);
             if (v instanceof Button) ((Button) v).setMinWidth(0);
-            v.setLayoutParams(lp); row1.addView(v);
+            v.setLayoutParams(lp); chatPrimaryRow.addView(v);
         }
-        chatSection.addView(row1);
+        chatBody.addView(chatPrimaryRow);
 
-        LinearLayout row2 = new LinearLayout(this);
+        chatMoreBtn = btn("聊天顯示設定（翻譯模式／語系／字體／面板高度）▾");
+        chatMoreBtn.setOnClickListener(v -> {
+            boolean show = chatAdvanced.getVisibility() != View.VISIBLE;
+            chatAdvanced.setVisibility(show ? View.VISIBLE : View.GONE);
+            chatMoreBtn.setText(show
+                    ? "聊天顯示設定（翻譯模式／語系／字體／面板高度）▴"
+                    : "聊天顯示設定（翻譯模式／語系／字體／面板高度）▾");
+        });
+        LinearLayout.LayoutParams moreLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        moreLp.topMargin = dp(4); chatMoreBtn.setLayoutParams(moreLp);
+        chatBody.addView(chatMoreBtn);
+
+        chatAdvanced = new LinearLayout(this);
+        chatAdvanced.setOrientation(LinearLayout.VERTICAL);
+        chatAdvanced.setVisibility(View.GONE);
+        chatAdvanced.addView(label("翻譯模式"));
         chatModeSpinner = spinner(CHAT_MODES);
         chatModeSpinner.setSelection(chatMode());
         chatModeSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
@@ -3367,6 +3495,8 @@ public class MainActivity extends Activity {
             }
             @Override public void onNothingSelected(AdapterView<?> p) {}
         });
+        chatAdvanced.addView(chatModeSpinner);
+        chatAdvanced.addView(label("只翻選定語系時，翻這個語系"));
         chatLangSpinner = spinner(LANG_NAMES);
         chatLangSpinner.setSelection(prefIdx("chatLangIdx", 3, LANG_NAMES.length));
         chatLangSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
@@ -3376,74 +3506,238 @@ public class MainActivity extends Activity {
             }
             @Override public void onNothingSelected(AdapterView<?> p) {}
         });
-        LinearLayout.LayoutParams mLp = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 2f);
-        mLp.setMarginEnd(dp(8)); mLp.topMargin = dp(4);
-        chatModeSpinner.setLayoutParams(mLp);
-        LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        lLp.topMargin = dp(4);
-        chatLangSpinner.setLayoutParams(lLp);
-        row2.addView(chatModeSpinner); row2.addView(chatLangSpinner);
-        chatSection.addView(row2);
+        chatAdvanced.addView(chatLangSpinner);
+        LinearLayout fontRow = new LinearLayout(this);
+        fontRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView fontLabel = infoText(); fontLabel.setText("聊天字體大小");
+        fontLabel.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Button fontMinus = btn("A-"), fontPlus = btn("A+");
+        fontMinus.setOnClickListener(v -> setChatFontSize(chatFontSize - 1));
+        fontPlus.setOnClickListener(v -> setChatFontSize(chatFontSize + 1));
+        for (Button b : new Button[]{fontMinus, fontPlus}) {
+            b.setMinWidth(dp(64));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.setMarginStart(dp(8)); lp.topMargin = dp(4); b.setLayoutParams(lp);
+        }
+        fontRow.addView(fontLabel); fontRow.addView(fontMinus); fontRow.addView(fontPlus);
+        chatAdvanced.addView(fontRow);
+        chatHeightBtn = btn("");
+        chatHeightBtn.setOnClickListener(v -> {
+            int idx = (prefIdx("chatPanelHeightIdx", 1, 3) + 1) % 3;
+            prefs.edit().putInt("chatPanelHeightIdx", idx).apply();
+            refreshChatHeightBtn(); updateChatPanelHeight();
+        });
+        LinearLayout.LayoutParams hLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hLp.topMargin = dp(6); chatHeightBtn.setLayoutParams(hLp);
+        chatAdvanced.addView(chatHeightBtn);
+        refreshChatHeightBtn();
+        TextView advHint = infoText(); advHint.setTextSize(12);
+        advHint.setText("預設智慧翻譯：已是目標語言只顯示原文，其他語系才翻；"
+                + "純表情／連結／數字與重複刷屏不送翻譯（合併 ×N）。"
+                + "熱門抽樣只翻一部分並顯示丟棄數；Super Chat／會員／置頂／版主優先。"
+                + "會員限定、私人或聊天已關閉讀不到，不繞過登入／會員限制。");
+        chatAdvanced.addView(advHint);
+        chatBody.addView(chatAdvanced);
 
         chatScroll = new ScrollView(this);
         chatScroll.setBackground(rounded(C_BG, 12, C_STROKE, 1));
         LinearLayout.LayoutParams scLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(240));
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         scLp.topMargin = dp(8);
         chatScroll.setLayoutParams(scLp);
+        chatScroll.setOnScrollChangeListener((v, x, y, ox, oy) -> {
+            if (chatList == null) return;
+            int bottomGap = chatList.getHeight() - (y + v.getHeight());
+            if (bottomGap < dp(80)) {
+                chatFollowingScroll = true; chatNewWhileAway = 0;
+                if (chatBackLatestBtn != null)
+                    chatBackLatestBtn.setVisibility(View.GONE);
+            } else if (y < oy) {
+                // 使用者上滑看舊訊息：暫停自動跟隨，新訊息計數顯示在回最新按鈕
+                chatFollowingScroll = false;
+            }
+        });
         chatList = new LinearLayout(this);
         chatList.setOrientation(LinearLayout.VERTICAL);
         chatList.setPadding(dp(10), dp(8), dp(10), dp(8));
         chatEmptyView = infoText();
-        chatEmptyView.setText("聊天訊息會顯示在這裡：作者＋原文＋譯文（[語系] 標籤）。"
-                + "貼上直播連結後自動連線，不需先按播放或開始翻譯。");
+        chatEmptyView.setTextSize(14);
         chatList.addView(chatEmptyView);
         chatScroll.addView(chatList);
-        chatSection.addView(chatScroll);
+        chatBody.addView(chatScroll);
 
-        // v1.6.11 發言框：登入後可發送；可先翻譯成直播語言預覽確認再送
+        // 發言區：未設定時直接給「設定登入發言」入口（逐步引導），不只寫進階設定
         chatAuthStatus = infoText(); chatAuthStatus.setTextColor(C_TEXT);
-        chatSection.addView(chatAuthStatus);
-        LinearLayout sendRow = new LinearLayout(this);
-        chatSendInput = field("輸入要發送的聊天訊息（登入後可用）", false);
+        chatBody.addView(chatAuthStatus);
+        chatSetupBtn = btn("設定登入發言（逐步引導）");
+        stylePrimary(chatSetupBtn);
+        chatSetupBtn.setOnClickListener(v -> openChatAuthSetup());
+        LinearLayout.LayoutParams setupLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        setupLp.topMargin = dp(6); chatSetupBtn.setLayoutParams(setupLp);
+        chatBody.addView(chatSetupBtn);
+
+        chatSendRow = new LinearLayout(this);
+        chatSendRow.setGravity(Gravity.CENTER_VERTICAL);
+        chatSendInput = field("輸入要發送的聊天訊息", false);
+        chatSendInput.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEND);
+        chatSendInput.setOnEditorActionListener((v, actionId, event) -> {
+            if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_SEND) {
+                chatSendClicked(); return true;
+            }
+            return false;
+        });
+        // 鍵盤彈出時把發言框捲到可見處，不被鍵盤遮住（adjustResize＋捲動）
+        chatSendInput.setOnFocusChangeListener((v, hasFocus) -> {
+            if (hasFocus && mainScroll != null && chatSection != null)
+                mainScroll.postDelayed(() -> mainScroll.smoothScrollTo(
+                        0, Math.max(0, chatSection.getBottom() - dp(220))), 350);
+        });
         LinearLayout.LayoutParams sendLp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         sendLp.setMarginEnd(dp(8)); sendLp.topMargin = dp(8);
         chatSendInput.setLayoutParams(sendLp);
         chatSendBtn = btn("送出");
-        chatSendBtn.setMinWidth(0);
+        chatSendBtn.setMinWidth(dp(76));
         LinearLayout.LayoutParams sendBtnLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         sendBtnLp.topMargin = dp(8);
         chatSendBtn.setLayoutParams(sendBtnLp);
         chatSendBtn.setOnClickListener(v -> chatSendClicked());
-        sendRow.addView(chatSendInput); sendRow.addView(chatSendBtn);
-        chatSection.addView(sendRow);
+        chatSendRow.addView(chatSendInput); chatSendRow.addView(chatSendBtn);
+        chatBody.addView(chatSendRow);
+        // 免登入備援：譯好後複製，貼到官方 App 聊天室送出（未設定時主要方式）
+        chatCopyRow = new LinearLayout(this);
+        chatCopyBtn = btn("複製譯文");
+        chatCopyBtn.setOnClickListener(v -> chatCopyTranslated(false));
+        chatCopyOpenBtn = btn("複製並開啟官方 App");
+        chatCopyOpenBtn.setOnClickListener(v -> chatCopyTranslated(true));
+        for (Button b : new Button[]{chatCopyBtn, chatCopyOpenBtn}) {
+            b.setMinWidth(0);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            lp.setMarginEnd(dp(8)); lp.topMargin = dp(6); b.setLayoutParams(lp);
+            chatCopyRow.addView(b);
+        }
+        chatBody.addView(chatCopyRow);
         chatSendTranslateBox = new CheckBox(this);
-        chatSendTranslateBox.setText("先翻譯成直播語言（來源語言設定）預覽，確認後送出");
+        chatSendTranslateBox.setText("先翻譯成直播語言預覽，確認後送出");
         chatSendTranslateBox.setTextColor(C_TEXT); chatSendTranslateBox.setTextSize(14);
         chatSendTranslateBox.setButtonTintList(ColorStateList.valueOf(C_ACCENT));
         chatSendTranslateBox.setMinHeight(dp(52));
         chatSendTranslateBox.setChecked(prefs.getBoolean("chatSendTranslate", true));
         chatSendTranslateBox.setOnCheckedChangeListener((b, c) ->
                 prefs.edit().putBoolean("chatSendTranslate", c).apply());
-        chatSection.addView(chatSendTranslateBox);
+        chatBody.addView(chatSendTranslateBox);
 
         TextView hint = infoText(); hint.setTextSize(12);
-        hint.setText("預設智慧翻譯：已是目標語言（目前目標見下方語言設定，預設繁體中文）"
-                + "只顯示原文，其他語系才翻；純表情／連結／數字與重複刷屏不送翻譯"
-                + "（合併計數 ×N）。熱門台抽樣只翻最新並顯示丟棄數；Super Chat／會員／"
-                + "置頂／版主優先翻譯。會員限定、私人或聊天已關閉的直播讀不到，"
-                + "本 App 不繞過登入／會員限制。全螢幕時面板不在畫面內，退出全螢幕看聊天，"
-                + "不擋字幕與播放。");
-        chatSection.addView(hint);
+        hint.setText("發言三條路：①免登入複製貼上（上方複製按鈕，未設定時主要方式）"
+                + "②自建 Client ID 登入直接發言（進階，逐步引導）"
+                + "③電腦插件頁面發言。全螢幕時聊天面板不在畫面內"
+                + "（字幕會跟著放大），退出全螢幕看聊天。");
+        chatBody.addView(hint);
 
         root.addView(chatSection);
         videoOnlyViews.add(chatSection);
         refreshChatToggle();
+        refreshChatKindUi();
         chatRefreshStatus();
+    }
+
+    private void refreshChatPauseBtn() {
+        if (chatPauseBtn == null) return;
+        boolean replay = chatKind == LiveChat.KIND_REPLAY;
+        chatPauseBtn.setText(chatPaused
+                ? (replay ? "▶ 繼續跟隨" : "▶ 繼續")
+                : (replay ? "⏸ 暫停跟隨" : "⏸ 暫停"));
+    }
+
+    private void refreshChatHeightBtn() {
+        if (chatHeightBtn == null) return;
+        String[] names = {"小（170）", "中（260）", "大（380）"};
+        chatHeightBtn.setText("聊天面板高度：" + names[prefIdx("chatPanelHeightIdx", 1, 3)]
+                + "（點按切換；無訊息時自動縮小不留空白）");
+    }
+
+    private int chatRowCount() {
+        int n = 0;
+        if (chatList != null) for (int i = 0; i < chatList.getChildCount(); i++)
+            if (chatList.getChildAt(i).getTag() instanceof ChatRow) n++;
+        return n;
+    }
+
+    // 無訊息時面板高度隨空狀態說明縮小，不留大片空白黑框；有訊息才用選定高度。
+    private void updateChatPanelHeight() {
+        if (chatScroll == null) return;
+        int[] heights = {170, 260, 380};
+        int h = chatRowCount() == 0 ? ViewGroup.LayoutParams.WRAP_CONTENT
+                : dp(heights[prefIdx("chatPanelHeightIdx", 1, 3)]);
+        ViewGroup.LayoutParams lp = chatScroll.getLayoutParams();
+        if (lp != null && lp.height != h) { lp.height = h; chatScroll.setLayoutParams(lp); }
+    }
+
+    private void setChatFontSize(float f) {
+        chatFontSize = Math.max(12f, Math.min(20f, f));
+        prefs.edit().putFloat("chatFontSize", chatFontSize).apply();
+        if (chatList != null) for (int i = 0; i < chatList.getChildCount(); i++) {
+            View child = chatList.getChildAt(i);
+            if (child.getTag() instanceof ChatRow) ((TextView) child).setTextSize(chatFontSize);
+        }
+        toast("聊天字體大小：" + (int) chatFontSize);
+    }
+
+    // 依三種狀態（直播中／聊天重播／無聊天室）顯示對應控制，不顯示無關按鈕。
+    private void refreshChatKindUi() {
+        ui.post(() -> {
+            if (chatBody == null) return;
+            chatBody.setVisibility(chatPanelCollapsed ? View.GONE : View.VISIBLE);
+            if (chatCollapseBtn != null)
+                chatCollapseBtn.setText(chatPanelCollapsed ? "展開" : "收合");
+            boolean none = chatKind == LiveChat.KIND_NONE;
+            boolean replay = chatKind == LiveChat.KIND_REPLAY;
+            if (chatTitle != null) chatTitle.setText("💬 聊天室翻譯"
+                    + (chatKind == LiveChat.KIND_UNKNOWN ? ""
+                            : "・" + LiveChat.kindLabel(chatKind)));
+            if (chatReplayRow != null)
+                chatReplayRow.setVisibility(replay ? View.VISIBLE : View.GONE);
+            if (chatLoadMoreBtn != null) chatLoadMoreBtn.setVisibility(
+                    replay && !replayFollowMode && !replayExhausted
+                            ? View.VISIBLE : View.GONE);
+            if (chatPrimaryRow != null)
+                chatPrimaryRow.setVisibility(none ? View.GONE : View.VISIBLE);
+            if (chatMoreBtn != null)
+                chatMoreBtn.setVisibility(none ? View.GONE : View.VISIBLE);
+            if (none && chatAdvanced != null) chatAdvanced.setVisibility(View.GONE);
+            boolean canSend = !none && !replay;
+            if (chatSendRow != null)
+                chatSendRow.setVisibility(canSend ? View.VISIBLE : View.GONE);
+            if (chatSendTranslateBox != null)
+                chatSendTranslateBox.setVisibility(canSend ? View.VISIBLE : View.GONE);
+            if (chatCopyRow != null)
+                chatCopyRow.setVisibility(canSend ? View.VISIBLE : View.GONE);
+            if (chatAuthStatus != null)
+                chatAuthStatus.setVisibility(none ? View.GONE : View.VISIBLE);
+            refreshChatPauseBtn();
+            refreshReplayModeBtns();
+            updateChatPanelHeight();
+            refreshChatAuthStatus();
+        });
+    }
+
+    private void refreshReplayModeBtns() {
+        if (chatReplayFollowBtn == null) return;
+        if (replayFollowMode) {
+            stylePrimary(chatReplayFollowBtn);
+            chatReplayBrowseBtn.setBackground(rounded(C_CARD2, 14, C_STROKE, 1));
+            chatReplayBrowseBtn.setTextColor(C_TEXT);
+        } else {
+            stylePrimary(chatReplayBrowseBtn);
+            chatReplayFollowBtn.setBackground(rounded(C_CARD2, 14, C_STROKE, 1));
+            chatReplayFollowBtn.setTextColor(C_TEXT);
+        }
     }
 
     private void refreshChatToggle() {
@@ -3465,6 +3759,8 @@ public class MainActivity extends Activity {
             chatLangSpinner.setSelection(prefIdx("chatLangIdx", 3, LANG_NAMES.length));
         if (chatOnlyTrBox != null)
             chatOnlyTrBox.setChecked(prefs.getBoolean("chatOnlyTranslated", false));
+        replayFollowMode = prefs.getBoolean("chatReplayFollow", true);
+        refreshChatKindUi();
         chatRefreshStatus();
     }
 
@@ -3488,31 +3784,89 @@ public class MainActivity extends Activity {
                                 + Math.max(0, (System.currentTimeMillis()
                                         - chatLastPollAt) / 1000) + " 秒前）" : "")
                 : "";
-        String s = "來源：" + chatSourceLabel + "｜" + chatState
-                + "\n訊息 " + chatRatePerMin() + " 則/分鐘｜已收 " + chatReceived
-                + "｜已翻 " + chatTranslated + "｜丟棄/抽樣未翻 " + chatDropped + diag
-                + (chatPaused ? "｜⏸ 已暫停（暫停期間訊息不顯示）" : "")
-                + "｜模式：" + CHAT_MODES[chatMode()].split("（")[0]
-                + "｜目標：" + LANG_NAMES[langSpinner == null ? 0
-                        : langSpinner.getSelectedItemPosition()];
+        String kindPart = chatKind == LiveChat.KIND_UNKNOWN ? ""
+                : "｜" + LiveChat.kindLabel(chatKind);
+        StringBuilder sb = new StringBuilder();
+        sb.append("來源：").append(chatSourceLabel).append(kindPart)
+                .append("｜").append(chatState);
+        if (chatKind == LiveChat.KIND_REPLAY) {
+            long loadedTo; int loadedCount;
+            synchronized (replayMsgs) {
+                loadedCount = replayMsgs.size();
+                loadedTo = replayMsgs.isEmpty() ? 0
+                        : replayMsgs.get(replayMsgs.size() - 1).videoOffsetMs;
+            }
+            sb.append("\n聊天重播：已載入 ").append(loadedCount).append(" 則")
+                    .append("｜已顯示 ").append(chatReceived).append(" 則")
+                    .append("｜已翻 ").append(chatTranslated)
+                    .append("｜丟棄/抽樣未翻 ").append(chatDropped)
+                    .append("\n模式：").append(replayFollowMode
+                            ? "跟隨播放進度" + (replayPlayerKnown
+                                    ? "（影片 " + LiveChat.formatVideoTime(replayPlayerMs) + "）"
+                                    : "（尚未偵測到播放進度，先顯示開頭訊息）")
+                            : "全部載入瀏覽")
+                    .append("｜已載入到影片時間 ")
+                    .append(LiveChat.formatVideoTime(Math.max(0, loadedTo)))
+                    .append(replayExhausted ? "（已到聊天結尾）"
+                            : replayLoading ? "（載入中…）" : "（還有更多）")
+                    .append(chatPaused ? "｜⏸ 已暫停跟隨" : "");
+        } else if (chatKind == LiveChat.KIND_NONE) {
+            // 一般影片無聊天室：不顯示 0 則/分鐘等誤導數字
+        } else if (chatKind == LiveChat.KIND_LIVE
+                || chatKind == LiveChat.KIND_TWITCH) {
+            sb.append("\n訊息 ").append(chatRatePerMin()).append(" 則/分鐘｜已收 ")
+                    .append(chatReceived).append("｜已翻 ").append(chatTranslated)
+                    .append("｜丟棄/抽樣未翻 ").append(chatDropped).append(diag)
+                    .append(chatPaused ? "｜⏸ 已暫停（暫停期間訊息不顯示）" : "");
+        }
+        if (chatKind != LiveChat.KIND_NONE) {
+            sb.append("\n翻譯模式：").append(CHAT_MODES[chatMode()].split("（")[0])
+                    .append("｜目標：").append(LANG_NAMES[langSpinner == null ? 0
+                            : langSpinner.getSelectedItemPosition()]);
+        }
+        final String text = sb.toString();
         ui.post(() -> {
-            if (chatStatus != null) chatStatus.setText(s);
+            if (chatStatus != null) chatStatus.setText(text);
             if (chatEmptyView != null && chatEmptyView.getParent() != null
-                    && chatReceived == 0)
-                chatEmptyView.setText("尚無聊天訊息：" + chatState
-                        + "（已收 0 則" + diag + "）");
+                    && chatRowCount() == 0) {
+                chatEmptyView.setText(chatKind == LiveChat.KIND_NONE
+                        ? "此影片沒有聊天室\n" + chatState
+                        : chatKind == LiveChat.KIND_REPLAY
+                                ? "聊天重播載入中…\n" + chatState
+                                : "尚無聊天訊息\n" + chatState);
+            }
+            updateChatPanelHeight();
         });
         refreshChatAuthStatus();
+    }
+
+    // 清空顯示並把空狀態說明放回清單（舊版 removeAllViews 後空狀態永遠消失，
+    // 只剩大片空白黑框）。保留翻譯快取。
+    private void clearChatDisplay() {
+        chatSeenIds.clear(); chatRepeatRows.clear();
+        synchronized (chatPending) { chatPending.clear(); }
+        chatFollowingScroll = true; chatNewWhileAway = 0;
+        ui.post(() -> {
+            if (chatList != null) {
+                chatList.removeAllViews();
+                if (chatEmptyView != null) chatList.addView(chatEmptyView);
+            }
+            if (chatBackLatestBtn != null) chatBackLatestBtn.setVisibility(View.GONE);
+            updateChatPanelHeight();
+        });
     }
 
     private void chatStop(String reason) {
         chatGen++;
         chatSourceKey = "";
-        java.net.Socket s = chatSocket;
+        chatKind = LiveChat.KIND_UNKNOWN;
+        replayLoading = false;
+        java.net.Socket sock = chatSocket;
         chatSocket = null;
-        if (s != null) { try { s.close(); } catch (Exception ignored) {} }
+        if (sock != null) { try { sock.close(); } catch (Exception ignored) {} }
         synchronized (chatPending) { chatPending.clear(); }
         chatSetState(reason);
+        refreshChatKindUi();
     }
 
     // 貼連結播放時自動辨識平台並連公開聊天（影片入口專屬）。
@@ -3525,9 +3879,13 @@ public class MainActivity extends Activity {
         String ytId = LiveChat.youtubeId(url);
         String twCh = ytId == null ? LiveChat.twitchChannel(url) : null;
         if (ytId == null && twCh == null) {
-            chatStop("此連結不是 YouTube／Twitch 公開直播，沒有公開聊天室可翻"
-                    + "（HLS／其他網站不支援聊天翻譯，字幕翻譯不受影響）");
+            chatStop("此連結沒有聊天室：不是 YouTube／Twitch 直播或直播存檔"
+                    + "（HLS／其他網站不支援聊天翻譯，字幕翻譯不受影響）。"
+                    + "下一步：貼上直播或已結束直播存檔連結。");
+            chatKind = LiveChat.KIND_NONE;
             chatSourceLabel = "無聊天來源";
+            clearChatDisplay();
+            refreshChatKindUi();
             chatRefreshStatus();
             return;
         }
@@ -3537,19 +3895,27 @@ public class MainActivity extends Activity {
         chatSourceKey = key;
         chatReceived = 0; chatDropped = 0; chatTranslated = 0; chatSeenCounter = 0;
         chatPolls = 0; chatLastActions = -1; chatLastPollAt = 0;
+        chatPaused = false;
         synchronized (chatRateWindow) { chatRateWindow.clear(); }
-        chatSeenIds.clear(); chatRepeatRows.clear();
-        ui.post(() -> {
-            if (chatList != null) chatList.removeAllViews();
-        });
+        synchronized (replayMsgs) { replayMsgs.clear(); replayIds.clear(); }
+        replayNextCont = null; replaySeekCont = null;
+        replayExhausted = false; replayLoading = false;
+        replayShownCount = 0; replayPagesLoaded = 0;
+        replayPlayerMs = -1; replayLastPlayerMs = -1; replayPlayerKnown = false;
+        replayFollowMode = prefs.getBoolean("chatReplayFollow", true);
+        clearChatDisplay();
         final int gen = chatGen;
+        chatYtId = ytId;
         if (ytId != null) {
             chatSourceLabel = "YouTube 公開聊天";
-            chatSetState("連線中（取得公開聊天 continuation）…");
+            chatSetState("連線中（確認直播中／聊天重播／無聊天室）…");
+            refreshChatKindUi();
             new Thread(() -> chatYouTubeLoop(gen, ytId), "chat-yt").start();
         } else {
+            chatKind = LiveChat.KIND_TWITCH;
             chatSourceLabel = "Twitch 公開聊天（#" + twCh + "）";
             chatSetState("連線中（匿名 IRC 唯讀，免登入）…");
+            refreshChatKindUi();
             new Thread(() -> chatTwitchLoop(gen, twCh), "chat-tw").start();
         }
     }
@@ -3598,12 +3964,12 @@ public class MainActivity extends Activity {
         while (gen == chatGen) {
             try {
                 String[] entry = ytChatEntry(gen, videoId);
-                if (entry == null) return; // 已顯示確定原因（重播/無聊天室）
+                if (entry == null) return; // 重播已另行載入，或確定無聊天室
                 String apiKey = entry[0], clientVer = entry[1], continuation = entry[2];
                 JSONObject ctx = new JSONObject().put("client", new JSONObject()
                         .put("clientName", "WEB").put("clientVersion", clientVer)
                         .put("hl", "zh-TW").put("gl", "TW"));
-                if (gen == chatGen) chatSetState("已連線，接收公開聊天中");
+                if (gen == chatGen) chatSetState("直播中聊天已連線，接收公開聊天中");
                 boolean firstBatch = true;
                 while (gen == chatGen && continuation != null) {
                     JSONObject req = new JSONObject().put("context", ctx)
@@ -3636,10 +4002,10 @@ public class MainActivity extends Activity {
                         chatOnMessage(m);
                     }
                     if (chatReceived == 0 && gen == chatGen)
-                        chatSetState("已連線，等待聊天訊息（直播進行中但暫無新訊息，"
-                                + "或聊天室很安靜；持續輪詢中）");
+                        chatSetState("直播中聊天已連線，等待聊天訊息"
+                                + "（暫無新訊息或聊天室很安靜；持續輪詢中）");
                     else if (gen == chatGen)
-                        chatSetState("已連線，接收公開聊天中");
+                        chatSetState("直播中聊天已連線，接收公開聊天中");
                     chatRefreshStatus();
                     continuation = LiveChat.nextContinuation(resp);
                     if (continuation == null) break; // 重新取得入口確認是否結束
@@ -3651,8 +4017,9 @@ public class MainActivity extends Activity {
                 if (gen != chatGen) return;
                 // continuation 結束：可能是直播結束，也可能是入口失效，重新取得
                 if (++failures > 3) {
-                    chatSetState("YouTube 聊天已結束（直播結束或聊天關閉）。"
-                            + "下一步：換一場進行中的公開直播，或按「重新連線」。");
+                    chatSetState("YouTube 聊天連線已結束（直播可能剛結束或聊天關閉）。"
+                            + "下一步：按「重新連線」，若已結束且有聊天重播會自動切"
+                            + "聊天重播模式，不需換連結。");
                     return;
                 }
                 chatSetState("聊天連線中斷，自動重新取得入口（第 " + failures + " 次）…");
@@ -3665,8 +4032,8 @@ public class MainActivity extends Activity {
                     String msg = e.getMessage();
                     chatSetState("YouTube 聊天連線失敗：" + (msg == null
                             ? e.getClass().getSimpleName() : msg)
-                            + "。下一步：確認網路與直播進行中且聊天公開，"
-                            + "按「重新連線」或換一場公開直播。");
+                            + "。下一步：確認網路後按「重新連線」；"
+                            + "會員限定／私人內容讀不到，不繞過限制。");
                     return;
                 }
                 chatSetState("YouTube 聊天連線失敗（"
@@ -3725,24 +4092,343 @@ public class MainActivity extends Activity {
 
     private String[] ytEntryResult(int gen, String key, String ver,
                                    LiveChat.YtInfo info) {
-        if (info.isReplay) {
-            if (gen == chatGen) chatSetState("這場直播已結束（只剩聊天重播），"
-                    + "即時聊天翻譯只支援進行中的公開直播。"
-                    + "下一步：換一場正在直播的公開連結。");
+        if (gen != chatGen) return null;
+        int kind = LiveChat.classify(info);
+        chatKind = kind;
+        if (kind == LiveChat.KIND_REPLAY) {
+            // v1.6.12：已結束直播/首播存檔真的載入聊天重播，不再叫使用者換直播。
+            chatSourceLabel = "YouTube 直播存檔";
+            replayKey = key; replayVer = ver;
+            replayNextCont = info.continuation; replaySeekCont = null;
+            replayExhausted = false; replayShownCount = 0; replayPagesLoaded = 0;
+            synchronized (replayMsgs) { replayMsgs.clear(); replayIds.clear(); }
+            for (LiveChat.Msg m : info.initialActions) replayAppend(m);
+            chatSetState("聊天重播模式：這是已結束直播／首播存檔，"
+                    + "訊息依播放進度同步顯示；也可切「全部載入瀏覽」。"
+                    + "載入聊天重播中…");
+            refreshChatKindUi();
+            replayFetchPages(gen, replayFollowMode ? 2 : 8, -1);
+            ui.postDelayed(() -> replayTick(gen), 600);
             return null;
         }
-        if (!info.hasRenderer || info.continuation == null) {
-            if (gen == chatGen) chatSetState("找不到公開聊天室：可能尚未開播、"
-                    + "聊天已關閉、會員限定或私人直播，本 App 不繞過登入／"
-                    + "會員限制。下一步：確認直播進行中且聊天公開，"
-                    + "或換一場公開直播。");
+        if (kind == LiveChat.KIND_NONE) {
+            chatSourceLabel = "YouTube 影片";
+            if (info.hasRenderer && info.isReplay) {
+                chatSetState("此影片沒有聊天室：這是直播存檔，但聊天重播"
+                        + "未開放或已被關閉，無法載入。下一步：換一支有聊天"
+                        + "重播的存檔或進行中的直播；字幕翻譯不受影響。");
+            } else if (info.hasRenderer) {
+                chatSetState("此影片沒有聊天室：聊天已關閉、尚未開播、"
+                        + "會員限定或私人直播，本 App 不繞過登入／會員限制。"
+                        + "下一步：確認聊天公開後按「重新連線」。");
+            } else {
+                chatSetState("此影片沒有聊天室：這是一般影片（不是直播，"
+                        + "也沒有直播聊天重播）。下一步：貼上進行中的直播，"
+                        + "或已結束直播／首播存檔連結看聊天重播；"
+                        + "字幕翻譯不受影響。");
+            }
+            clearChatDisplay();
+            refreshChatKindUi();
+            chatRefreshStatus();
             return null;
         }
+        chatSourceLabel = "YouTube 公開聊天";
+        chatSetState("直播中聊天已連線，接收公開聊天中");
+        refreshChatKindUi();
         for (LiveChat.Msg m : info.initialActions) {
             if (gen != chatGen) break;
             chatOnMessage(m);
         }
         return new String[]{key, ver, info.continuation};
+    }
+
+    // ---------- v1.6.12 聊天重播引擎 ----------
+    // Innertube live_chat/get_live_chat_replay：continuation 逐頁載入
+    // （liveChatReplayContinuationData），seek 用 playerSeekContinuationData
+    // ＋currentPlayerState.playerOffsetMs。2026-12-20 真連線驗證：
+    // 已結束歌回存檔首頁 58 actions、offset 0～953 秒，逐頁 offset 遞增。
+    private void replayAppend(LiveChat.Msg m) {
+        if (m == null) return;
+        synchronized (replayMsgs) {
+            String id = m.id.isEmpty()
+                    ? m.author + "|" + m.videoOffsetMs + "|" + m.text : m.id;
+            if (replayIds.contains(id)) return;
+            replayIds.add(id);
+            // 保持依影片時間排序（頁內大致有序，seek 頁可能交錯）
+            int i = replayMsgs.size();
+            while (i > 0 && replayMsgs.get(i - 1).videoOffsetMs > m.videoOffsetMs) i--;
+            replayMsgs.add(i, m);
+            while (replayMsgs.size() > 5000) {
+                LiveChat.Msg old = replayMsgs.remove(0);
+                replayIds.remove(old.id.isEmpty()
+                        ? old.author + "|" + old.videoOffsetMs + "|" + old.text : old.id);
+                if (replayShownCount > 0) replayShownCount--;
+            }
+        }
+    }
+
+    private long replayLoadedToMs() {
+        synchronized (replayMsgs) {
+            return replayMsgs.isEmpty() ? -1
+                    : replayMsgs.get(replayMsgs.size() - 1).videoOffsetMs;
+        }
+    }
+
+    // 背景逐頁載入；targetOffsetMs>=0 時載入到該影片時間為止（最多 maxPages 頁）。
+    private void replayFetchPages(int gen, int maxPages, long targetOffsetMs) {
+        if (replayLoading || replayExhausted || replayNextCont == null) return;
+        replayLoading = true;
+        chatRefreshStatus();
+        new Thread(() -> {
+            int pages = 0;
+            try {
+                while (gen == chatGen && chatKind == LiveChat.KIND_REPLAY
+                        && pages < maxPages && replayNextCont != null
+                        && (targetOffsetMs < 0 || replayLoadedToMs() < targetOffsetMs)) {
+                    JSONObject ctx = new JSONObject().put("client", new JSONObject()
+                            .put("clientName", "WEB").put("clientVersion", replayVer)
+                            .put("hl", "zh-TW").put("gl", "TW"));
+                    long offset = Math.max(0, replayLoadedToMs());
+                    JSONObject req = new JSONObject().put("context", ctx)
+                            .put("continuation", replayNextCont)
+                            .put("currentPlayerState", new JSONObject()
+                                    .put("playerOffsetMs", String.valueOf(offset)));
+                    String[] r = chatHttp("https://www.youtube.com/youtubei/v1/"
+                            + "live_chat/get_live_chat_replay?key=" + replayKey,
+                            "POST", req);
+                    if (gen != chatGen) return;
+                    chatPolls++; chatLastPollAt = System.currentTimeMillis();
+                    if (!"200".equals(r[0]))
+                        throw new Exception("get_live_chat_replay HTTP " + r[0]);
+                    JSONObject resp = new JSONObject(r[1]);
+                    java.util.List<LiveChat.Msg> msgs =
+                            LiveChat.parseYouTubeActions(resp);
+                    chatLastActions = msgs.size();
+                    for (LiveChat.Msg m : msgs) replayAppend(m);
+                    String seek = LiveChat.replaySeekContinuation(resp);
+                    if (seek != null) replaySeekCont = seek;
+                    replayNextCont = LiveChat.replayNextContinuation(resp);
+                    if (replayNextCont == null) replayExhausted = true;
+                    replayPagesLoaded++; pages++;
+                    ui.post(() -> {
+                        if (gen != chatGen) return;
+                        if (!replayFollowMode) replayFeedBrowseNew();
+                        else handleReplayPlayerTime();
+                        refreshChatKindUi();
+                        chatRefreshStatus();
+                    });
+                }
+                if (gen == chatGen && chatKind == LiveChat.KIND_REPLAY) {
+                    chatSetState(replayExhausted
+                            ? "聊天重播已全部載入。"
+                            : "聊天重播模式：訊息依播放進度同步顯示，"
+                                    + "也可切「全部載入瀏覽」。");
+                }
+            } catch (Exception e) {
+                if (gen == chatGen) chatSetState("聊天重播載入失敗："
+                        + (e.getMessage() == null ? "網路異常" : e.getMessage())
+                        + "。下一步：確認網路後按「重新連線」。");
+            } finally {
+                replayLoading = false;
+                if (gen == chatGen) { refreshChatKindUi(); chatRefreshStatus(); }
+            }
+        }, "chat-replay").start();
+    }
+
+    private void replayLoadMore() {
+        if (chatKind != LiveChat.KIND_REPLAY) return;
+        if (replayExhausted) { toast("聊天重播已全部載入"); return; }
+        replayFetchPages(chatGen, 10, -1);
+    }
+
+    private void setReplayFollowMode(boolean follow) {
+        if (chatKind != LiveChat.KIND_REPLAY) { replayFollowMode = follow; return; }
+        replayFollowMode = follow;
+        prefs.edit().putBoolean("chatReplayFollow", follow).apply();
+        chatPaused = false; refreshChatPauseBtn();
+        refreshChatKindUi();
+        if (follow) {
+            // 切回跟隨：依目前播放進度重排顯示（未知進度先顯示開頭）
+            replayResetDisplayTo(replayPlayerKnown ? replayPlayerMs + 2000 : -1);
+            ui.postDelayed(() -> replayTick(chatGen), 300);
+            chatSetState("聊天重播模式：跟隨播放進度同步顯示。");
+        } else {
+            replayResetDisplayTo(Long.MAX_VALUE);
+            replayFetchPages(chatGen, 8, -1);
+            chatSetState("聊天重播模式：全部載入瀏覽（不跟隨播放進度），"
+                    + "可捲動看已載入訊息，底部按鈕載入更多。");
+        }
+        chatRefreshStatus();
+    }
+
+    // 重排顯示：顯示 offset <= upToMs 的訊息（-1＝開頭前 60 則；
+    // Long.MAX_VALUE＝全部已載入的最近 300 則）。
+    private void replayResetDisplayTo(long upToMs) {
+        java.util.List<LiveChat.Msg> snapshot;
+        synchronized (replayMsgs) { snapshot = new ArrayList<>(replayMsgs); }
+        int target = upToMs == Long.MAX_VALUE ? snapshot.size()
+                : upToMs < 0 ? Math.min(60, snapshot.size())
+                : LiveChat.countUpToOffset(snapshot, upToMs);
+        replayShownCount = target;
+        chatReceived = 0; chatDropped = 0; chatTranslated = 0; chatSeenCounter = 0;
+        clearChatDisplay();
+        int from = Math.max(0, target - (upToMs == Long.MAX_VALUE ? 300 : 80));
+        for (int i = from; i < target; i++) chatOnMessage(snapshot.get(i));
+        chatRefreshStatus();
+    }
+
+    private void replayFeedBrowseNew() {
+        if (replayFollowMode) return;
+        java.util.List<LiveChat.Msg> snapshot;
+        synchronized (replayMsgs) { snapshot = new ArrayList<>(replayMsgs); }
+        if (replayShownCount > snapshot.size()) replayShownCount = snapshot.size();
+        // 首次/切換後 shownCount 已由 reset 設定；之後只補新載入的
+        for (int i = replayShownCount; i < snapshot.size(); i++)
+            chatOnMessage(snapshot.get(i));
+        replayShownCount = snapshot.size();
+    }
+
+    // 每秒讀播放器 currentTime（IFrame infoDelivery，播放守護腳本已追蹤），
+    // 跟隨顯示與 seek 對齊。尚未播放/未載入播放器時先顯示開頭訊息不空白。
+    private void replayTick(int gen) {
+        if (gen != chatGen || chatKind != LiveChat.KIND_REPLAY || !replayFollowMode)
+            return;
+        if (web == null) { ui.postDelayed(() -> replayTick(gen), 1000); return; }
+        injectPlaybackGuardScript();
+        try {
+            web.evaluateJavascript(
+                    "(function(){var y=window.__ailiveYt;return y?y.time:-1;})()",
+                    value -> {
+                        if (gen != chatGen || chatKind != LiveChat.KIND_REPLAY
+                                || !replayFollowMode) return;
+                        double sec = -1;
+                        try { sec = Double.parseDouble(
+                                value == null ? "-1" : value.trim()); }
+                        catch (Exception ignored) {}
+                        // 只信任播放器實際載入同一支影片時的進度；
+                        // 只貼連結未播放時先顯示開頭訊息，不拿舊影片時間對齊。
+                        if (sec >= 0 && chatYtId != null
+                                && chatYtId.equals(playingYtId)) {
+                            long nowMs = (long) (sec * 1000);
+                            boolean firstKnown = !replayPlayerKnown;
+                            replayPlayerKnown = true;
+                            replayPlayerMs = nowMs;
+                            if (firstKnown) {
+                                java.util.List<LiveChat.Msg> snap;
+                                synchronized (replayMsgs) {
+                                    snap = new ArrayList<>(replayMsgs);
+                                }
+                                int target = LiveChat.countUpToOffset(snap, nowMs + 2000);
+                                if (target < replayShownCount - 5
+                                        || target > replayShownCount + 30) {
+                                    replayResetDisplayTo(nowMs + 2000);
+                                }
+                            } else if (LiveChat.isSeekJump(replayLastPlayerMs, nowMs)) {
+                                replayOnSeek(gen, nowMs);
+                            }
+                            replayLastPlayerMs = nowMs;
+                            handleReplayPlayerTime();
+                        } else if (!replayPlayerKnown && replayShownCount == 0
+                                && !replayMsgs.isEmpty()) {
+                            replayResetDisplayTo(-1);
+                        }
+                        chatRefreshStatus();
+                        ui.postDelayed(() -> replayTick(gen), 1000);
+                    });
+        } catch (Exception e) {
+            ui.postDelayed(() -> replayTick(gen), 1000);
+        }
+    }
+
+    private void replayOnSeek(int gen, long targetMs) {
+        long loadedTo = replayLoadedToMs();
+        long loadedFrom;
+        synchronized (replayMsgs) {
+            loadedFrom = replayMsgs.isEmpty() ? -1 : replayMsgs.get(0).videoOffsetMs;
+        }
+        if (targetMs <= loadedTo && (loadedFrom < 0 || targetMs >= loadedFrom - 60000)) {
+            replayResetDisplayTo(targetMs + 2000);
+            chatSetState("聊天重播模式：已跳到影片 "
+                    + LiveChat.formatVideoTime(targetMs) + " 附近的訊息。");
+            return;
+        }
+        // 跳到已載入範圍外：用 playerSeek continuation 直接跳抓該時間窗
+        if (replaySeekCont == null) {
+            replayFetchPages(gen, 20, targetMs + 180000);
+            replayResetDisplayTo(targetMs + 2000);
+            return;
+        }
+        if (replayLoading) return;
+        replayLoading = true;
+        chatSetState("聊天重播模式：跳轉到影片 "
+                + LiveChat.formatVideoTime(targetMs) + "，載入該時間附近訊息…");
+        final String seekCont = replaySeekCont;
+        new Thread(() -> {
+            try {
+                JSONObject ctx = new JSONObject().put("client", new JSONObject()
+                        .put("clientName", "WEB").put("clientVersion", replayVer)
+                        .put("hl", "zh-TW").put("gl", "TW"));
+                JSONObject req = new JSONObject().put("context", ctx)
+                        .put("continuation", seekCont)
+                        .put("currentPlayerState", new JSONObject()
+                                .put("playerOffsetMs", String.valueOf(targetMs)));
+                String[] r = chatHttp("https://www.youtube.com/youtubei/v1/"
+                        + "live_chat/get_live_chat_replay?key=" + replayKey,
+                        "POST", req);
+                if (gen != chatGen) return;
+                if (!"200".equals(r[0]))
+                    throw new Exception("get_live_chat_replay HTTP " + r[0]);
+                JSONObject resp = new JSONObject(r[1]);
+                java.util.List<LiveChat.Msg> msgs =
+                        LiveChat.parseYouTubeActions(resp);
+                synchronized (replayMsgs) { replayMsgs.clear(); replayIds.clear(); }
+                for (LiveChat.Msg m : msgs) replayAppend(m);
+                String seek = LiveChat.replaySeekContinuation(resp);
+                if (seek != null) replaySeekCont = seek;
+                replayNextCont = LiveChat.replayNextContinuation(resp);
+                replayExhausted = replayNextCont == null;
+                ui.post(() -> {
+                    if (gen != chatGen) return;
+                    replayResetDisplayTo(targetMs + 2000);
+                    chatSetState("聊天重播模式：已跳到影片 "
+                            + LiveChat.formatVideoTime(targetMs) + " 附近的訊息，"
+                            + "跟隨播放進度同步顯示。");
+                    chatRefreshStatus();
+                });
+            } catch (Exception e) {
+                if (gen == chatGen) chatSetState("聊天重播跳轉載入失敗："
+                        + (e.getMessage() == null ? "網路異常" : e.getMessage())
+                        + "。下一步：按「重新連線」或切「全部載入瀏覽」。");
+            } finally {
+                replayLoading = false;
+                if (gen == chatGen)
+                    replayFetchPages(gen, 2, targetMs + 600000);
+            }
+        }, "chat-replay-seek").start();
+    }
+
+    // 跟隨模式：顯示到目前播放進度為止的訊息，並預載前方緩衝。
+    private void handleReplayPlayerTime() {
+        if (chatKind != LiveChat.KIND_REPLAY || !replayFollowMode || chatPaused)
+            return;
+        if (!replayPlayerKnown) {
+            if (replayShownCount == 0 && !replayMsgs.isEmpty())
+                replayResetDisplayTo(-1);
+            return;
+        }
+        java.util.List<LiveChat.Msg> snapshot;
+        synchronized (replayMsgs) { snapshot = new ArrayList<>(replayMsgs); }
+        int target = LiveChat.countUpToOffset(snapshot, replayPlayerMs + 2000);
+        if (target < replayShownCount) {
+            replayResetDisplayTo(replayPlayerMs + 2000);
+        } else {
+            int feedTo = Math.min(target, replayShownCount + 60);
+            for (int i = replayShownCount; i < feedTo; i++)
+                chatOnMessage(snapshot.get(i));
+            replayShownCount = feedTo;
+        }
+        if (!replayExhausted && replayLoadedToMs() < replayPlayerMs + 300000)
+            replayFetchPages(chatGen, 3, replayPlayerMs + 600000);
     }
 
     private String regexGroup(String text, String pattern) {
@@ -3829,27 +4515,105 @@ public class MainActivity extends Activity {
                 + "）";
     }
 
+    // 目前連結對應的發言平台：google / twitch / null
+    private String chatSendPlatform() {
+        String url = currentUrl.isEmpty()
+                ? (urlInput == null ? "" : urlInput.getText().toString()) : currentUrl;
+        if (LiveChat.youtubeId(url) != null) return "google";
+        if (LiveChat.twitchChannel(url) != null) return "twitch";
+        return null;
+    }
+
+    private boolean chatAuthConfigured(String platform) {
+        if ("google".equals(platform))
+            return !prefs.getString("googleClientId", "").isEmpty()
+                    && secureGet("googleClientSecret") != null;
+        if ("twitch".equals(platform))
+            return !prefs.getString("twitchClientId", "").isEmpty();
+        return false;
+    }
+
+    private boolean chatAuthLoggedIn(String platform) {
+        return platform != null && loadToken(platform) != null;
+    }
+
     private void refreshChatAuthStatus() {
         if (chatAuthStatus == null || prefs == null) return;
-        String ytId = LiveChat.youtubeId(currentUrl.isEmpty()
-                ? (urlInput == null ? "" : urlInput.getText().toString()) : currentUrl);
-        String twCh = ytId == null ? LiveChat.twitchChannel(currentUrl.isEmpty()
-                ? (urlInput == null ? "" : urlInput.getText().toString()) : currentUrl)
-                : null;
+        String platform = chatSendPlatform();
         String s;
-        if (ytId != null)
-            s = "發言：YouTube " + (prefs.getString("googleClientId", "").isEmpty()
-                    ? "未設定 Client ID（進階設定填寫後登入才能發言）"
-                    : tokenState("google"));
-        else if (twCh != null)
-            s = "發言：Twitch #" + twCh + " "
-                    + (prefs.getString("twitchClientId", "").isEmpty()
-                            ? "未設定 Client ID（進階設定填寫後登入才能發言）"
-                            : tokenState("twitch"));
-        else
-            s = "發言：貼上 YouTube／Twitch 直播連結並登入後可發送聊天訊息"
-                    + "（設定在進階設定「聊天登入發言」）";
-        ui.post(() -> { if (chatAuthStatus != null) chatAuthStatus.setText(s); });
+        String setupText = null;
+        String sendText = "送出";
+        String hint = "輸入要發送的聊天訊息";
+        if (chatKind == LiveChat.KIND_REPLAY) {
+            s = "發言：聊天重播不能發言（直播已結束），只能看重播訊息與翻譯。";
+        } else if (chatKind == LiveChat.KIND_NONE) {
+            s = "";
+        } else if ("google".equals(platform)) {
+            if (!chatAuthConfigured(platform)) {
+                s = "發言（免登入）：輸入中文→按「複製並開啟官方 App」→"
+                        + "在 YouTube App 聊天室貼上送出，不用設定。"
+                        + "想在 App 內直接送出，再做進階登入設定（免費，約 5～10 分鐘）。";
+                setupText = "進階：設定登入直接發言（Google／YouTube 逐步引導）";
+                sendText = "複製並開啟 App";
+                hint = "輸入中文，譯好複製到官方 App 貼上";
+            } else if (!chatAuthLoggedIn(platform)) {
+                s = "發言：YouTube 已設定，尚未登入。按下方登入後即可發言。";
+                setupText = "登入 Google／YouTube 發言";
+                sendText = "登入後送出";
+                hint = "登入後可發言";
+            } else {
+                s = "發言：YouTube " + tokenState("google") + "，可直接送出。";
+                setupText = "登入設定／測試連線（Google）";
+            }
+        } else if ("twitch".equals(platform)) {
+            if (!chatAuthConfigured(platform)) {
+                s = "發言（免登入）：輸入中文→按「複製並開啟官方 App」→"
+                        + "在 Twitch App 聊天室貼上送出，不用設定。"
+                        + "想在 App 內直接送出，再做進階登入設定（免費，約 3 分鐘）。";
+                setupText = "進階：設定登入直接發言（Twitch 逐步引導）";
+                sendText = "複製並開啟 App";
+                hint = "輸入中文，譯好複製到官方 App 貼上";
+            } else if (!chatAuthLoggedIn(platform)) {
+                s = "發言：Twitch 已設定，尚未登入。按下方登入後即可發言。";
+                setupText = "登入 Twitch 發言";
+                sendText = "登入後送出";
+                hint = "登入後可發言";
+            } else {
+                s = "發言：Twitch " + tokenState("twitch") + "，可直接送出。";
+                setupText = "登入設定／測試連線（Twitch）";
+            }
+        } else {
+            s = "發言：貼上 YouTube／Twitch 直播連結後，免登入複製貼上即可發言；"
+                    + "登入直接發言是進階選項（讀聊天不用設定）。";
+            setupText = "進階：設定登入直接發言（Google／Twitch 逐步引導）";
+            sendText = "設定登入";
+            hint = "貼上直播連結並登入後可發言";
+        }
+        final String fs = s, fSetup = setupText, fSend = sendText, fHint = hint;
+        ui.post(() -> {
+            if (chatAuthStatus != null) chatAuthStatus.setText(fs);
+            if (chatSetupBtn != null) {
+                chatSetupBtn.setVisibility(fSetup == null ? View.GONE : View.VISIBLE);
+                if (fSetup != null) chatSetupBtn.setText(fSetup);
+            }
+            if (chatSendBtn != null) chatSendBtn.setText(fSend);
+            if (chatSendInput != null) chatSendInput.setHint(fHint);
+        });
+    }
+
+    // 發言框旁的設定入口：依目前平台開對應引導精靈；無平台時先選平台。
+    private void openChatAuthSetup() {
+        String platform = chatSendPlatform();
+        if (platform != null) { openChatAuthWizard(platform); return; }
+        new AlertDialog.Builder(this)
+                .setTitle("設定登入發言")
+                .setMessage("讀聊天不用登入；發言需要你自己的免費 OAuth 用戶端，"
+                        + "App 不內建共用 Client ID。選要設定的平台，"
+                        + "照一步一步引導完成（每步有開啟主控台與一鍵複製）。")
+                .setPositiveButton("Google／YouTube", (d, w) -> openChatAuthWizard("google"))
+                .setNegativeButton("Twitch", (d, w) -> openChatAuthWizard("twitch"))
+                .setNeutralButton("取消", null)
+                .show();
     }
 
     // Keystore AES-GCM 加密保存（token 與 Google client secret）
@@ -3974,15 +4738,444 @@ public class MainActivity extends Activity {
         return new String[]{String.valueOf(code), text};
     }
 
+    // ---------- v1.6.12 登入發言逐步引導精靈 ----------
+    // 一般用戶不知道 Client ID 是什麼：一步一畫面、白話說明、每步有
+    // 開啟主控台按鈕與要填的值一鍵複製、完成打勾、最後登入＋測試連線。
+    // Google 與 Twitch 分開引導；不內建共用 Client ID 冒充已設定
+    // （共用 ID 會被濫用/配額共用且違反平台政策，必須用自己的免費用戶端）。
+    private static final class WizardStep {
+        final String title, body, openLabel, openUrl;
+        final String[][] copies; // [標籤, 值]
+        final int input; // 0 無 1 Google ID+Secret 2 Twitch ID 3 登入+測試
+        WizardStep(String title, String body, String openLabel, String openUrl,
+                   String[][] copies, int input) {
+            this.title = title; this.body = body;
+            this.openLabel = openLabel; this.openUrl = openUrl;
+            this.copies = copies; this.input = input;
+        }
+    }
+
+    private String wizardPlatform = "google";
+    private int wizardStepIdx = 0;
+    private AlertDialog wizardDialog;
+
+    private java.util.List<WizardStep> wizardSteps(String platform) {
+        java.util.List<WizardStep> steps = new ArrayList<>();
+        if ("google".equals(platform)) {
+            steps.add(new WizardStep("先講清楚：為什麼要自己設定？",
+                    "讀聊天不用登入；想在 App 裡直接發言，Google 要求每個 App "
+                            + "用自己的「用戶端 ID」（Client ID）證明身分。\n\n"
+                            + "這是免費的，不用付費、不用信用卡，只需做一次，"
+                            + "約 5～10 分鐘。App 不能內建共用 ID（會被濫用、"
+                            + "配額共用、可能被 Google 封鎖），所以要你用自己的"
+                            + " Google 帳號建一個。\n\n"
+                            + "不想設定也沒關係：發言框的「複製譯文／複製並開啟"
+                            + "官方 App」免登入就能用（複製貼上到官方 App 聊天室）。\n\n"
+                            + "準備好就按下一步，中途可關閉，下次會接著上次進度。",
+                    "開啟 Google Cloud Console",
+                    "https://console.cloud.google.com/",
+                    new String[][]{}, 0));
+            steps.add(new WizardStep("建立一個專案",
+                    "1. 按下方按鈕開啟「建立專案」頁（要用你自己的 Google 帳號登入）。\n"
+                            + "2. 專案名稱貼上下面複製的值（或自己取也行）。\n"
+                            + "3. 按「建立」，等幾秒專案建好。\n"
+                            + "4. 確認畫面上方選的是這個新專案。",
+                    "開啟建立專案頁",
+                    "https://console.cloud.google.com/projectcreate",
+                    new String[][]{{"專案名稱", "AITranslator Chat"}}, 0));
+            steps.add(new WizardStep("啟用 YouTube Data API v3",
+                    "1. 按下方按鈕開啟 YouTube Data API v3 頁面。\n"
+                            + "2. 確認上方專案是剛建的那個。\n"
+                            + "3. 按「啟用」（Enable）。\n\n"
+                            + "這是讓 App 能用官方方式送聊天訊息的開關，"
+                            + "免費額度一般發言用不完。",
+                    "開啟 YouTube Data API v3 頁",
+                    "https://console.cloud.google.com/apis/library/youtube.googleapis.com",
+                    new String[][]{}, 0));
+            steps.add(new WizardStep("設定 OAuth 同意畫面＋加入自己為測試使用者",
+                    "1. 按下方按鈕開啟同意畫面設定。\n"
+                            + "2. User Type 選「外部」（External），按建立。\n"
+                            + "3. 應用程式名稱貼下面複製的值；支援電子郵件與"
+                            + "開發人員聯絡資訊填你自己的信箱。\n"
+                            + "4. 範圍（Scopes）可跳過不加（App 登入時會自己要求"
+                            + "下面這個權限，只用於送聊天訊息）。\n"
+                            + "5. 最重要：到「測試使用者」把你自己的 Google 帳號"
+                            + "加進去，否則登入會被擋。\n"
+                            + "6. 儲存完成。",
+                    "開啟 OAuth 同意畫面設定",
+                    "https://console.cloud.google.com/apis/credentials/consent",
+                    new String[][]{
+                            {"應用程式名稱", "愛翻譯聊天發言"},
+                            {"權限 scope（核對用）", ChatAuth.GOOGLE_SCOPE}}, 0));
+            steps.add(new WizardStep("建立 OAuth 用戶端 ID（桌面應用程式）",
+                    "1. 按下方按鈕開啟「憑證」頁。\n"
+                            + "2. 按「建立憑證」→「OAuth 用戶端 ID」。\n"
+                            + "3. 應用程式類型選「桌面應用程式」（Desktop app），"
+                            + "這一步選錯會登入失敗。\n"
+                            + "4. 名稱貼下面複製的值，按建立。\n"
+                            + "5. 畫面會顯示 Client ID 與 Client Secret，下一步貼回 App。\n\n"
+                            + "桌面類型不用填 redirect URI；App 登入時用本機 "
+                            + ChatAuth.GOOGLE_REDIRECT + " 接收授權（下面可複製核對）。",
+                    "開啟憑證頁",
+                    "https://console.cloud.google.com/apis/credentials",
+                    new String[][]{
+                            {"用戶端名稱", "愛翻譯聊天發言"},
+                            {"redirect（核對用，桌面類型不用填）", ChatAuth.GOOGLE_REDIRECT}}, 0));
+            steps.add(new WizardStep("把 Client ID 與 Secret 貼回來",
+                    "把上一步畫面顯示的 Client ID 與 Client Secret 分別貼到"
+                            + "下面兩個欄位，按「儲存」。\n\n"
+                            + "Client ID 通常以 .apps.googleusercontent.com 結尾。"
+                            + "Secret 只存在你手機裡（加密保存、遮罩顯示），"
+                            + "不會上傳、不進設定匯出，也不要貼給任何人。",
+                    null, null, new String[][]{}, 1));
+            steps.add(new WizardStep("登入＋測試連線",
+                    "1. 按「登入 Google／YouTube」，會開瀏覽器用你的帳號授權"
+                            + "（只要求送聊天訊息的權限）。\n"
+                            + "2. 授權後自動回到 App。\n"
+                            + "3. 按「測試連線」確認登入有效。\n\n"
+                            + "完成後就能在聊天面板直接送出訊息；"
+                            + "免登入複製貼上也還是可以用。",
+                    null, null, new String[][]{}, 3));
+        } else {
+            steps.add(new WizardStep("先講清楚：為什麼要自己設定？",
+                    "讀聊天不用登入；想在 App 裡直接發言，Twitch 要求每個 App "
+                            + "用自己的「用戶端 ID」（Client ID）證明身分。\n\n"
+                            + "免費、不用信用卡、不用 secret，只需做一次，約 3 分鐘。"
+                            + "App 不能內建共用 ID（會被濫用、可能被 Twitch 封鎖），"
+                            + "所以要你用自己的 Twitch 帳號建一個。\n\n"
+                            + "不想設定也沒關係：發言框的「複製譯文／複製並開啟"
+                            + "官方 App」免登入就能用。",
+                    "開啟 Twitch 開發者主控台",
+                    "https://dev.twitch.tv/console/apps",
+                    new String[][]{}, 0));
+            steps.add(new WizardStep("註冊一個應用程式",
+                    "1. 按下方按鈕開啟註冊頁（用你的 Twitch 帳號登入，"
+                            + "需先完成信箱驗證）。\n"
+                            + "2. 名稱貼下面複製的值（若說名稱已被使用，後面加幾個數字）。\n"
+                            + "3. OAuth 重新導向 URL 貼下面複製的值"
+                            + "（表格必填；本 App 用裝置代碼登入，實際不會用到它）。\n"
+                            + "4. 類別選 Chat Bot 或 Application Integration。\n"
+                            + "5. 通過驗證後按「建立」。",
+                    "開啟註冊應用程式頁",
+                    "https://dev.twitch.tv/console/apps/register",
+                    new String[][]{
+                            {"應用程式名稱", "愛翻譯聊天發言"},
+                            {"OAuth 重新導向 URL", "http://localhost"}}, 0));
+            steps.add(new WizardStep("複製 Client ID",
+                    "1. 回到應用程式清單，點剛建的那個「管理」。\n"
+                            + "2. 複製「用戶端 ID」（Client ID）那串英數字。\n"
+                            + "3. 不需要 Client Secret，不要按產生 secret。\n\n"
+                            + "登入時 App 只要求下面這個權限（送聊天訊息）。",
+                    "開啟應用程式清單",
+                    "https://dev.twitch.tv/console/apps",
+                    new String[][]{{"權限 scope（核對用）", ChatAuth.TWITCH_SCOPE}}, 0));
+            steps.add(new WizardStep("把 Client ID 貼回來",
+                    "把 Client ID 貼到下面欄位，按「儲存」。\n\n"
+                            + "只存在你手機裡，不會上傳、不進設定匯出。",
+                    null, null, new String[][]{}, 2));
+            steps.add(new WizardStep("登入＋測試連線",
+                    "1. 按「登入 Twitch」，App 會顯示代碼並開啟 twitch.tv/activate。\n"
+                            + "2. 輸入代碼授權（只要求送聊天訊息的權限）。\n"
+                            + "3. 回到 App 按「測試連線」確認登入有效。\n\n"
+                            + "完成後就能在聊天面板直接送出訊息；"
+                            + "免登入複製貼上也還是可以用。",
+                    null, null, new String[][]{}, 3));
+        }
+        return steps;
+    }
+
+    private void copyToClipboard(String label, String value) {
+        ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        if (cm != null) cm.setPrimaryClip(ClipData.newPlainText(label, value));
+        toast("已複製" + label + "：" + value);
+    }
+
+    private void openChatAuthWizard(String platform) {
+        wizardPlatform = platform;
+        java.util.List<WizardStep> steps = wizardSteps(platform);
+        int saved = prefs.getInt("wizard_" + platform + "_step", 0);
+        // 已設定好就直接跳到登入+測試那步，不重跑前面；
+        // Google 只填了 ID 缺 Secret 時跳到貼回欄位那步。
+        if (chatAuthConfigured(platform)) saved = steps.size() - 1;
+        else if ("google".equals(platform)
+                && !prefs.getString("googleClientId", "").isEmpty()) saved = 5;
+        wizardStepIdx = Math.max(0, Math.min(saved, steps.size() - 1));
+        if (wizardDialog != null && wizardDialog.isShowing()) wizardDialog.dismiss();
+        wizardDialog = new AlertDialog.Builder(this).create();
+        wizardDialog.setCanceledOnTouchOutside(false);
+        renderWizardStep();
+        wizardDialog.show();
+    }
+
+    private void renderWizardStep() {
+        if (wizardDialog == null) return;
+        java.util.List<WizardStep> steps = wizardSteps(wizardPlatform);
+        WizardStep step = steps.get(wizardStepIdx);
+        boolean last = wizardStepIdx == steps.size() - 1;
+        prefs.edit().putInt("wizard_" + wizardPlatform + "_step", wizardStepIdx).apply();
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackgroundColor(C_BG);
+        box.setPadding(dp(18), dp(14), dp(18), dp(14));
+
+        TextView progress = infoText();
+        progress.setText(("google".equals(wizardPlatform)
+                ? "Google／YouTube 登入發言設定" : "Twitch 登入發言設定")
+                + "　第 " + (wizardStepIdx + 1) + " / " + steps.size() + " 步");
+        box.addView(progress);
+        TextView title = new TextView(this);
+        title.setText(step.title);
+        title.setTextSize(18); title.setTextColor(C_TEXT);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setPadding(0, dp(4), 0, dp(6));
+        box.addView(title);
+        TextView body = new TextView(this);
+        body.setText(step.body);
+        body.setTextSize(14); body.setTextColor(C_TEXT);
+        body.setLineSpacing(0, 1.35f);
+        box.addView(body);
+
+        if (step.openUrl != null) {
+            Button open = btn(step.openLabel);
+            stylePrimary(open);
+            open.setOnClickListener(v -> openUrl(step.openUrl));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.topMargin = dp(12); open.setLayoutParams(lp);
+            box.addView(open);
+        }
+        for (String[] copy : step.copies) {
+            TextView label = infoText();
+            label.setText(copy[0] + "：");
+            box.addView(label);
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            TextView value = new TextView(this);
+            value.setText(copy[1]);
+            value.setTextSize(13); value.setTextColor(C_TEXT);
+            value.setTextIsSelectable(true);
+            value.setBackground(rounded(C_CARD, 10, C_STROKE, 1));
+            value.setPadding(dp(10), dp(10), dp(10), dp(10));
+            value.setLayoutParams(new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            Button copyBtn = btn("複製");
+            copyBtn.setMinWidth(dp(72));
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            clp.setMarginStart(dp(8)); copyBtn.setLayoutParams(clp);
+            final String cl = copy[0], cv = copy[1];
+            copyBtn.setOnClickListener(v -> copyToClipboard(cl, cv));
+            row.addView(value); row.addView(copyBtn);
+            box.addView(row);
+        }
+
+        CheckBox doneBox = new CheckBox(this);
+        doneBox.setText(last ? "我完成了（登入並測試成功）" : "我完成了這一步");
+        doneBox.setTextColor(C_TEXT); doneBox.setTextSize(15);
+        doneBox.setButtonTintList(ColorStateList.valueOf(C_ACCENT));
+        doneBox.setMinHeight(dp(52));
+        boolean doneSaved = prefs.getBoolean(
+                "wizard_" + wizardPlatform + "_done_" + wizardStepIdx, false);
+        if (step.input == 1 || step.input == 2)
+            doneSaved = doneSaved || chatAuthConfigured(wizardPlatform);
+        if (step.input == 3)
+            doneSaved = doneSaved || chatAuthLoggedIn(wizardPlatform);
+        doneBox.setChecked(doneSaved);
+
+        if (step.input == 1) {
+            EditText idField = field("貼上 Google Client ID", false);
+            idField.setText(prefs.getString("googleClientId", ""));
+            EditText secretField = field("貼上 Google Client Secret（遮罩）", true);
+            String sec = secureGet("googleClientSecret");
+            if (sec != null) secretField.setText(sec);
+            box.addView(idField); box.addView(secretField);
+            TextView warn = infoText(); box.addView(warn);
+            Button save = btn("儲存 Client ID 與 Secret");
+            stylePrimary(save);
+            save.setOnClickListener(v -> {
+                String id = idField.getText().toString().trim();
+                String secret = secretField.getText().toString().trim();
+                if (id.isEmpty() || secret.isEmpty()) {
+                    warn.setText("⚠ 兩個欄位都要填：Client ID 與 Client Secret "
+                            + "都在建立用戶端後顯示的畫面裡。");
+                    return;
+                }
+                prefs.edit().putString("googleClientId", id).apply();
+                securePut("googleClientSecret", secret);
+                if (fGoogleClientId != null) fGoogleClientId.setText(id);
+                if (fGoogleClientSecret != null) fGoogleClientSecret.setText(secret);
+                warn.setText(id.endsWith(".apps.googleusercontent.com")
+                        ? "✓ 已儲存。格式看起來正確，按下一步登入測試。"
+                        : "已儲存，但 Client ID 通常以 .apps.googleusercontent.com "
+                                + "結尾，請核對是否貼錯欄位。");
+                doneBox.setChecked(true);
+                refreshOauthUi();
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.topMargin = dp(10); save.setLayoutParams(lp);
+            box.addView(save);
+        } else if (step.input == 2) {
+            EditText idField = field("貼上 Twitch Client ID", false);
+            idField.setText(prefs.getString("twitchClientId", ""));
+            box.addView(idField);
+            TextView warn = infoText(); box.addView(warn);
+            Button save = btn("儲存 Client ID");
+            stylePrimary(save);
+            save.setOnClickListener(v -> {
+                String id = idField.getText().toString().trim();
+                if (id.isEmpty()) {
+                    warn.setText("⚠ 先貼上 Client ID（應用程式管理頁的那串英數字）。");
+                    return;
+                }
+                prefs.edit().putString("twitchClientId", id).apply();
+                if (fTwitchClientId != null) fTwitchClientId.setText(id);
+                warn.setText(id.matches("[A-Za-z0-9]{20,40}")
+                        ? "✓ 已儲存。格式看起來正確，按下一步登入測試。"
+                        : "已儲存，但 Client ID 通常是約 30 個英數字，請核對。");
+                doneBox.setChecked(true);
+                refreshOauthUi();
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.topMargin = dp(10); save.setLayoutParams(lp);
+            box.addView(save);
+        } else if (step.input == 3) {
+            TextView result = infoText(); result.setTextColor(C_TEXT);
+            result.setText(chatAuthLoggedIn(wizardPlatform)
+                    ? "目前狀態：已登入。按測試連線確認有效。"
+                    : "目前狀態：尚未登入。");
+            Button login = btn("google".equals(wizardPlatform)
+                    ? "登入 Google／YouTube" : "登入 Twitch");
+            stylePrimary(login);
+            login.setOnClickListener(v -> {
+                if ("google".equals(wizardPlatform)) googleLogin();
+                else twitchLogin();
+                result.setText("已開啟授權，授權完成回到 App 後按「測試連線」。");
+            });
+            Button test = btn("測試連線");
+            test.setOnClickListener(v -> testChatAuth(wizardPlatform, result, doneBox));
+            for (Button b : new Button[]{login, test}) {
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+                lp.topMargin = dp(10); b.setLayoutParams(lp);
+                box.addView(b);
+            }
+            box.addView(result);
+        }
+
+        box.addView(doneBox);
+        LinearLayout nav = new LinearLayout(this);
+        Button prev = btn("上一步");
+        prev.setEnabled(wizardStepIdx > 0);
+        prev.setOnClickListener(v -> {
+            if (wizardStepIdx > 0) { wizardStepIdx--; renderWizardStep(); }
+        });
+        Button close = btn("關閉（下次接續）");
+        close.setOnClickListener(v -> wizardDialog.dismiss());
+        Button next = btn(last ? "完成" : "下一步");
+        stylePrimary(next);
+        next.setEnabled(doneBox.isChecked());
+        doneBox.setOnCheckedChangeListener((b, checked) -> {
+            prefs.edit().putBoolean("wizard_" + wizardPlatform
+                    + "_done_" + wizardStepIdx, checked).apply();
+            next.setEnabled(checked);
+        });
+        next.setOnClickListener(v -> {
+            if (last) {
+                prefs.edit().putInt("wizard_" + wizardPlatform + "_step", 0).apply();
+                wizardDialog.dismiss();
+                refreshOauthUi();
+                toast(chatAuthLoggedIn(wizardPlatform)
+                        ? "設定完成，現在可在聊天面板直接發言"
+                        : "引導完成；登入後即可直接發言，免登入複製貼上也可先用");
+            } else {
+                wizardStepIdx++;
+                renderWizardStep();
+            }
+        });
+        for (Button b : new Button[]{prev, close, next}) {
+            b.setMinWidth(0);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            lp.setMarginEnd(dp(8)); lp.topMargin = dp(10); b.setLayoutParams(lp);
+            nav.addView(b);
+        }
+        box.addView(nav);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(C_BG);
+        scroll.addView(box);
+        wizardDialog.setContentView(scroll);
+    }
+
+    // 測試連線：驗證 token 有效與權限（不送訊息、不耗發言配額）。
+    private void testChatAuth(String platform, TextView result, CheckBox doneBox) {
+        result.setText("測試連線中…");
+        new Thread(() -> {
+            String msg;
+            boolean ok = false;
+            try {
+                String token = validAccessToken(platform);
+                if (token == null) {
+                    msg = "尚未登入：先按上方登入按鈕授權，再測試連線。";
+                } else if ("google".equals(platform)) {
+                    String[] r = httpJson("https://oauth2.googleapis.com/tokeninfo"
+                            + "?access_token=" + URLEncoder.encode(token, "UTF-8"),
+                            "GET", null, null, null);
+                    if ("200".equals(r[0])) {
+                        JSONObject o = new JSONObject(r[1]);
+                        boolean scopeOk = o.optString("scope", "")
+                                .contains("youtube.force-ssl");
+                        ok = scopeOk;
+                        msg = scopeOk
+                                ? "✓ 連線成功：Google 登入有效，權限包含送聊天訊息"
+                                        + "（約 " + o.optLong("expires_in", 0)
+                                        + " 秒後過期，App 會自動刷新）。"
+                                : "登入有效但權限缺少送聊天訊息，請重新登入授權。";
+                    } else {
+                        msg = "測試失敗（HTTP " + r[0] + "）：登入可能已過期，"
+                                + "請重新登入。";
+                    }
+                } else {
+                    HttpURLConnection c = open(
+                            "https://id.twitch.tv/oauth2/validate", "GET", 20000);
+                    c.setRequestProperty("Authorization", "OAuth " + token);
+                    String[] r = readHttp(c);
+                    if ("200".equals(r[0])) {
+                        JSONObject o = new JSONObject(r[1]);
+                        ok = true;
+                        msg = "✓ 連線成功：Twitch 登入有效（帳號 "
+                                + o.optString("login", "") + "），可送聊天訊息。";
+                    } else {
+                        msg = "測試失敗（HTTP " + r[0] + "）：登入可能已過期，"
+                                + "請重新登入。";
+                    }
+                }
+            } catch (Exception e) {
+                msg = "測試連線失敗：" + e.getMessage()
+                        + "。確認網路後再試，或重新登入。";
+            }
+            final String fmsg = msg;
+            final boolean fok = ok;
+            ui.post(() -> {
+                result.setText(fmsg);
+                if (fok && doneBox != null) doneBox.setChecked(true);
+                refreshChatAuthStatus();
+            });
+        }, "chat-auth-test").start();
+    }
+
     // Google 登入：loopback + PKCE，系統瀏覽器授權（不用 WebView）
     private void googleLogin() {
         saveOauthSettings();
         String clientId = prefs.getString("googleClientId", "");
         String secret = secureGet("googleClientSecret");
         if (clientId.isEmpty() || secret == null || secret.isEmpty()) {
-            toast("先在進階設定填 Google Client ID 與 Client Secret");
-            if (oauthStatus != null) oauthStatus.setText(
-                    "Google 未設定：填 Client ID＋Secret 後再登入（建立步驟見上方說明）。");
+            toast("尚未設定，開啟逐步引導");
+            openChatAuthWizard("google");
             return;
         }
         String verifier = ChatAuth.newCodeVerifier();
@@ -4042,9 +5235,8 @@ public class MainActivity extends Activity {
         saveOauthSettings();
         String clientId = prefs.getString("twitchClientId", "");
         if (clientId.isEmpty()) {
-            toast("先在進階設定填 Twitch Client ID");
-            if (oauthStatus != null) oauthStatus.setText(
-                    "Twitch 未設定：填 Client ID 後再登入（建立步驟見上方說明）。");
+            toast("尚未設定，開啟逐步引導");
+            openChatAuthWizard("twitch");
             return;
         }
         new Thread(() -> {
@@ -4126,54 +5318,132 @@ public class MainActivity extends Activity {
     }
 
     private void chatSendClicked() {
-        String text = chatSendInput == null ? ""
-                : chatSendInput.getText().toString().trim();
-        if (text.isEmpty()) { toast("先輸入要發送的訊息"); return; }
         String url = currentUrl.isEmpty()
                 ? urlInput.getText().toString().trim() : currentUrl;
         String ytId = LiveChat.youtubeId(url);
         String twCh = ytId == null ? LiveChat.twitchChannel(url) : null;
-        if (ytId == null && twCh == null) {
-            toast("目前連結不是 YouTube／Twitch 直播，無法發言");
+        if (chatKind == LiveChat.KIND_REPLAY) {
+            toast("聊天重播不能發言（直播已結束）");
             return;
         }
+        if (ytId == null && twCh == null) {
+            openChatAuthSetup();
+            return;
+        }
+        // 未設定 Client ID：主要方式是免登入複製貼上（譯好複製＋開官方 App）；
+        // 已設定未登入：引導登入，不等按送出才報錯。
+        String platform = ytId != null ? "google" : "twitch";
+        if (!chatAuthConfigured(platform)) {
+            chatCopyTranslated(true);
+            return;
+        }
+        if (!chatAuthLoggedIn(platform)) {
+            openChatAuthWizard(platform);
+            return;
+        }
+        String text = chatSendInput == null ? ""
+                : chatSendInput.getText().toString().trim();
+        if (text.isEmpty()) { toast("先輸入要發送的訊息"); return; }
+        translateForSend(text, pair -> {
+            if (pair == null) return; // 翻譯失敗已提示
+            if (pair[1] == null) { confirmAndSend(pair[0], ytId, twCh); return; }
+            new AlertDialog.Builder(this)
+                    .setTitle("翻譯預覽（" + LiveChat.langLabel(sourceBase()) + "）")
+                    .setMessage("原文：" + pair[0] + "\n譯文：" + pair[1])
+                    .setPositiveButton("送出譯文",
+                            (d, w) -> confirmAndSend(pair[1], ytId, twCh))
+                    .setNeutralButton("送出原文",
+                            (d, w) -> confirmAndSend(pair[0], ytId, twCh))
+                    .setNegativeButton("取消", null)
+                    .show();
+        });
+    }
+
+    // 發言翻譯共用：勾選先翻譯且直播語言非中文時，中文→直播語言；
+    // 回呼 [原文, 譯文或 null（不需翻譯）]，失敗回呼 null 並已提示。
+    private void translateForSend(String text,
+                                  java.util.function.Consumer<String[]> callback) {
         boolean translateFirst = chatSendTranslateBox != null
                 && chatSendTranslateBox.isChecked();
         String liveLang = sourceBase();
-        if (!translateFirst || "auto".equals(liveLang)
-                || liveLang.startsWith("zh")) {
-            confirmAndSend(text, ytId, twCh);
+        if (!translateFirst || "auto".equals(liveLang) || liveLang.startsWith("zh")) {
+            callback.accept(new String[]{text, null});
             return;
         }
-        // 先翻譯成直播語言（來源語言設定）預覽，確認後送出
-        chatSendBtn.setEnabled(false);
+        if (chatSendBtn != null) chatSendBtn.setEnabled(false);
         String srcMl = mlLang("zh-TW"), tgtMl = mlLang(liveLang);
         Translator tr = Translation.getClient(new TranslatorOptions.Builder()
                 .setSourceLanguage(srcMl).setTargetLanguage(tgtMl).build());
         tr.downloadModelIfNeeded(new DownloadConditions.Builder().build())
                 .addOnSuccessListener(v -> tr.translate(text)
                         .addOnSuccessListener(out -> {
-                            chatSendBtn.setEnabled(true);
-                            new AlertDialog.Builder(this)
-                                    .setTitle("翻譯預覽（"
-                                            + LiveChat.langLabel(liveLang) + "）")
-                                    .setMessage("原文：" + text + "\n譯文：" + out)
-                                    .setPositiveButton("送出譯文",
-                                            (d, w) -> confirmAndSend(out, ytId, twCh))
-                                    .setNeutralButton("送出原文",
-                                            (d, w) -> confirmAndSend(text, ytId, twCh))
-                                    .setNegativeButton("取消", null)
-                                    .show();
+                            if (chatSendBtn != null) chatSendBtn.setEnabled(true);
+                            callback.accept(new String[]{text, out});
                         })
                         .addOnFailureListener(e -> {
-                            chatSendBtn.setEnabled(true);
+                            if (chatSendBtn != null) chatSendBtn.setEnabled(true);
                             toast("翻譯失敗：" + e.getMessage()
-                                    + "（可取消勾選先翻譯，直接送出原文）");
+                                    + "（可取消勾選先翻譯，複製/送出原文）");
+                            callback.accept(null);
                         }))
                 .addOnFailureListener(e -> {
-                    chatSendBtn.setEnabled(true);
+                    if (chatSendBtn != null) chatSendBtn.setEnabled(true);
                     toast("翻譯模型下載失敗：" + e.getMessage());
+                    callback.accept(null);
                 });
+    }
+
+    // 免登入備援：譯好後複製（可同時開啟官方 App 到該直播，貼上送出）。
+    private void chatCopyTranslated(boolean openApp) {
+        String url = currentUrl.isEmpty()
+                ? urlInput.getText().toString().trim() : currentUrl;
+        String ytId = LiveChat.youtubeId(url);
+        String twCh = ytId == null ? LiveChat.twitchChannel(url) : null;
+        if (chatKind == LiveChat.KIND_REPLAY) {
+            toast("聊天重播不能發言（直播已結束）");
+            return;
+        }
+        if (ytId == null && twCh == null) {
+            toast("先貼上 YouTube／Twitch 直播連結");
+            return;
+        }
+        String text = chatSendInput == null ? ""
+                : chatSendInput.getText().toString().trim();
+        if (text.isEmpty()) { toast("先輸入要發送的訊息"); return; }
+        translateForSend(text, pair -> {
+            if (pair == null) return;
+            String out = pair[1] != null ? pair[1] : pair[0];
+            copyToClipboard("聊天譯文", out);
+            toast("已複製" + (pair[1] != null ? "譯文" : "原文") + "：「" + out
+                    + "」" + (openApp
+                            ? "，開啟官方 App 後在聊天室貼上送出"
+                            : "，到官方 App 聊天室貼上送出"));
+            if (openApp) openOfficialApp(ytId, twCh);
+        });
+    }
+
+    // 深連結開啟官方 App 到該直播；App 未安裝/失敗退回瀏覽器。
+    private void openOfficialApp(String ytId, String twCh) {
+        try {
+            Intent intent;
+            if (ytId != null) {
+                intent = new Intent(Intent.ACTION_VIEW,
+                        Uri.parse("vnd.youtube://www.youtube.com/watch?v=" + ytId));
+                intent.setPackage("com.google.android.youtube");
+            } else {
+                intent = new Intent(Intent.ACTION_VIEW,
+                        Uri.parse("twitch://stream/" + twCh));
+                intent.setPackage("tv.twitch.android.app");
+            }
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+        } catch (Exception e) {
+            // 官方 App 未安裝或深連結失敗：退回瀏覽器開啟直播頁
+            openUrl(ytId != null
+                    ? "https://www.youtube.com/watch?v=" + ytId
+                    : "https://www.twitch.tv/" + twCh);
+            toast("找不到官方 App，已改用瀏覽器開啟（譯文已複製，貼上送出）");
+        }
     }
 
     private void confirmAndSend(String text, String ytId, String twCh) {
@@ -4199,9 +5469,9 @@ public class MainActivity extends Activity {
 
     private String sendYouTubeChat(String videoId, String text) throws Exception {
         if (prefs.getString("googleClientId", "").isEmpty())
-            return "尚未設定 Google Client ID（進階設定），不能登入發言";
+            return "尚未設定 Google 登入發言（按發言框旁「設定登入發言」逐步引導）";
         String token = validAccessToken("google");
-        if (token == null) return "尚未登入 Google/YouTube（進階設定登入後再送）";
+        if (token == null) return "尚未登入 Google/YouTube（按「登入 Google／YouTube 發言」登入後再送）";
         String[] v = httpJson("https://www.googleapis.com/youtube/v3/videos"
                 + "?part=liveStreamingDetails&id=" + videoId, "GET", null, token, null);
         if (!"200".equals(v[0]))
@@ -4222,7 +5492,7 @@ public class MainActivity extends Activity {
     private String sendTwitchChat(String channel, String text) throws Exception {
         String clientId = prefs.getString("twitchClientId", "");
         if (clientId.isEmpty())
-            return "尚未設定 Twitch Client ID（進階設定），不能登入發言";
+            return "尚未設定 Twitch 登入發言（按發言框旁「設定登入發言」逐步引導）";
         String token = validAccessToken("twitch");
         if (token == null) return "尚未登入 Twitch（進階設定登入後再送）";
         String[] me = httpJson("https://api.twitch.tv/helix/users",
@@ -4329,11 +5599,14 @@ public class MainActivity extends Activity {
     // ---------- 共用聊天管線 ----------
     private void chatOnMessage(LiveChat.Msg m) {
         if (m == null || m.text == null || m.text.trim().isEmpty()) return;
+        boolean replay = chatKind == LiveChat.KIND_REPLAY && m.videoOffsetMs >= 0;
         long now = System.currentTimeMillis();
-        synchronized (chatRateWindow) { chatRateWindow.addLast(now); }
+        if (!replay) synchronized (chatRateWindow) { chatRateWindow.addLast(now); }
         chatReceived++;
         chatSeenCounter++;
-        if (chatPaused) { chatDropped++; chatRefreshStatus(); return; }
+        // 直播暫停期間訊息不顯示（計丟棄）；重播暫停只是暫停跟隨，
+        // 訊息保留在緩衝、繼續後依進度補顯示，不丟棄。
+        if (chatPaused && !replay) { chatDropped++; chatRefreshStatus(); return; }
         // 去重：id 優先，否則作者+時間+內容
         String dedupKey = !m.id.isEmpty() ? "id:" + m.id
                 : m.author + "|" + m.timestampMs + "|" + m.text;
@@ -4349,18 +5622,29 @@ public class MainActivity extends Activity {
         String norm = LiveChat.normalizeRepeat(m.text);
         if (!m.priority && norm.length() >= 1) {
             ChatRow prev = chatRepeatRows.get(norm);
-            if (prev != null && now - prev.lastAt < 60000 && prev.view != null
+            boolean withinWindow = replay
+                    ? prev != null && prev.lastOffsetMs >= 0
+                            && m.videoOffsetMs - prev.lastOffsetMs < 60000
+                    : prev != null && now - prev.lastAt < 60000;
+            if (withinWindow && prev.view != null
                     && prev.view.getParent() != null) {
                 prev.repeat++;
                 prev.lastAt = now;
+                prev.lastOffsetMs = m.videoOffsetMs;
                 ui.post(() -> renderChatRow(prev));
                 chatRefreshStatus();
                 return;
             }
         }
         // 熱門抽樣：>40 則/分鐘只顯示/翻譯抽樣（優先訊息永遠保留）；
-        // 「全翻」模式不抽樣。冷門台全翻。
-        int rate = chatRatePerMin();
+        // 「全翻」模式不抽樣。冷門台全翻。重播以影片時間軸密度計算，
+        // 整頁載入的到達速度不誤判刷屏。
+        int rate;
+        if (replay) {
+            synchronized (replayMsgs) {
+                rate = LiveChat.densityPerMinute(replayMsgs, m.videoOffsetMs);
+            }
+        } else rate = chatRatePerMin();
         if (!m.priority && chatMode() != 1 && rate > 40) {
             int keepEvery = (int) Math.ceil(rate / 40.0);
             if (chatSeenCounter % keepEvery != 0) {
@@ -4372,6 +5656,7 @@ public class MainActivity extends Activity {
         ChatRow row = new ChatRow();
         row.msg = m;
         row.lastAt = now;
+        row.lastOffsetMs = m.videoOffsetMs;
         row.detected = LiveChat.detectLang(m.text);
         if (!norm.isEmpty()) chatRepeatRows.put(norm, row);
         ui.post(() -> addChatRowView(row));
@@ -4381,44 +5666,101 @@ public class MainActivity extends Activity {
 
     private void addChatRowView(ChatRow row) {
         if (chatList == null) return;
+        if (chatEmptyView != null && chatEmptyView.getParent() == chatList)
+            chatList.removeView(chatEmptyView);
         TextView tv = new TextView(this);
-        tv.setTextSize(14); tv.setTextColor(C_TEXT);
+        tv.setTextSize(chatFontSize); tv.setTextColor(C_TEXT);
         tv.setLineSpacing(0, 1.25f);
-        tv.setPadding(dp(8), dp(6), dp(8), dp(6));
-        tv.setBackground(rounded(C_CARD, 10, 0, 0));
+        tv.setPadding(dp(10), dp(7), dp(10), dp(7));
+        // 重要訊息（Super Chat/會員/版主/置頂）暖色底＋亮色邊框區分
+        tv.setBackground(row.msg.priority
+                ? rounded(0xFF33270F, 10, 0xFFF59E0B, 1)
+                : rounded(C_CARD, 10, 0, 0));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.topMargin = dp(6);
         tv.setLayoutParams(lp);
         tv.setTag(row);
+        tv.setOnClickListener(v -> {
+            if (row.failed) {
+                row.failed = false; row.note = "";
+                renderChatRow(row);
+                decideChatTranslation(row);
+            }
+        });
         row.view = tv;
         chatList.addView(tv);
-        while (chatList.getChildCount() > 80) chatList.removeViewAt(0);
+        int cap = chatKind == LiveChat.KIND_REPLAY && !replayFollowMode ? 300 : 100;
+        while (chatRowCount() > cap) {
+            for (int i = 0; i < chatList.getChildCount(); i++) {
+                if (chatList.getChildAt(i).getTag() instanceof ChatRow) {
+                    chatList.removeViewAt(i); break;
+                }
+            }
+        }
         renderChatRow(row);
-        if (!chatPaused && chatScroll != null)
+        updateChatPanelHeight();
+        if (chatFollowingScroll && chatScroll != null) {
             chatScroll.post(() -> chatScroll.fullScroll(View.FOCUS_DOWN));
+        } else if (chatBackLatestBtn != null) {
+            chatNewWhileAway++;
+            chatBackLatestBtn.setText("↓ 回最新（" + chatNewWhileAway + " 則新訊息）");
+            chatBackLatestBtn.setVisibility(View.VISIBLE);
+        }
     }
 
     private void renderChatRow(ChatRow row) {
         if (row.view == null) return;
-        StringBuilder sb = new StringBuilder();
-        if (!row.msg.badge.isEmpty()) sb.append("⭐[").append(row.msg.badge).append("] ");
-        sb.append(row.msg.author.isEmpty() ? "（匿名）" : row.msg.author);
-        if (row.repeat > 1) sb.append(" ×").append(row.repeat);
-        boolean onlyTr = chatOnlyTrBox != null && chatOnlyTrBox.isChecked();
-        if (onlyTr && row.translated != null) {
-            sb.append("\n[").append(LiveChat.langLabel(row.detected)).append("] ")
-                    .append(row.translated);
-        } else {
-            sb.append("\n").append(row.msg.text);
-            if (row.translated != null) {
-                sb.append("\n[").append(LiveChat.langLabel(row.detected)).append("] ")
-                        .append(row.translated);
-            } else if (!row.note.isEmpty()) {
-                sb.append("\n（").append(row.note).append("）");
-            }
+        // 層次：作者列（小字、作者藍/重要標籤橘、時間灰）→原文→譯文（粗體亮綠）
+        SpannableStringBuilder sb = new SpannableStringBuilder();
+        StringBuilder head = new StringBuilder();
+        if (!row.msg.badge.isEmpty())
+            head.append("⭐[").append(row.msg.badge).append("] ");
+        head.append(row.msg.author.isEmpty() ? "（匿名）" : row.msg.author);
+        if (row.repeat > 1) head.append(" ×").append(row.repeat);
+        if (row.msg.videoOffsetMs >= 0) {
+            head.append("  [").append(LiveChat.formatVideoTime(row.msg.videoOffsetMs))
+                    .append("]");
+        } else if (row.msg.timestampMs > 0) {
+            head.append("  ").append(new java.text.SimpleDateFormat(
+                    "HH:mm", Locale.TAIWAN).format(new java.util.Date(row.msg.timestampMs)));
         }
-        row.view.setText(sb.toString());
+        int headStart = sb.length();
+        sb.append(head);
+        sb.setSpan(new StyleSpan(Typeface.BOLD), headStart, sb.length(),
+                Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+        sb.setSpan(new RelativeSizeSpan(0.88f), headStart, sb.length(),
+                Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+        sb.setSpan(new ForegroundColorSpan(row.msg.priority ? 0xFFFBBF24 : 0xFF7DD3FC),
+                headStart, sb.length(), Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+        boolean onlyTr = chatOnlyTrBox != null && chatOnlyTrBox.isChecked();
+        if (!(onlyTr && row.translated != null)) {
+            sb.append("\n").append(row.msg.text);
+        }
+        if (row.translated != null) {
+            sb.append("\n");
+            int labelStart = sb.length();
+            sb.append("[").append(LiveChat.langLabel(row.detected)).append("→譯] ");
+            sb.setSpan(new RelativeSizeSpan(0.82f), labelStart, sb.length(),
+                    Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+            sb.setSpan(new ForegroundColorSpan(C_MUTED), labelStart, sb.length(),
+                    Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+            int trStart = sb.length();
+            sb.append(row.translated);
+            sb.setSpan(new StyleSpan(Typeface.BOLD), trStart, sb.length(),
+                    Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+            sb.setSpan(new ForegroundColorSpan(0xFFA7F3D0), trStart, sb.length(),
+                    Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+        } else if (!row.note.isEmpty()) {
+            sb.append("\n");
+            int noteStart = sb.length();
+            sb.append("（").append(row.note).append("）");
+            sb.setSpan(new RelativeSizeSpan(0.85f), noteStart, sb.length(),
+                    Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+            sb.setSpan(new ForegroundColorSpan(C_MUTED), noteStart, sb.length(),
+                    Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        row.view.setText(sb);
     }
 
     private void decideChatTranslation(ChatRow row) {
@@ -4457,6 +5799,9 @@ public class MainActivity extends Activity {
             ui.post(() -> renderChatRow(row));
             return;
         }
+        row.translating = true;
+        row.note = "翻譯中…";
+        ui.post(() -> renderChatRow(row));
         synchronized (chatPending) {
             chatPending.addLast(row);
             // 佇列上限：丟最舊的非優先訊息並計數，優先永遠保留
@@ -4465,7 +5810,9 @@ public class MainActivity extends Activity {
                 for (ChatRow r : chatPending) if (!r.msg.priority) { drop = r; break; }
                 if (drop == null) break;
                 chatPending.remove(drop);
-                drop.note = "熱門抽樣未翻";
+                drop.translating = false;
+                drop.failed = true;
+                drop.note = "熱門抽樣未翻，點這則訊息可翻譯";
                 chatDropped++;
                 final ChatRow d = drop;
                 ui.post(() -> renderChatRow(d));
@@ -4633,6 +5980,7 @@ public class MainActivity extends Activity {
             if (chatModelReady.contains(pair)) { doIt.run(); return; }
         }
         // 模型未下載：先顯示原文，下載完成後補翻（不卡其他訊息）
+        row.translating = true;
         row.note = "語言模型下載中，稍後補翻";
         ui.post(() -> renderChatRow(row));
         synchronized (chatModelDownloading) {
@@ -4672,6 +6020,8 @@ public class MainActivity extends Activity {
         }
         row.translated = out;
         row.note = "";
+        row.translating = false;
+        row.failed = false;
         chatTranslated++;
         String cacheKey = row.detected + "|" + targetLang() + "|"
                 + LiveChat.normalizeRepeat(row.msg.text);
@@ -4687,7 +6037,9 @@ public class MainActivity extends Activity {
     }
 
     private void failChatTranslation(ChatRow row, String note) {
-        row.note = note;
+        row.translating = false;
+        row.failed = true;
+        row.note = note + "，點這則訊息重試";
         ui.post(() -> renderChatRow(row));
         chatRefreshStatus();
     }
@@ -4701,6 +6053,7 @@ public class MainActivity extends Activity {
         chatOnUrl(url); // v1.6.9 自動辨識平台連公開聊天（免登入免金鑰）
         updateReadyInfo();
         String ytId = youtubeId(url);
+        playingYtId = ytId;
         if (url.contains(".m3u8")) {
             web.setVisibility(View.GONE); video.setVisibility(View.VISIBLE);
             video.setVideoURI(Uri.parse(url));

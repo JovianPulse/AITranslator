@@ -7,13 +7,12 @@ android {
         applicationId "com.ailivetranslate.app"
         minSdk 26
         targetSdk 33
-        versionCode 31
-        versionName "1.6.11"
-        // v1.6.11 起分 ABI 打包（使用者選定分開，取代 v1.6.10 通用單包
-        // 98,551,358 bytes）：四個 APK 各只含對應 ABI .so。三組原生依賴
+        versionCode 32
+        versionName "1.6.12"
+        // v1.6.11 起分 ABI 打包：四個 APK 各只含對應 ABI .so。三組原生依賴
         // （ML Kit translate/OCR、sherpa-onnx）皆提供四種 ABI（v1.6.10 已解包驗證）。
-        // versionCode 以 splits 偏移區分：arm64-v8a 311、armeabi-v7a 312、
-        // x86_64 313、x86 314（皆 > v1.6.10 的 30）。
+        // v1.6.12 versionCode：arm64-v8a 321、armeabi-v7a 322、
+        // x86_64 323、x86 324（皆 > v1.6.11 的 311-314）。
     }
     splits {
         abi {
@@ -23,9 +22,9 @@ android {
             universalApk false
         }
     }
-    // 各 ABI versionCode 偏移（可辨識且大於 v1.6.10 的 30）
-    def abiVersionCodes = ["arm64-v8a": 311, "armeabi-v7a": 312,
-                           "x86_64": 313, "x86": 314]
+    // 各 ABI versionCode（可辨識且大於上一版）
+    def abiVersionCodes = ["arm64-v8a": 321, "armeabi-v7a": 322,
+                           "x86_64": 323, "x86": 324]
     applicationVariants.all { variant ->
         variant.outputs.each { output ->
             def abi = output.getFilter(com.android.build.OutputFile.ABI)

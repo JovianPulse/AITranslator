@@ -23,6 +23,7 @@ public final class LiveChat {
         public long timestampMs = 0;
         public boolean priority = false;   // Super Chat／會員／版主／置頂，永遠翻譯、不抽樣丟棄
         public String badge = "";          // 顯示標籤，如「Super Chat NT$75」「版主」「會員」「置頂」
+        public long videoOffsetMs = -1;    // 聊天重播：訊息在影片中的時間點（毫秒）；-1＝非重播
         public Msg() {}
         public Msg(String id, String author, String text) {
             this.id = id; this.author = author; this.text = text;
@@ -34,6 +35,30 @@ public final class LiveChat {
         public boolean isReplay = false;
         public boolean hasRenderer = false;
         public java.util.List<Msg> initialActions = new ArrayList<>();
+    }
+
+    // v1.6.12 三種狀態（狀態列明示，不再把重播/一般影片都寫成等待中）：
+    // 直播中聊天、直播存檔聊天重播、一般影片無聊天室。
+    public static final int KIND_UNKNOWN = 0;
+    public static final int KIND_LIVE = 1;
+    public static final int KIND_REPLAY = 2;
+    public static final int KIND_NONE = 3;
+    public static final int KIND_TWITCH = 4;
+
+    public static int classify(YtInfo info) {
+        if (info == null || !info.hasRenderer || info.continuation == null
+                || info.continuation.isEmpty()) return KIND_NONE;
+        return info.isReplay ? KIND_REPLAY : KIND_LIVE;
+    }
+
+    public static String kindLabel(int kind) {
+        switch (kind) {
+            case KIND_LIVE: return "直播中聊天";
+            case KIND_REPLAY: return "直播存檔・聊天重播";
+            case KIND_NONE: return "此影片沒有聊天室";
+            case KIND_TWITCH: return "Twitch 直播聊天";
+            default: return "聊天狀態確認中";
+        }
     }
 
     // ---------- 連結辨識 ----------
@@ -123,9 +148,41 @@ public final class LiveChat {
     }
 
     // get_live_chat 回應的下一段 continuation 與建議輪詢間隔（毫秒，0＝未知）。
+    // v1.6.12：依類型挑選，避免重播回應誤拿 playerSeekContinuationData 當下一頁。
     public static String nextContinuation(JSONObject resp) {
+        String c = typedContinuation(resp, "invalidationContinuationData");
+        if (c == null) c = typedContinuation(resp, "liveChatReplayContinuationData");
+        if (c == null) c = typedContinuation(resp, "reloadContinuationData");
+        if (c == null) {
+            JSONObject cc = liveChatContinuation(resp);
+            c = cc == null ? null : firstContinuation(cc.optJSONArray("continuations"));
+        }
+        return c;
+    }
+
+    // 聊天重播逐頁載入的下一段 continuation（liveChatReplayContinuationData）。
+    public static String replayNextContinuation(JSONObject resp) {
+        return typedContinuation(resp, "liveChatReplayContinuationData");
+    }
+
+    // 聊天重播 seek 用的 continuation（playerSeekContinuationData），
+    // 搭配 currentPlayerState.playerOffsetMs 跳到指定影片時間附近。
+    public static String replaySeekContinuation(JSONObject resp) {
+        return typedContinuation(resp, "playerSeekContinuationData");
+    }
+
+    public static String typedContinuation(JSONObject resp, String type) {
         JSONObject cc = liveChatContinuation(resp);
-        return cc == null ? null : firstContinuation(cc.optJSONArray("continuations"));
+        if (cc == null) return null;
+        JSONArray conts = cc.optJSONArray("continuations");
+        if (conts == null) return null;
+        for (int i = 0; i < conts.length(); i++) {
+            JSONObject c = conts.optJSONObject(i);
+            JSONObject v = c == null ? null : c.optJSONObject(type);
+            if (v != null && !v.optString("continuation", "").isEmpty())
+                return v.optString("continuation");
+        }
+        return null;
     }
 
     public static long nextTimeoutMs(JSONObject resp) {
@@ -180,7 +237,15 @@ public final class LiveChat {
             JSONObject replay = a.optJSONObject("replayChatItemAction");
             if (replay != null) {
                 JSONArray inner = replay.optJSONArray("actions");
-                if (inner != null) out.addAll(parseActionsArray(inner));
+                if (inner != null) {
+                    // v1.6.12：videoOffsetTimeMsec 是訊息在影片中的時間點，
+                    // 跟隨播放進度顯示/seek 對齊都靠它（真連線驗證欄位為字串）。
+                    long offset = parseOffsetMs(replay.opt("videoOffsetTimeMsec"));
+                    for (Msg m : parseActionsArray(inner)) {
+                        if (m.videoOffsetMs < 0) m.videoOffsetMs = offset;
+                        out.add(m);
+                    }
+                }
                 continue;
             }
             JSONObject replace = a.optJSONObject("replaceChatItemAction");
@@ -252,7 +317,80 @@ public final class LiveChat {
             m.timestampMs = usecToMs(member.optString("timestampUsec", ""));
             return m.author.isEmpty() ? null : m;
         }
+        // v1.6.12 真連線重播常見：會員贈禮公告（購買/領取），屬重要訊息。
+        JSONObject gift = item.optJSONObject(
+                "liveChatSponsorshipsGiftPurchaseAnnouncementRenderer");
+        if (gift != null) {
+            JSONObject header = gift.optJSONObject("header");
+            JSONObject hr = header == null ? null
+                    : header.optJSONObject("liveChatSponsorshipsHeaderRenderer");
+            m = new Msg();
+            m.id = gift.optString("id", "");
+            m.author = hr == null ? "" : simpleText(hr.optJSONObject("authorName"));
+            m.text = hr == null ? "" : runsToText(hr.optJSONObject("primaryText") == null
+                    ? null : hr.optJSONObject("primaryText").optJSONArray("runs"));
+            if (m.text.trim().isEmpty()) m.text = "（贈送會員）";
+            m.priority = true;
+            m.badge = "會員贈禮";
+            m.timestampMs = usecToMs(gift.optString("timestampUsec", ""));
+            return m.author.isEmpty() ? null : m;
+        }
+        JSONObject redeem = item.optJSONObject(
+                "liveChatSponsorshipsGiftRedemptionAnnouncementRenderer");
+        if (redeem != null) {
+            m = new Msg();
+            m.id = redeem.optString("id", "");
+            m.author = simpleText(redeem.optJSONObject("authorName"));
+            JSONObject msgObj = redeem.optJSONObject("message");
+            m.text = runsToText(msgObj == null ? null : msgObj.optJSONArray("runs"));
+            if (m.text.trim().isEmpty()) m.text = "（領取贈送會員）";
+            m.priority = true;
+            m.badge = "會員贈禮";
+            m.timestampMs = usecToMs(redeem.optString("timestampUsec", ""));
+            return m.author.isEmpty() ? null : m;
+        }
         return null;
+    }
+
+    static long parseOffsetMs(Object v) {
+        if (v instanceof Number) return ((Number) v).longValue();
+        try { return Long.parseLong(String.valueOf(v).trim()); }
+        catch (Exception e) { return -1; }
+    }
+
+    // ---------- 聊天重播對齊（純邏輯，單元測試覆蓋） ----------
+    // 影片時間戳顯示：59:59 以內 mm:ss，超過 h:mm:ss。
+    public static String formatVideoTime(long ms) {
+        if (ms < 0) ms = 0;
+        long sec = ms / 1000;
+        long h = sec / 3600, m = (sec % 3600) / 60, s = sec % 60;
+        if (h > 0) return String.format(Locale.ROOT, "%d:%02d:%02d", h, m, s);
+        return String.format(Locale.ROOT, "%d:%02d", m, s);
+    }
+
+    // 已依 videoOffsetMs 排序的清單中，offset <= timeMs 的訊息數（upper bound）。
+    public static int countUpToOffset(List<Msg> sorted, long timeMs) {
+        int lo = 0, hi = sorted == null ? 0 : sorted.size();
+        while (lo < hi) {
+            int mid = (lo + hi) / 2;
+            long off = sorted.get(mid).videoOffsetMs;
+            if (off >= 0 && off <= timeMs) lo = mid + 1; else hi = mid;
+        }
+        return lo;
+    }
+
+    // 播放進度跳動判定：與上次時間差超過門檻視為 seek（暫停/緩衝不算，
+    // 因為暫停時時間不動、正常播放每秒約前進 1 秒）。
+    public static boolean isSeekJump(long prevMs, long nowMs) {
+        return prevMs >= 0 && nowMs >= 0 && Math.abs(nowMs - prevMs) > 10000;
+    }
+
+    // 重播抽樣密度：以訊息在影片時間軸前 60 秒內的則數計算，
+    // 不以載入當下的到達速度計算（整頁載入不應被誤判熱門刷屏）。
+    public static int densityPerMinute(List<Msg> sorted, long offsetMs) {
+        if (sorted == null || offsetMs < 0) return 0;
+        return countUpToOffset(sorted, offsetMs)
+                - countUpToOffset(sorted, offsetMs - 60001);
     }
 
     private static Msg parseYtRenderer(JSONObject r) {

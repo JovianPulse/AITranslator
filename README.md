@@ -7,7 +7,7 @@
 
 | 版本 | 目錄 | 狀態 |
 |---|---|---|
-| Android App | `apps/android/` | v1.6.11：分 ABI 四包（arm64-v8a 一般手機／armeabi-v7a 舊 32 位元／x86_64・x86 模擬器，取代 v1.6.10 通用單包 98,551,358 bytes）＋修 YouTube 聊天讀不到（貼連結自動連、分享格式、雙路徑重試、狀態診斷）＋登入發聊天訊息（Google/Twitch 官方 OAuth，自建 Client ID）；v1.6.10：通用版 APK；v1.6.9：YouTube＋Twitch 公開直播聊天室翻譯（免登入免金鑰，見下方專節）；v1.6.8：對話／語音／畫面・截圖・文字翻譯不用直播連結（進入不顯示連結欄位／播放器／貼連結步驟，語音啟動不再被「先貼上直播連結」擋下）；v1.6.7：本地/雲端模型設定優化（供應商範本、辨識/翻譯/OCR 分開模型、GET /models 清單、逾時/重試/溫度/串流、備援順序、分項連線測試、用量估算、設定匯出入不含金鑰、恢復預設）＋四大功能入口（影片即時翻譯→對話翻譯→語音翻譯→畫面・截圖・文字翻譯 OCR）＋直觀三步流程（貼連結→開始翻譯→看字幕）、推薦模型一鍵下載、進階設定收合；三模式（內部音訊／麥克風／本地後端串流）＋CPU ONNX 辨識（SenseVoice 預設・Moonshine Base JA・Streaming Zipformer 八語）＋ML Kit 翻譯＋硬體檢測建議 |
+| Android App | `apps/android/` | v1.6.12：聊天重播（已結束直播/首播存檔跟隨播放進度或全部載入瀏覽）＋聊天介面改善＋字幕預覽重疊修正＋發言三條路（免登入複製貼上為主要方式、自建 Client ID 登入逐步引導精靈）；v1.6.11：分 ABI 四包（arm64-v8a 一般手機／armeabi-v7a 舊 32 位元／x86_64・x86 模擬器，取代 v1.6.10 通用單包 98,551,358 bytes）＋修 YouTube 聊天讀不到（貼連結自動連、分享格式、雙路徑重試、狀態診斷）＋登入發聊天訊息（Google/Twitch 官方 OAuth，自建 Client ID）；v1.6.10：通用版 APK；v1.6.9：YouTube＋Twitch 公開直播聊天室翻譯（免登入免金鑰，見下方專節）；v1.6.8：對話／語音／畫面・截圖・文字翻譯不用直播連結（進入不顯示連結欄位／播放器／貼連結步驟，語音啟動不再被「先貼上直播連結」擋下）；v1.6.7：本地/雲端模型設定優化（供應商範本、辨識/翻譯/OCR 分開模型、GET /models 清單、逾時/重試/溫度/串流、備援順序、分項連線測試、用量估算、設定匯出入不含金鑰、恢復預設）＋四大功能入口（影片即時翻譯→對話翻譯→語音翻譯→畫面・截圖・文字翻譯 OCR）＋直觀三步流程（貼連結→開始翻譯→看字幕）、推薦模型一鍵下載、進階設定收合；三模式（內部音訊／麥克風／本地後端串流）＋CPU ONNX 辨識（SenseVoice 預設・Moonshine Base JA・Streaming Zipformer 八語）＋ML Kit 翻譯＋硬體檢測建議 |
 | Windows 本地版 | `apps/windows/` | v1.6.0：YouTube＋Twitch 公開直播聊天室翻譯；v1.5.0 四入口、本地/雲端模型設定、yt-dlp/ffmpeg 抓串流 |
 | 瀏覽器插件 | `apps/extension/` | v0.4.0：YouTube＋Twitch 公開直播聊天室翻譯；頁面字幕/captureStream 切塊送後端；本地/雲端模型設定優化（XPI 未簽章） |
 | Muse 空間版 | `apps/space/` | 待上傳：規格與匯出（沙盒無法擷取嵌入播放器音訊） |
@@ -22,6 +22,87 @@
 ```bash
 cd apps/android && ./gradlew assembleRelease
 ```
+
+## Android 聊天重播、介面改善與發言三條路（v1.6.12）
+
+真機回報非直播影片未顯示 YouTube 聊天、已結束直播只顯示「只剩聊天重播」
+叫使用者換直播。本版支援聊天重播並改善聊天介面：
+
+- **三種狀態明示**：狀態列與面板標題分清「直播中聊天」「直播存檔・
+  聊天重播」「此影片沒有聊天室」（一般影片不顯示等待/0 則誤導，
+  面板自動縮小只顯示說明，可收合不佔版面）。
+- **聊天重播真的載入**：已結束直播/首播存檔走 Innertube
+  `live_chat/get_live_chat_replay` continuation 逐頁載入，
+  `replayChatItemAction` 的 `videoOffsetTimeMsec` 對齊影片時間。
+  預設「跟隨播放進度」：訊息依播放器 currentTime 同步出現，
+  seek 跳到對應位置（已載入範圍外用 playerSeek continuation 跳抓）；
+  尚未播放時先顯示開頭訊息不空白。也可切「全部載入瀏覽」逐頁載入
+  捲動看（底部按鈕載入更多）。翻譯沿用智慧預設：已是目標語言只顯示
+  原文、刷屏合併 ×N、熱門以影片時間軸密度抽樣並顯示丟棄數、
+  Super Chat/會員/版主/置頂優先、雙行或只看譯文。
+- **聊天介面**：作者/時間（直播時鐘或重播影片時間戳）/原文/譯文
+  層次分明，語系標籤小字，重要訊息暖色底＋邊框區分；預設自動跟隨
+  最新，上滑看舊訊息暫停跟隨並出現「回最新（N 則新訊息）」；
+  暫停/繼續、只看譯文、聊天字體大小、面板高度（小/中/大）與收合；
+  控制列分組，翻譯模式/語系/字體/高度收進「聊天顯示設定」，
+  手機寬度不擠、觸控目標 ≥48dp。翻譯中先顯示原文＋「翻譯中…」，
+  譯文到達再補；失敗點該則訊息重試。無訊息不留大片空白黑框。
+  全螢幕明示聊天不在全螢幕內（字幕跟著放大），退出全螢幕看聊天。
+- **字幕預覽重疊截斷修正**：舞台高度依螢幕寬 16:9（舊固定 240dp
+  留黑邊）、預覽文案縮短、字體越大字幕行數與字數上限越少、
+  上方字幕避開全螢幕按鈕、退出全螢幕還原字幕上/下位置。
+
+### 發言三條路
+
+1. **免登入複製貼上（未設定時主要方式）**：輸入中文（可勾先翻譯成
+   直播語言）→「複製譯文」或「複製並開啟官方 App」（深連結開該直播：
+   YouTube `vnd.youtube://…watch?v=<id>`、Twitch `twitch://stream/<頻道>`，
+   官方 App 未安裝/失敗退回瀏覽器）→在官方 App 聊天室貼上送出。
+   未設定 Client ID 時主按鈕就是「複製並開啟 App」。
+2. **自建 Client ID 登入直接發言（進階）**：免費做一次，App 內有
+   逐步引導精靈（發言框旁「進階：設定登入直接發言」或進階設定區），
+   Google 與 Twitch 分開，一步一畫面、白話、每步有開啟主控台按鈕與
+   要填的值一鍵複製、完成打勾、中途關閉下次接續，最後登入＋測試連線。
+   不內建共用 Client ID（會被濫用/配額共用/可能被封鎖），
+   未設定不假裝已登入。步驟概要見下。
+3. **電腦插件頁面發言**：瀏覽器插件在 YouTube/Twitch 頁面發言。
+
+#### 引導精靈步驟（Google／YouTube，7 步，約 5～10 分鐘）
+
+| 步 | 做什麼 | 要填的值（精靈內一鍵複製） |
+|---|---|---|
+| 1 | 先講清楚為什麼要自己設定（免費、不用信用卡） | — |
+| 2 | Google Cloud Console 建立專案 | 專案名稱 `AITranslator Chat` |
+| 3 | 啟用 YouTube Data API v3 | — |
+| 4 | OAuth 同意畫面：外部、填名稱/信箱、**加入自己為測試使用者** | 應用程式名稱 `愛翻譯聊天發言`；scope 核對 `https://www.googleapis.com/auth/youtube.force-ssl` |
+| 5 | 憑證→建立 OAuth 用戶端 ID，類型選**桌面應用程式** | 用戶端名稱 `愛翻譯聊天發言`；redirect 核對 `http://127.0.0.1:8765/oauth2callback`（桌面類型不用填） |
+| 6 | Client ID＋Secret 貼回精靈欄位儲存（Secret 加密保存遮罩） | ID 以 `.apps.googleusercontent.com` 結尾 |
+| 7 | 登入（瀏覽器授權）＋測試連線（tokeninfo 驗權限，不耗發言配額） | — |
+
+#### 引導精靈步驟（Twitch，5 步，約 3 分鐘）
+
+| 步 | 做什麼 | 要填的值（精靈內一鍵複製） |
+|---|---|---|
+| 1 | 先講清楚為什麼要自己設定（免費、免 secret） | — |
+| 2 | dev.twitch.tv/console 註冊應用程式 | 名稱 `愛翻譯聊天發言`（被占用加數字）；OAuth 重新導向 URL `http://localhost`；類別 Chat Bot |
+| 3 | 複製 Client ID（不產生 secret） | scope 核對 `user:write:chat` |
+| 4 | Client ID 貼回精靈欄位儲存 | 約 30 個英數字 |
+| 5 | 登入（device code 到 twitch.tv/activate）＋測試連線（validate 驗登入） | — |
+
+真連線驗證（2026-12-20 沙盒以 App 相同 headers/body 請求）：
+直播中 Al Jazeera English（`gCNeDWCI0vo`）get_live_chat 77 則、
+三立新聞 24 小時直播（`yeYC0mbSIOo`）77 則；已結束歌回存檔
+（`tS-wyFWtbd0`，isReplay=true）get_live_chat_replay 首頁 58 actions
+（offset 0～953 秒）、逐頁 offset 遞增、playerSeek 跳 60 分鐘
+回傳 offset 40～74 分鐘窗；一般影片（`dQw4w9WgXcQ`）無
+liveChatRenderer 判無聊天室。單元測試覆蓋 replay 解析/offset、
+三狀態判定、seek 對齊。紅米真機手感（跟隨/seek/鍵盤/深連結）待實測。
+
+分 ABI 四包：一般手機選 **arm64-v8a**（含紅米 Note 10 5G）、
+舊 32 位元選 **armeabi-v7a**、模擬器選 **x86_64**（舊模擬器 x86）。
+資產命名 `AITranslator-android-v1.6.12-<abi>.apk`，versionCode
+321／322／323／324。debug 簽章測試版（prerelease），
+安裝前先解除安裝舊版，設定與已下載模型會重設。
 
 ## Android 聊天室翻譯與登入發言（v1.6.11）
 
@@ -56,8 +137,8 @@ WebView 登入，憑證需自建（免費），填在進階設定「聊天登入
 分 ABI 下載（v1.6.11 起，不再發通用單包）：一般手機選 **arm64-v8a**
 （含紅米 Note 10 5G）、舊 32 位元手機選 **armeabi-v7a**、電腦模擬器選
 **x86_64**（舊模擬器 x86）。資產命名
-`AITranslator-android-v1.6.11-<abi>.apk`，versionCode 分別為
-311／312／313／314，CI 解包驗證每包只含對應 ABI 的 .so。
+`AITranslator-android-v<版本>-<abi>.apk`（v1.6.12 為
+321／322／323／324），CI 解包驗證每包只含對應 ABI 的 .so。
 
 ## Android 聊天室翻譯（v1.6.9）
 
@@ -70,9 +151,10 @@ WebView 登入，憑證需自建（免費），填在進階設定「聊天登入
 - **Twitch**：匿名 IRC 唯讀（TLS 連 `irc.chat.twitch.tv:6697`，
   `justinfan`＋隨機數，處理 PING/PONG、JOIN、PRIVMSG 與 tags 徽章），
   頻道名由 `twitch.tv/<channel>` 連結取得。
-- 公開聊天免登入、免金鑰。會員限定／私人／聊天已關閉／已結束直播
-  讀不到，面板會白話說明原因與下一步；不繞過登入／地區／年齡限制，
-  不產生假訊息。HLS／其他網站沒有公開聊天室，面板會明示不支援。
+- 公開聊天免登入、免金鑰。會員限定／私人／聊天已關閉讀不到，
+  面板會白話說明原因與下一步；不繞過登入／地區／年齡限制，
+  不產生假訊息。已結束直播/首播存檔 v1.6.12 起支援聊天重播
+  （見上方專節）。HLS／其他網站沒有公開聊天室，面板會明示不支援。
 - 四版統一預設：每則先偵測語系，已是目標語言（預設繁體中文）只顯示
   原文、其他語系才翻（簡體中文轉繁體）；設定可改「全翻（熱門也不
   抽樣）」或「只翻選定語系」。純表情／純連結／純數字／重複刷屏不送
@@ -98,7 +180,7 @@ fixture 單元測試（`LiveChatTest`，Actions 建置時執行）驗證解析�
 均待紅米 Note 10 5G 實測，不要宣稱已驗證。
 
 簽章維持 debug 簽章測試版（prerelease，非正式版）：正式 keystore
-尚未產生，安裝 v1.6.9 前請先解除安裝舊版，設定與已下載模型會重設。
+尚未產生，安裝測試版前請先解除安裝舊版，設定與已下載模型會重設。
 
 ## Android 模式與辨識引擎（v1.6.3）
 
@@ -171,7 +253,7 @@ v1.6.10 已解包驗證）。32 位元（armeabi-v7a/x86）與 x86_64
 
 ```
 AITranslator/
-  apps/android/      # Android App（v1.6.11）
+  apps/android/      # Android App（v1.6.12）
   apps/windows/      # Windows 本地版（待補上）
   apps/extension/    # 瀏覽器插件（待補上）
   apps/space/        # Muse 空間版規格/匯出（待補上）

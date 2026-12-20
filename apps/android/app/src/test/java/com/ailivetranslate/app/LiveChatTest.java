@@ -196,4 +196,100 @@ public class LiveChatTest {
         assertEquals("replay hi", msgs.get(0).text);
         assertEquals("replaced", msgs.get(1).text);
     }
+
+    // v1.6.12 聊天重播：fixture 依 2026-12-20 真連線 get_live_chat_replay
+    // （已結束歌回存檔 tS-wyFWtbd0）錄製結構修剪：replayChatItemAction
+    // 含 videoOffsetTimeMsec（字串）、liveChatReplayContinuationData 逐頁、
+    // playerSeekContinuationData seek、會員贈禮公告 renderer。
+    @Test public void parseReplayOffsetsAndContinuations() throws Exception {
+        String json = "{\"continuationContents\":{\"liveChatContinuation\":{"
+                + "\"continuations\":["
+                + "{\"liveChatReplayContinuationData\":{\"continuation\":\"NEXTPAGE\"}},"
+                + "{\"playerSeekContinuationData\":{\"continuation\":\"SEEKCONT\"}}],"
+                + "\"actions\":["
+                + "{\"replayChatItemAction\":{\"videoOffsetTimeMsec\":\"16726\","
+                + "\"actions\":[{\"addChatItemAction\":{\"item\":{"
+                + "\"liveChatTextMessageRenderer\":{\"id\":\"r1\","
+                + "\"authorName\":{\"simpleText\":\"@a\"},"
+                + "\"message\":{\"runs\":[{\"text\":\"安安\"}]}}}}}] }},"
+                + "{\"replayChatItemAction\":{\"videoOffsetTimeMsec\":\"600000\","
+                + "\"actions\":[{\"addChatItemAction\":{\"item\":{"
+                + "\"liveChatPaidMessageRenderer\":{\"id\":\"r2\","
+                + "\"authorName\":{\"simpleText\":\"@fan\"},"
+                + "\"purchaseAmountText\":{\"simpleText\":\"NT$150\"},"
+                + "\"message\":{\"runs\":[{\"text\":\"応援！\"}]}}}}}] }},"
+                + "{\"replayChatItemAction\":{\"videoOffsetTimeMsec\":\"953446\","
+                + "\"actions\":[{\"addChatItemAction\":{\"item\":{"
+                + "\"liveChatSponsorshipsGiftPurchaseAnnouncementRenderer\":{"
+                + "\"id\":\"g1\",\"header\":{\"liveChatSponsorshipsHeaderRenderer\":{"
+                + "\"authorName\":{\"simpleText\":\"@owner\"},"
+                + "\"primaryText\":{\"runs\":[{\"text\":\"贈送了 5 個會籍\"}]}}}}}}}] }},"
+                + "{\"replayChatItemAction\":{\"videoOffsetTimeMsec\":\"960000\","
+                + "\"actions\":[{\"addChatItemAction\":{\"item\":{"
+                + "\"liveChatViewerEngagementMessageRenderer\":{\"id\":\"e1\"}}}}] }}"
+                + "]}}}";
+        JSONObject resp = new JSONObject(json);
+        java.util.List<LiveChat.Msg> msgs = LiveChat.parseYouTubeActions(resp);
+        assertEquals(3, msgs.size()); // engagement 系統訊息略過
+        assertEquals(16726L, msgs.get(0).videoOffsetMs);
+        assertEquals(600000L, msgs.get(1).videoOffsetMs);
+        assertTrue(msgs.get(1).priority);
+        assertEquals(953446L, msgs.get(2).videoOffsetMs);
+        assertTrue(msgs.get(2).priority);
+        assertEquals("會員贈禮", msgs.get(2).badge);
+        assertEquals("贈送了 5 個會籍", msgs.get(2).text);
+        // 逐頁與 seek continuation 分開取，不互相誤用
+        assertEquals("NEXTPAGE", LiveChat.replayNextContinuation(resp));
+        assertEquals("SEEKCONT", LiveChat.replaySeekContinuation(resp));
+        assertEquals("NEXTPAGE", LiveChat.nextContinuation(resp));
+    }
+
+    @Test public void classifyThreeStates() throws Exception {
+        String live = "{\"x\":{\"liveChatRenderer\":{"
+                + "\"continuations\":[{\"reloadContinuationData\":"
+                + "{\"continuation\":\"ABC\"}}]}}}";
+        // 直播中真連線 isReplay 欄位缺席，須判直播中
+        assertEquals(LiveChat.KIND_LIVE,
+                LiveChat.classify(LiveChat.findYtChatInfo(new JSONObject(live))));
+        String replay = "{\"x\":{\"liveChatRenderer\":{\"isReplay\":true,"
+                + "\"continuations\":[{\"reloadContinuationData\":"
+                + "{\"continuation\":\"XYZ\"}}]}}}";
+        assertEquals(LiveChat.KIND_REPLAY,
+                LiveChat.classify(LiveChat.findYtChatInfo(new JSONObject(replay))));
+        // 一般影片無 liveChatRenderer
+        assertEquals(LiveChat.KIND_NONE,
+                LiveChat.classify(LiveChat.findYtChatInfo(new JSONObject("{\"a\":1}"))));
+        // 有 renderer 但無 continuation（聊天關閉）也判無聊天室，不假裝等待
+        String closed = "{\"x\":{\"liveChatRenderer\":{\"isReplay\":true}}}";
+        assertEquals(LiveChat.KIND_NONE,
+                LiveChat.classify(LiveChat.findYtChatInfo(new JSONObject(closed))));
+        assertEquals("直播存檔・聊天重播", LiveChat.kindLabel(LiveChat.KIND_REPLAY));
+        assertEquals("此影片沒有聊天室", LiveChat.kindLabel(LiveChat.KIND_NONE));
+    }
+
+    @Test public void replayOffsetAlignmentAndSeek() {
+        java.util.List<LiveChat.Msg> msgs = new java.util.ArrayList<>();
+        for (long off : new long[]{0, 16726, 600000, 953446, 3600000}) {
+            LiveChat.Msg m = new LiveChat.Msg("id" + off, "@a", "t");
+            m.videoOffsetMs = off;
+            msgs.add(m);
+        }
+        // 播放到 10 分鐘：顯示 offset <= 600000 的 3 則
+        assertEquals(3, LiveChat.countUpToOffset(msgs, 600000));
+        assertEquals(1, LiveChat.countUpToOffset(msgs, 0));
+        assertEquals(0, LiveChat.countUpToOffset(msgs, -1));
+        assertEquals(5, LiveChat.countUpToOffset(msgs, 7200000));
+        // seek 判定：正常播放 +1 秒不算跳，跳 50 分鐘算 seek
+        assertFalse(LiveChat.isSeekJump(600000, 601000));
+        assertFalse(LiveChat.isSeekJump(600000, 600000)); // 暫停
+        assertTrue(LiveChat.isSeekJump(600000, 3600000));
+        assertTrue(LiveChat.isSeekJump(3600000, 60000)); // 往回跳
+        assertFalse(LiveChat.isSeekJump(-1, 60000)); // 尚未取得播放進度
+        assertEquals("0:16", LiveChat.formatVideoTime(16726));
+        assertEquals("10:00", LiveChat.formatVideoTime(600000));
+        assertEquals("1:00:00", LiveChat.formatVideoTime(3600000));
+        // 密度以影片時間軸計算
+        assertEquals(2, LiveChat.densityPerMinute(msgs, 16726));
+        assertEquals(1, LiveChat.densityPerMinute(msgs, 600000));
+    }
 }
