@@ -67,6 +67,12 @@ public enum BilibiliCore {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.isEmpty { return nil }
         if let g = LiveChatCore.regexGroup(
+            "[?&]ep_id=(\\d+)", in: text, group: 1),
+           text.lowercased().contains("bilibili"),
+           let id = Int64(g) {
+            return .episode(id: id)
+        }
+        if let g = LiveChatCore.regexGroup(
             "bilibili\\.com/bangumi/play/ep(\\d+)", in: text, group: 1),
            let id = Int64(g) {
             return .episode(id: id)
@@ -80,12 +86,6 @@ public enum BilibiliCore {
             "live\\.bilibili\\.com/(?:blanc/)?(\\d+)", in: text, group: 1),
            let id = Int64(g), id > 0 {
             return .live(roomId: id)
-        }
-        if let g = LiveChatCore.regexGroup(
-            "[?&]ep_id=(\\d+)", in: text, group: 1),
-           text.lowercased().contains("bilibili"),
-           let id = Int64(g) {
-            return .episode(id: id)
         }
         let page = pageParam(text)
         if let bv = LiveChatCore.regexGroup(
