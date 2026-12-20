@@ -40,6 +40,18 @@ jobs:
             -derivedDataPath build/sim \
             2>&1 | tee build-test.log
           grep -E "Executed [0-9]+ tests" build-test.log | tail -1 >> "$GITHUB_STEP_SUMMARY" || true
+      - name: Push failure log to ci-log branch
+        if: failure()
+        run: |
+          grep -E "error:|XCTAssert|failed" build-test.log | head -100 > /tmp/ci-errors.txt || true
+          tail -60 build-test.log >> /tmp/ci-errors.txt || true
+          cd "$GITHUB_WORKSPACE"
+          git config user.name ci-log; git config user.email ci-log@local
+          git checkout --orphan ci-log-ios 2>/dev/null || git checkout ci-log-ios
+          cp /tmp/ci-errors.txt ci-errors-ios.txt
+          git add ci-errors-ios.txt
+          git commit -m "ci errors ios" || true
+          git push -f origin ci-log-ios || true
       - name: Upload test log on failure
         if: failure()
         uses: actions/upload-artifact@v4
