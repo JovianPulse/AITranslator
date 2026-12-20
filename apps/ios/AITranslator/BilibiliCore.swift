@@ -155,8 +155,9 @@ public enum BilibiliCore {
         if params.count == 1 { return nil }   // 只有 isOutside，無 aid/bvid
         if let cid = cid, cid > 0 { params.append("cid=\(cid)") }
         params.append("p=\(max(1, page))")
-        params.append("danmaku=\(danmaku ? 1 : 0)")
-        params.append("autoplay=0")
+        params.append("danmaku=\(danmaku ? "true" : "false")")
+        params.append("danmakuClosed=\(danmaku ? "false" : "true")")
+        params.append("autoplay=false")
         return "https://player.bilibili.com/player.html?"
             + params.joined(separator: "&")
     }

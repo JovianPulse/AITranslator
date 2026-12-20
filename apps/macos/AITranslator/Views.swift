@@ -136,7 +136,7 @@ func embedHTML(youtubeId: String?, twitchChannel: String?,
     return """
     <!DOCTYPE html><html><head><meta charset="utf-8">
     <style>html,body{margin:0;padding:0;background:#000;height:100%}iframe{border:0;width:100%;height:100%}</style>
-    </head><body><iframe id="yt" src="\(src)" allowfullscreen allow="autoplay; encrypted-media; picture-in-picture"></iframe>
+    </head><body><iframe id="yt" src="\(src)" scrolling="no" border="0" frameborder="no" framespacing="0" allowfullscreen="true" allow="autoplay; encrypted-media; picture-in-picture; fullscreen"></iframe>
     <script>\(script)</script></body></html>
     """
 }
