@@ -161,4 +161,39 @@ public class LiveChatTest {
                 LiveChat.normalizeRepeat("gg gg"));
         assertEquals("草草草", LiveChat.normalizeRepeat("草 草 草！"));
     }
+
+    // v1.6.11：分享連結格式（v 非第一參數等）與 replay/replace actions
+    @Test public void youtubeIdShareFormats() {
+        assertEquals("gCNeDWCI0vo", LiveChat.youtubeId(
+                "https://www.youtube.com/watch?si=abc123&v=gCNeDWCI0vo"));
+        assertEquals("gCNeDWCI0vo", LiveChat.youtubeId(
+                "https://youtube.com/watch?feature=share&v=gCNeDWCI0vo&t=10"));
+        assertEquals("yeYC0mbSIOo", LiveChat.youtubeId(
+                "https://m.youtube.com/live/yeYC0mbSIOo?si=x"));
+        assertEquals("abc123XYZ_-", LiveChat.youtubeId(
+                "快看這個直播 https://youtu.be/abc123XYZ_-?si=zzz"));
+        assertEquals("gCNeDWCI0vo", LiveChat.youtubeId(
+                "https://www.youtube-nocookie.com/embed/gCNeDWCI0vo"));
+        assertNull(LiveChat.youtubeId("https://www.youtube.com/@somechannel/live"));
+    }
+
+    @Test public void parseReplayAndReplaceActions() throws Exception {
+        String json = "{\"continuationContents\":{\"liveChatContinuation\":{"
+                + "\"actions\":["
+                + "{\"replayChatItemAction\":{\"actions\":["
+                + "{\"addChatItemAction\":{\"item\":{"
+                + "\"liveChatTextMessageRenderer\":{\"id\":\"r1\","
+                + "\"authorName\":{\"simpleText\":\"@a\"},"
+                + "\"message\":{\"runs\":[{\"text\":\"replay hi\"}]}}}}}] }},"
+                + "{\"replaceChatItemAction\":{\"replacementItem\":{"
+                + "\"liveChatTextMessageRenderer\":{\"id\":\"r2\","
+                + "\"authorName\":{\"simpleText\":\"@b\"},"
+                + "\"message\":{\"runs\":[{\"text\":\"replaced\"}]}}}}}"
+                + "]}}}";
+        java.util.List<LiveChat.Msg> msgs =
+                LiveChat.parseYouTubeActions(new JSONObject(json));
+        assertEquals(2, msgs.size());
+        assertEquals("replay hi", msgs.get(0).text);
+        assertEquals("replaced", msgs.get(1).text);
+    }
 }

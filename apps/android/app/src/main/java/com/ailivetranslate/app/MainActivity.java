@@ -2146,6 +2146,23 @@ public class MainActivity extends Activity {
         Button play = btn("▶ 播放");
         play.setOnClickListener(v -> playUrl(urlInput.getText().toString().trim()));
         urlRow.addView(urlInput); urlRow.addView(play);
+        // v1.6.11：貼上/輸入連結即自動連聊天，不需先按播放或啟動字幕翻譯
+        // （舊版只在 playUrl 啟動，使用者貼連結看面板會一直沒訊息）。
+        urlInput.addTextChangedListener(new TextWatcher() {
+            private Runnable pending;
+            @Override public void beforeTextChanged(CharSequence c, int a, int b, int d) {}
+            @Override public void onTextChanged(CharSequence c, int a, int b, int d) {}
+            @Override public void afterTextChanged(Editable e) {
+                if (pending != null) ui.removeCallbacks(pending);
+                final String u = e.toString().trim();
+                if (u.isEmpty()) return;
+                // 只在辨識得出平台時連線，避免輸入一半就停掉既有聊天
+                if (LiveChat.youtubeId(u) == null
+                        && LiveChat.twitchChannel(u) == null) return;
+                pending = () -> chatOnUrl(u);
+                ui.postDelayed(pending, 900);
+            }
+        });
         root.addView(urlRow); videoOnlyViews.add(urlRow);
         LinearLayout urlTools = new LinearLayout(this);
         Button pasteBtn = btn("📋 貼上連結"), recentBtn = btn("最近連結"), clearBtn = btn("清除");
@@ -2154,13 +2171,14 @@ public class MainActivity extends Activity {
             ClipData cd = cm == null ? null : cm.getPrimaryClip();
             if (cd != null && cd.getItemCount() > 0 && cd.getItemAt(0).getText() != null) {
                 urlInput.setText(cd.getItemAt(0).getText().toString().trim());
-                updateReadyInfo(); toast("已貼上，按開始翻譯即可");
+                updateReadyInfo(); toast("已貼上，聊天自動連線中；按開始翻譯看字幕");
+                chatOnUrl(urlInput.getText().toString().trim());
             } else toast("剪貼簿沒有文字，先到 YouTube/Twitch 複製連結");
         });
         recentBtn.setOnClickListener(v -> {
             String r = prefs.getString("recentUrl", "");
             if (r.isEmpty()) toast("還沒有最近連結，播放過一次就會記住");
-            else { urlInput.setText(r); updateReadyInfo(); }
+            else { urlInput.setText(r); updateReadyInfo(); chatOnUrl(r); }
         });
         clearBtn.setOnClickListener(v -> { urlInput.setText(""); currentUrl = ""; chatStop("已清除連結，聊天翻譯停止"); chatSourceLabel = "尚未連線"; chatRefreshStatus(); updateReadyInfo(); });
         for (Button b : new Button[]{pasteBtn, recentBtn, clearBtn}) {
@@ -2743,6 +2761,63 @@ public class MainActivity extends Activity {
         localSvcInfo = infoText(); localSvcInfo.setTextColor(C_TEXT);
         streamSection.addView(localSvcInfo);
 
+        // ---- v1.6.11 聊天登入發言（官方 OAuth，憑證自建）----
+        LinearLayout oauthSection = section(advancedSection);
+        oauthSection.addView(label("聊天登入發言（YouTube／Twitch 官方 OAuth）"));
+        TextView oauthGuide = infoText();
+        oauthGuide.setText("讀聊天免登入；發言需登入且要你自建 OAuth 用戶端（免費）：\n"
+                + "Google：Google Cloud Console 建專案→啟用 YouTube Data API v3→"
+                + "OAuth 同意畫面（外部、加入自己的測試使用者）→憑證→建立 OAuth 用戶端 ID"
+                + "（類型選「桌面應用程式」）→把 Client ID 與 Client Secret 填下方。"
+                + "登入時開系統瀏覽器授權（不用 WebView），redirect 為本機 "
+                + ChatAuth.GOOGLE_REDIRECT + "。\n"
+                + "Twitch：dev.twitch.tv/console 建應用程式→把 Client ID 填下方；"
+                + "登入用官方 device code（到 twitch.tv/activate 輸入代碼），免 secret。\n"
+                + "未填 Client ID 不能登入發言（不會假裝已登入）。token 以 Android "
+                + "Keystore 加密保存、遮罩顯示、登出清除，不進設定匯出。");
+        oauthSection.addView(oauthGuide);
+        fGoogleClientId = field("Google OAuth Client ID（桌面應用程式）", false);
+        fGoogleClientSecret = field("Google OAuth Client Secret（遮罩保存）", true);
+        fTwitchClientId = field("Twitch Client ID", false);
+        oauthSection.addView(fGoogleClientId);
+        oauthSection.addView(fGoogleClientSecret);
+        oauthSection.addView(fTwitchClientId);
+        LinearLayout oauthRow = new LinearLayout(this);
+        Button gLogin = btn("登入 Google/YouTube");
+        gLogin.setOnClickListener(v -> googleLogin());
+        Button tLogin = btn("登入 Twitch");
+        tLogin.setOnClickListener(v -> twitchLogin());
+        Button oauthSave = btn("儲存 OAuth 設定");
+        oauthSave.setOnClickListener(v -> { saveOauthSettings(); toast("已儲存"); });
+        for (Button b : new Button[]{gLogin, tLogin, oauthSave}) {
+            b.setMinWidth(0);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            lp.setMarginEnd(dp(8)); lp.topMargin = dp(8); b.setLayoutParams(lp);
+            oauthRow.addView(b);
+        }
+        oauthSection.addView(oauthRow);
+        LinearLayout oauthRow2 = new LinearLayout(this);
+        Button gLogout = btn("登出 Google");
+        gLogout.setOnClickListener(v -> logoutPlatform("google"));
+        Button tLogout = btn("登出 Twitch");
+        tLogout.setOnClickListener(v -> logoutPlatform("twitch"));
+        Button gConsole = btn("開 Google Cloud Console");
+        gConsole.setOnClickListener(v -> openUrl(
+                "https://console.cloud.google.com/apis/credentials"));
+        Button tConsole = btn("開 Twitch 開發者主控台");
+        tConsole.setOnClickListener(v -> openUrl("https://dev.twitch.tv/console/apps"));
+        for (Button b : new Button[]{gLogout, tLogout, gConsole, tConsole}) {
+            b.setMinWidth(0);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            lp.setMarginEnd(dp(8)); lp.topMargin = dp(8); b.setLayoutParams(lp);
+            oauthRow2.addView(b);
+        }
+        oauthSection.addView(oauthRow2);
+        oauthStatus = infoText(); oauthStatus.setTextColor(C_TEXT);
+        oauthSection.addView(oauthStatus);
+
         // ---- 設定匯出/匯入/恢復預設/實際生效診斷（v1.6.7）----
         LinearLayout settingsSection = section(advancedSection);
         settingsSection.addView(label("設定管理（匯出不含金鑰）"));
@@ -2941,6 +3016,10 @@ public class MainActivity extends Activity {
         updateModeSections();
         loadingSettings = false;
         refreshChatUiFromPrefs();
+        refreshOauthUi();
+        // v1.6.11：開啟 App 若有最近連結，聊天直接自動連線（舊版只填欄位不連）
+        String recentChat = prefs.getString("recentUrl", "");
+        if (!recentChat.isEmpty()) chatOnUrl(recentChat);
         selectFeature(prefs.getInt("featureIdx", 0));
         updateReadyInfo();
         updateSettingsDiag();
@@ -3175,6 +3254,16 @@ public class MainActivity extends Activity {
     private final java.util.HashSet<String> chatModelReady = new java.util.HashSet<>();
     private final java.util.HashSet<String> chatModelDownloading = new java.util.HashSet<>();
     private boolean chatQueueRunning = false;
+    // v1.6.11 聊天診斷：輪詢次數/最近回應，讓「已連線但 0 則」可判讀不空白
+    private volatile int chatPolls = 0, chatLastActions = -1;
+    private volatile long chatLastPollAt = 0;
+    private TextView chatEmptyView;
+    // v1.6.11 登入發言（官方 OAuth，憑證使用者自建、token Keystore 加密）
+    private EditText fGoogleClientId, fGoogleClientSecret, fTwitchClientId;
+    private EditText chatSendInput;
+    private CheckBox chatSendTranslateBox;
+    private TextView chatAuthStatus, oauthStatus;
+    private Button chatSendBtn;
 
     private static final class ChatRow {
         LiveChat.Msg msg;
@@ -3307,11 +3396,40 @@ public class MainActivity extends Activity {
         chatList = new LinearLayout(this);
         chatList.setOrientation(LinearLayout.VERTICAL);
         chatList.setPadding(dp(10), dp(8), dp(10), dp(8));
-        TextView empty = infoText();
-        empty.setText("聊天訊息會顯示在這裡：作者＋原文＋譯文（[語系] 標籤）。");
-        chatList.addView(empty);
+        chatEmptyView = infoText();
+        chatEmptyView.setText("聊天訊息會顯示在這裡：作者＋原文＋譯文（[語系] 標籤）。"
+                + "貼上直播連結後自動連線，不需先按播放或開始翻譯。");
+        chatList.addView(chatEmptyView);
         chatScroll.addView(chatList);
         chatSection.addView(chatScroll);
+
+        // v1.6.11 發言框：登入後可發送；可先翻譯成直播語言預覽確認再送
+        chatAuthStatus = infoText(); chatAuthStatus.setTextColor(C_TEXT);
+        chatSection.addView(chatAuthStatus);
+        LinearLayout sendRow = new LinearLayout(this);
+        chatSendInput = field("輸入要發送的聊天訊息（登入後可用）", false);
+        LinearLayout.LayoutParams sendLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        sendLp.setMarginEnd(dp(8)); sendLp.topMargin = dp(8);
+        chatSendInput.setLayoutParams(sendLp);
+        chatSendBtn = btn("送出");
+        chatSendBtn.setMinWidth(0);
+        LinearLayout.LayoutParams sendBtnLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        sendBtnLp.topMargin = dp(8);
+        chatSendBtn.setLayoutParams(sendBtnLp);
+        chatSendBtn.setOnClickListener(v -> chatSendClicked());
+        sendRow.addView(chatSendInput); sendRow.addView(chatSendBtn);
+        chatSection.addView(sendRow);
+        chatSendTranslateBox = new CheckBox(this);
+        chatSendTranslateBox.setText("先翻譯成直播語言（來源語言設定）預覽，確認後送出");
+        chatSendTranslateBox.setTextColor(C_TEXT); chatSendTranslateBox.setTextSize(14);
+        chatSendTranslateBox.setButtonTintList(ColorStateList.valueOf(C_ACCENT));
+        chatSendTranslateBox.setMinHeight(dp(52));
+        chatSendTranslateBox.setChecked(prefs.getBoolean("chatSendTranslate", true));
+        chatSendTranslateBox.setOnCheckedChangeListener((b, c) ->
+                prefs.edit().putBoolean("chatSendTranslate", c).apply());
+        chatSection.addView(chatSendTranslateBox);
 
         TextView hint = infoText(); hint.setTextSize(12);
         hint.setText("預設智慧翻譯：已是目標語言（目前目標見下方語言設定，預設繁體中文）"
@@ -3363,14 +3481,28 @@ public class MainActivity extends Activity {
 
     private void chatRefreshStatus() {
         if (chatStatus == null) return;
+        String diag = chatPolls > 0
+                ? "｜已輪詢 " + chatPolls + " 次｜最近回應 "
+                        + (chatLastActions < 0 ? "—" : chatLastActions + " 則")
+                        + (chatLastPollAt > 0 ? "（"
+                                + Math.max(0, (System.currentTimeMillis()
+                                        - chatLastPollAt) / 1000) + " 秒前）" : "")
+                : "";
         String s = "來源：" + chatSourceLabel + "｜" + chatState
                 + "\n訊息 " + chatRatePerMin() + " 則/分鐘｜已收 " + chatReceived
-                + "｜已翻 " + chatTranslated + "｜丟棄/抽樣未翻 " + chatDropped
+                + "｜已翻 " + chatTranslated + "｜丟棄/抽樣未翻 " + chatDropped + diag
                 + (chatPaused ? "｜⏸ 已暫停（暫停期間訊息不顯示）" : "")
                 + "｜模式：" + CHAT_MODES[chatMode()].split("（")[0]
                 + "｜目標：" + LANG_NAMES[langSpinner == null ? 0
                         : langSpinner.getSelectedItemPosition()];
-        ui.post(() -> { if (chatStatus != null) chatStatus.setText(s); });
+        ui.post(() -> {
+            if (chatStatus != null) chatStatus.setText(s);
+            if (chatEmptyView != null && chatEmptyView.getParent() != null
+                    && chatReceived == 0)
+                chatEmptyView.setText("尚無聊天訊息：" + chatState
+                        + "（已收 0 則" + diag + "）");
+        });
+        refreshChatAuthStatus();
     }
 
     private void chatStop(String reason) {
@@ -3404,6 +3536,7 @@ public class MainActivity extends Activity {
         chatStop("切換聊天來源…");
         chatSourceKey = key;
         chatReceived = 0; chatDropped = 0; chatTranslated = 0; chatSeenCounter = 0;
+        chatPolls = 0; chatLastActions = -1; chatLastPollAt = 0;
         synchronized (chatRateWindow) { chatRateWindow.clear(); }
         chatSeenIds.clear(); chatRepeatRows.clear();
         ui.post(() -> {
@@ -3427,7 +3560,13 @@ public class MainActivity extends Activity {
         c.setRequestProperty("User-Agent",
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                         + "(KHTML, like Gecko) Chrome/131.0 Safari/537.36");
-        c.setRequestProperty("Accept-Language", "zh-TW");
+        c.setRequestProperty("Accept-Language", "zh-TW,zh;q=0.9,en;q=0.8");
+        c.setRequestProperty("Accept", "application/json, text/html;q=0.9");
+        // v1.6.11：補 Referer/consent/client headers，降低真機被當機器人或
+        // consent 牆擋下導致首頁抓不到 INNERTUBE_API_KEY 的機率
+        c.setRequestProperty("Referer", "https://www.youtube.com/");
+        c.setRequestProperty("Cookie", "CONSENT=YES+cb; SOCS=CAI");
+        c.setRequestProperty("X-YouTube-Client-Name", "1");
         if (body != null) {
             c.setRequestProperty("Content-Type", "application/json");
             c.setRequestProperty("Origin", "https://www.youtube.com");
@@ -3447,105 +3586,668 @@ public class MainActivity extends Activity {
         return new String[]{String.valueOf(code), text};
     }
 
+    // v1.6.11 重寫連線：舊版只走「首頁抓 key→/next」單一路徑，任一步失敗就
+    // 直接結束（首頁被 consent/機器人檢查擋下、/next 非 200、continuation
+    // 失效都讀不到且不再重試）。改為多路徑＋自動重試：
+    // ① 觀看頁（watch?v=）直接取 key＋liveChatRenderer continuation
+    // ② 首頁抓 key→/next 取 continuation
+    // 任一成功即輪詢；輪詢失敗/continuation 結束先重新取得入口再續，
+    // 連續失敗才停並顯示原因與下一步。狀態含輪詢次數/最近回應則數。
     private void chatYouTubeLoop(int gen, String videoId) {
-        try {
-            String[] home = chatHttp("https://www.youtube.com/", "GET", null);
-            Matcher km = Pattern.compile("\"INNERTUBE_API_KEY\":\"([^\"]+)\"")
-                    .matcher(home[1]);
-            Matcher vm = Pattern.compile("\"INNERTUBE_CLIENT_VERSION\":\"([^\"]+)\"")
-                    .matcher(home[1]);
-            if (!km.find()) {
-                if (gen == chatGen) chatSetState("無法取得 YouTube 公開聊天入口"
-                        + "（網路或 YouTube 頁面變更）。下一步：確認網路後按「重新連線」，"
-                        + "或換一場公開直播。");
-                return;
-            }
-            String apiKey = km.group(1);
-            String clientVer = vm.find() ? vm.group(1) : "2.20240101.00.00";
-            JSONObject ctx = new JSONObject().put("client", new JSONObject()
-                    .put("clientName", "WEB").put("clientVersion", clientVer)
-                    .put("hl", "zh-TW").put("gl", "TW"));
-            String continuation = null;
-            boolean firstBatch = true;
-            int refetch = 0;
-            while (gen == chatGen) {
-                if (continuation == null) {
+        int failures = 0;
+        while (gen == chatGen) {
+            try {
+                String[] entry = ytChatEntry(gen, videoId);
+                if (entry == null) return; // 已顯示確定原因（重播/無聊天室）
+                String apiKey = entry[0], clientVer = entry[1], continuation = entry[2];
+                JSONObject ctx = new JSONObject().put("client", new JSONObject()
+                        .put("clientName", "WEB").put("clientVersion", clientVer)
+                        .put("hl", "zh-TW").put("gl", "TW"));
+                if (gen == chatGen) chatSetState("已連線，接收公開聊天中");
+                boolean firstBatch = true;
+                while (gen == chatGen && continuation != null) {
                     JSONObject req = new JSONObject().put("context", ctx)
-                            .put("videoId", videoId);
-                    String[] r = chatHttp("https://www.youtube.com/youtubei/v1/next?key="
-                            + apiKey, "POST", req);
-                    if (!"200".equals(r[0])) {
-                        if (gen == chatGen) chatSetState("YouTube 聊天連線失敗（HTTP "
-                                + r[0] + "）。下一步：確認直播進行中且公開，稍後按"
-                                + "「重新連線」。");
-                        return;
-                    }
-                    LiveChat.YtInfo info = LiveChat.findYtChatInfo(new JSONObject(r[1]));
-                    if (info.isReplay) {
-                        if (gen == chatGen) chatSetState("這場直播已結束（只剩聊天重播），"
-                                + "即時聊天翻譯只支援進行中的公開直播。"
-                                + "下一步：換一場正在直播的公開連結。");
-                        return;
-                    }
-                    if (!info.hasRenderer || info.continuation == null) {
-                        if (gen == chatGen) chatSetState("找不到公開聊天室：可能尚未開播、"
-                                + "聊天已關閉、會員限定或私人直播，本 App 不繞過登入／"
-                                + "會員限制。下一步：確認直播進行中且聊天公開，"
-                                + "或換一場公開直播。");
-                        return;
-                    }
-                    continuation = info.continuation;
-                    firstBatch = true;
-                    if (gen == chatGen) chatSetState("已連線，接收公開聊天中");
-                }
-                JSONObject req = new JSONObject().put("context", ctx)
-                        .put("continuation", continuation);
-                String[] r = chatHttp(
-                        "https://www.youtube.com/youtubei/v1/live_chat/get_live_chat?key="
-                                + apiKey, "POST", req);
-                if (gen != chatGen) return;
-                if ("429".equals(r[0])) {
-                    chatSetState("YouTube 要求放慢請求（429），30 秒後自動重試…");
-                    Thread.sleep(30000);
-                    continue;
-                }
-                if (!"200".equals(r[0])) {
-                    if (++refetch <= 1) { continuation = null; continue; }
-                    chatSetState("YouTube 聊天中斷（HTTP " + r[0] + "）：直播可能已結束、"
-                            + "聊天已關閉或轉為會員限定。下一步：按「重新連線」或換公開直播。");
-                    return;
-                }
-                refetch = 0;
-                JSONObject resp = new JSONObject(r[1]);
-                java.util.List<LiveChat.Msg> msgs = LiveChat.parseYouTubeActions(resp);
-                if (firstBatch && msgs.size() > 12) {
-                    // 首批是歷史訊息，只取最新 12 則，避免翻舊訊息塞爆
-                    chatDropped += msgs.size() - 12;
-                    msgs = msgs.subList(msgs.size() - 12, msgs.size());
-                }
-                firstBatch = false;
-                for (LiveChat.Msg m : msgs) {
+                            .put("continuation", continuation);
+                    String[] r = chatHttp(
+                            "https://www.youtube.com/youtubei/v1/live_chat/get_live_chat?key="
+                                    + apiKey, "POST", req);
                     if (gen != chatGen) return;
-                    chatOnMessage(m);
+                    chatPolls++; chatLastPollAt = System.currentTimeMillis();
+                    if ("429".equals(r[0])) {
+                        chatSetState("YouTube 要求放慢請求（429），30 秒後自動重試…");
+                        chatRefreshStatus();
+                        Thread.sleep(30000);
+                        continue;
+                    }
+                    if (!"200".equals(r[0]))
+                        throw new Exception("get_live_chat HTTP " + r[0]);
+                    JSONObject resp = new JSONObject(r[1]);
+                    java.util.List<LiveChat.Msg> msgs =
+                            LiveChat.parseYouTubeActions(resp);
+                    chatLastActions = msgs.size();
+                    failures = 0;
+                    if (firstBatch && msgs.size() > 12) {
+                        chatDropped += msgs.size() - 12;
+                        msgs = msgs.subList(msgs.size() - 12, msgs.size());
+                    }
+                    firstBatch = false;
+                    for (LiveChat.Msg m : msgs) {
+                        if (gen != chatGen) return;
+                        chatOnMessage(m);
+                    }
+                    if (chatReceived == 0 && gen == chatGen)
+                        chatSetState("已連線，等待聊天訊息（直播進行中但暫無新訊息，"
+                                + "或聊天室很安靜；持續輪詢中）");
+                    else if (gen == chatGen)
+                        chatSetState("已連線，接收公開聊天中");
+                    chatRefreshStatus();
+                    continuation = LiveChat.nextContinuation(resp);
+                    if (continuation == null) break; // 重新取得入口確認是否結束
+                    long wait = LiveChat.nextTimeoutMs(resp);
+                    if (wait < 2000) wait = 3000;
+                    if (wait > 10000) wait = 10000;
+                    Thread.sleep(wait);
                 }
-                String next = LiveChat.nextContinuation(resp);
-                if (next == null) {
+                if (gen != chatGen) return;
+                // continuation 結束：可能是直播結束，也可能是入口失效，重新取得
+                if (++failures > 3) {
                     chatSetState("YouTube 聊天已結束（直播結束或聊天關閉）。"
-                            + "下一步：換一場進行中的公開直播。");
+                            + "下一步：換一場進行中的公開直播，或按「重新連線」。");
                     return;
                 }
-                continuation = next;
-                long wait = LiveChat.nextTimeoutMs(resp);
-                if (wait < 3000) wait = 3000;
-                if (wait > 8000) wait = 8000;
-                Thread.sleep(wait);
+                chatSetState("聊天連線中斷，自動重新取得入口（第 " + failures + " 次）…");
+                Thread.sleep(3000L * failures);
+            } catch (InterruptedException e) {
+                return;
+            } catch (Exception e) {
+                if (gen != chatGen) return;
+                if (++failures > 4) {
+                    String msg = e.getMessage();
+                    chatSetState("YouTube 聊天連線失敗：" + (msg == null
+                            ? e.getClass().getSimpleName() : msg)
+                            + "。下一步：確認網路與直播進行中且聊天公開，"
+                            + "按「重新連線」或換一場公開直播。");
+                    return;
+                }
+                chatSetState("YouTube 聊天連線失敗（"
+                        + (e.getMessage() == null ? "網路異常" : e.getMessage())
+                        + "），" + (3 * failures) + " 秒後自動重試（第 "
+                        + failures + "/4 次）…");
+                try { Thread.sleep(3000L * failures); }
+                catch (InterruptedException ie) { return; }
             }
-        } catch (InterruptedException e) {
-            // 停止/切換來源，靜默結束
-        } catch (Exception e) {
-            if (gen == chatGen) chatSetState("YouTube 聊天連線失敗：" + e.getMessage()
-                    + "。下一步：確認網路後按「重新連線」。");
         }
+    }
+
+    // 取得 [apiKey, clientVersion, continuation]；確定無聊天（重播/關閉/
+    // 會員限定）時顯示原因並回 null；暫時性失敗丟 Exception 供外層重試。
+    private String[] ytChatEntry(int gen, String videoId) throws Exception {
+        // 路徑①：觀看頁 ytInitialData 內含 liveChatRenderer
+        try {
+            String[] watch = chatHttp(
+                    "https://www.youtube.com/watch?v=" + videoId, "GET", null);
+            if ("200".equals(watch[0])) {
+                String key = regexGroup(watch[1],
+                        "\"INNERTUBE_API_KEY\":\"([^\"]+)\"");
+                String ver = regexGroup(watch[1],
+                        "\"INNERTUBE_CLIENT_VERSION\":\"([^\"]+)\"");
+                JSONObject initial = extractYtInitialData(watch[1]);
+                if (key != null && initial != null) {
+                    LiveChat.YtInfo info = LiveChat.findYtChatInfo(initial);
+                    String[] done = ytEntryResult(gen, key,
+                            ver == null ? "2.20240101.00.00" : ver, info);
+                    if (done != null || info.hasRenderer) return done;
+                }
+            }
+        } catch (Exception ignored) {
+            // 落到路徑②
+        }
+        // 路徑②：首頁抓 key → /next
+        String[] home = chatHttp("https://www.youtube.com/", "GET", null);
+        String key = regexGroup(home[1], "\"INNERTUBE_API_KEY\":\"([^\"]+)\"");
+        String ver = regexGroup(home[1],
+                "\"INNERTUBE_CLIENT_VERSION\":\"([^\"]+)\"");
+        if (key == null)
+            throw new Exception("無法取得 YouTube 公開聊天入口（HTTP " + home[0]
+                    + "，頁面可能被 consent/機器人檢查擋下）");
+        JSONObject ctx = new JSONObject().put("client", new JSONObject()
+                .put("clientName", "WEB")
+                .put("clientVersion", ver == null ? "2.20240101.00.00" : ver)
+                .put("hl", "zh-TW").put("gl", "TW"));
+        JSONObject req = new JSONObject().put("context", ctx).put("videoId", videoId);
+        String[] r = chatHttp("https://www.youtube.com/youtubei/v1/next?key=" + key,
+                "POST", req);
+        if (!"200".equals(r[0]))
+            throw new Exception("/next HTTP " + r[0]);
+        LiveChat.YtInfo info = LiveChat.findYtChatInfo(new JSONObject(r[1]));
+        return ytEntryResult(gen, key, ver == null ? "2.20240101.00.00" : ver, info);
+    }
+
+    private String[] ytEntryResult(int gen, String key, String ver,
+                                   LiveChat.YtInfo info) {
+        if (info.isReplay) {
+            if (gen == chatGen) chatSetState("這場直播已結束（只剩聊天重播），"
+                    + "即時聊天翻譯只支援進行中的公開直播。"
+                    + "下一步：換一場正在直播的公開連結。");
+            return null;
+        }
+        if (!info.hasRenderer || info.continuation == null) {
+            if (gen == chatGen) chatSetState("找不到公開聊天室：可能尚未開播、"
+                    + "聊天已關閉、會員限定或私人直播，本 App 不繞過登入／"
+                    + "會員限制。下一步：確認直播進行中且聊天公開，"
+                    + "或換一場公開直播。");
+            return null;
+        }
+        for (LiveChat.Msg m : info.initialActions) {
+            if (gen != chatGen) break;
+            chatOnMessage(m);
+        }
+        return new String[]{key, ver, info.continuation};
+    }
+
+    private String regexGroup(String text, String pattern) {
+        if (text == null) return null;
+        Matcher m = Pattern.compile(pattern).matcher(text);
+        return m.find() ? m.group(1) : null;
+    }
+
+    // 從觀看頁 HTML 取 ytInitialData JSON（平衡大括號掃描，不靠正則貪婪）
+    private JSONObject extractYtInitialData(String html) {
+        if (html == null) return null;
+        int idx = html.indexOf("ytInitialData");
+        if (idx < 0) return null;
+        int start = html.indexOf('{', idx);
+        if (start < 0) return null;
+        int depth = 0;
+        boolean inStr = false, esc = false;
+        for (int i = start; i < html.length(); i++) {
+            char c = html.charAt(i);
+            if (inStr) {
+                if (esc) esc = false;
+                else if (c == '\\') esc = true;
+                else if (c == '"') inStr = false;
+            } else if (c == '"') inStr = true;
+            else if (c == '{') depth++;
+            else if (c == '}' && --depth == 0) {
+                try {
+                    return new JSONObject(html.substring(start, i + 1));
+                } catch (Exception e) {
+                    return null;
+                }
+            }
+        }
+        return null;
+    }
+
+    // ---------- v1.6.11 登入發言（官方 OAuth） ----------
+    private void openUrl(String url) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+        } catch (Exception e) {
+            toast("無法開啟瀏覽器：" + e.getMessage());
+        }
+    }
+
+    private void saveOauthSettings() {
+        if (fGoogleClientId == null) return;
+        prefs.edit()
+                .putString("googleClientId", fGoogleClientId.getText().toString().trim())
+                .putString("twitchClientId", fTwitchClientId.getText().toString().trim())
+                .apply();
+        String secret = fGoogleClientSecret.getText().toString().trim();
+        if (!secret.isEmpty()) securePut("googleClientSecret", secret);
+        refreshOauthUi();
+    }
+
+    private void refreshOauthUi() {
+        if (fGoogleClientId == null || prefs == null) return;
+        if (fGoogleClientId.getText().toString().isEmpty())
+            fGoogleClientId.setText(prefs.getString("googleClientId", ""));
+        if (fTwitchClientId.getText().toString().isEmpty())
+            fTwitchClientId.setText(prefs.getString("twitchClientId", ""));
+        if (fGoogleClientSecret.getText().toString().isEmpty()) {
+            String sec = secureGet("googleClientSecret");
+            if (sec != null) fGoogleClientSecret.setText(sec);
+        }
+        String g = tokenState("google"), t = tokenState("twitch");
+        String text = "Google/YouTube："
+                + (prefs.getString("googleClientId", "").isEmpty()
+                        ? "未填 Client ID，不能登入發言" : g)
+                + "\nTwitch："
+                + (prefs.getString("twitchClientId", "").isEmpty()
+                        ? "未填 Client ID，不能登入發言" : t);
+        if (oauthStatus != null) oauthStatus.setText(text);
+        refreshChatAuthStatus();
+    }
+
+    private String tokenState(String platform) {
+        JSONObject tok = loadToken(platform);
+        if (tok == null) return "未登入";
+        long exp = tok.optLong("expiresAt", 0);
+        return "已登入（token " + ChatAuth.mask(tok.optString("access", ""))
+                + (exp > System.currentTimeMillis() ? "，有效中" : "，已過期將自動刷新")
+                + "）";
+    }
+
+    private void refreshChatAuthStatus() {
+        if (chatAuthStatus == null || prefs == null) return;
+        String ytId = LiveChat.youtubeId(currentUrl.isEmpty()
+                ? (urlInput == null ? "" : urlInput.getText().toString()) : currentUrl);
+        String twCh = ytId == null ? LiveChat.twitchChannel(currentUrl.isEmpty()
+                ? (urlInput == null ? "" : urlInput.getText().toString()) : currentUrl)
+                : null;
+        String s;
+        if (ytId != null)
+            s = "發言：YouTube " + (prefs.getString("googleClientId", "").isEmpty()
+                    ? "未設定 Client ID（進階設定填寫後登入才能發言）"
+                    : tokenState("google"));
+        else if (twCh != null)
+            s = "發言：Twitch #" + twCh + " "
+                    + (prefs.getString("twitchClientId", "").isEmpty()
+                            ? "未設定 Client ID（進階設定填寫後登入才能發言）"
+                            : tokenState("twitch"));
+        else
+            s = "發言：貼上 YouTube／Twitch 直播連結並登入後可發送聊天訊息"
+                    + "（設定在進階設定「聊天登入發言」）";
+        ui.post(() -> { if (chatAuthStatus != null) chatAuthStatus.setText(s); });
+    }
+
+    // Keystore AES-GCM 加密保存（token 與 Google client secret）
+    private javax.crypto.SecretKey oauthKey() throws Exception {
+        java.security.KeyStore ks = java.security.KeyStore.getInstance("AndroidKeyStore");
+        ks.load(null);
+        java.security.KeyStore.Entry e = ks.getEntry("ailivetranslate_oauth", null);
+        if (e instanceof java.security.KeyStore.SecretKeyEntry)
+            return ((java.security.KeyStore.SecretKeyEntry) e).getSecretKey();
+        javax.crypto.KeyGenerator kg = javax.crypto.KeyGenerator.getInstance(
+                android.security.keystore.KeyProperties.KEY_ALGORITHM_AES,
+                "AndroidKeyStore");
+        kg.init(new android.security.keystore.KeyGenParameterSpec.Builder(
+                "ailivetranslate_oauth",
+                android.security.keystore.KeyProperties.PURPOSE_ENCRYPT
+                        | android.security.keystore.KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(android.security.keystore.KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(
+                        android.security.keystore.KeyProperties.ENCRYPTION_PADDING_NONE)
+                .build());
+        return kg.generateKey();
+    }
+
+    private void securePut(String name, String value) {
+        try {
+            javax.crypto.Cipher c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
+            c.init(javax.crypto.Cipher.ENCRYPT_MODE, oauthKey());
+            byte[] iv = c.getIV();
+            byte[] enc = c.doFinal(value.getBytes(StandardCharsets.UTF_8));
+            byte[] all = new byte[iv.length + enc.length];
+            System.arraycopy(iv, 0, all, 0, iv.length);
+            System.arraycopy(enc, 0, all, iv.length, enc.length);
+            prefs.edit().putString("secure_" + name,
+                    Base64.encodeToString(all, Base64.NO_WRAP)).apply();
+        } catch (Exception e) {
+            toast("安全保存失敗：" + e.getMessage());
+        }
+    }
+
+    private String secureGet(String name) {
+        try {
+            String b64 = prefs.getString("secure_" + name, "");
+            if (b64.isEmpty()) return null;
+            byte[] all = Base64.decode(b64, Base64.NO_WRAP);
+            byte[] iv = java.util.Arrays.copyOfRange(all, 0, 12);
+            javax.crypto.Cipher c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
+            c.init(javax.crypto.Cipher.DECRYPT_MODE, oauthKey(),
+                    new javax.crypto.spec.GCMParameterSpec(128, iv));
+            return new String(c.doFinal(all, 12, all.length - 12),
+                    StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private void saveToken(String platform, JSONObject resp, String oldRefresh) {
+        try {
+            JSONObject tok = new JSONObject()
+                    .put("access", resp.optString("access_token", ""))
+                    .put("refresh", resp.optString("refresh_token",
+                            oldRefresh == null ? "" : oldRefresh))
+                    .put("expiresAt", System.currentTimeMillis()
+                            + resp.optLong("expires_in", 3600) * 1000L);
+            securePut("token_" + platform, tok.toString());
+        } catch (Exception ignored) {}
+    }
+
+    private JSONObject loadToken(String platform) {
+        String raw = secureGet("token_" + platform);
+        if (raw == null) return null;
+        try {
+            JSONObject tok = new JSONObject(raw);
+            return tok.optString("access", "").isEmpty() ? null : tok;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private void logoutPlatform(String platform) {
+        prefs.edit().remove("secure_token_" + platform).apply();
+        toast(("google".equals(platform) ? "Google" : "Twitch") + " 已登出，token 已清除");
+        refreshOauthUi();
+    }
+
+    private String[] httpForm(String url, String formBody) throws Exception {
+        HttpURLConnection c = open(url, "POST", 20000);
+        c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded");
+        c.setRequestProperty("Accept", "application/json");
+        try (OutputStream os = c.getOutputStream()) {
+            os.write(formBody.getBytes(StandardCharsets.UTF_8));
+        }
+        return readHttp(c);
+    }
+
+    private String[] httpJson(String url, String method, JSONObject body,
+                              String bearer, String clientId) throws Exception {
+        HttpURLConnection c = open(url, method, 20000);
+        c.setRequestProperty("Accept", "application/json");
+        if (bearer != null) c.setRequestProperty("Authorization", "Bearer " + bearer);
+        if (clientId != null) c.setRequestProperty("Client-Id", clientId);
+        if (body != null) {
+            c.setRequestProperty("Content-Type", "application/json");
+            try (OutputStream os = c.getOutputStream()) {
+                os.write(body.toString().getBytes(StandardCharsets.UTF_8));
+            }
+        }
+        return readHttp(c);
+    }
+
+    private String[] readHttp(HttpURLConnection c) throws Exception {
+        int code = c.getResponseCode();
+        InputStream in = code >= 200 && code < 300
+                ? c.getInputStream() : c.getErrorStream();
+        String text = "";
+        if (in != null) {
+            ByteArrayOutputStream o = new ByteArrayOutputStream();
+            byte[] b = new byte[16384];
+            int n;
+            while ((n = in.read(b)) > 0) o.write(b, 0, n);
+            text = new String(o.toByteArray(), StandardCharsets.UTF_8);
+        }
+        return new String[]{String.valueOf(code), text};
+    }
+
+    // Google 登入：loopback + PKCE，系統瀏覽器授權（不用 WebView）
+    private void googleLogin() {
+        saveOauthSettings();
+        String clientId = prefs.getString("googleClientId", "");
+        String secret = secureGet("googleClientSecret");
+        if (clientId.isEmpty() || secret == null || secret.isEmpty()) {
+            toast("先在進階設定填 Google Client ID 與 Client Secret");
+            if (oauthStatus != null) oauthStatus.setText(
+                    "Google 未設定：填 Client ID＋Secret 後再登入（建立步驟見上方說明）。");
+            return;
+        }
+        String verifier = ChatAuth.newCodeVerifier();
+        String state = ChatAuth.newState();
+        String url = ChatAuth.googleAuthUrl(clientId,
+                ChatAuth.codeChallenge(verifier), state);
+        if (oauthStatus != null) oauthStatus.setText(
+                "已開啟瀏覽器授權 Google，授權後會自動回到 App 完成登入…");
+        new Thread(() -> {
+            try (java.net.ServerSocket server =
+                         new java.net.ServerSocket(ChatAuth.LOOPBACK_PORT)) {
+                server.setSoTimeout(300000);
+                ui.post(() -> openUrl(url));
+                try (java.net.Socket sock = server.accept()) {
+                    java.io.BufferedReader br = new java.io.BufferedReader(
+                            new java.io.InputStreamReader(sock.getInputStream(),
+                                    StandardCharsets.UTF_8));
+                    String line = br.readLine();
+                    String[] parsed = ChatAuth.parseLoopbackRequest(line);
+                    String html = "<html><body><h3>授權完成，請回到愛翻譯 App</h3>"
+                            + "</body></html>";
+                    OutputStream os = sock.getOutputStream();
+                    os.write(("HTTP/1.1 200 OK\r\nContent-Type: text/html; "
+                            + "charset=utf-8\r\nContent-Length: "
+                            + html.getBytes(StandardCharsets.UTF_8).length
+                            + "\r\n\r\n" + html).getBytes(StandardCharsets.UTF_8));
+                    os.flush();
+                    if (parsed == null || !parsed[2].isEmpty()
+                            || parsed[0].isEmpty() || !state.equals(parsed[1]))
+                        throw new Exception("授權被取消或 state 不符（"
+                                + (parsed == null ? "無回應" : parsed[2]) + "）");
+                    String[] r = httpForm("https://oauth2.googleapis.com/token",
+                            ChatAuth.googleTokenBody(clientId, secret,
+                                    parsed[0], verifier));
+                    if (!"200".equals(r[0]))
+                        throw new Exception(ChatAuth.classifySendError(
+                                "Google", Integer.parseInt(r[0]), r[1]));
+                    saveToken("google", new JSONObject(r[1]), null);
+                    ui.post(() -> {
+                        toast("Google/YouTube 登入成功");
+                        refreshOauthUi();
+                    });
+                }
+            } catch (Exception e) {
+                ui.post(() -> {
+                    if (oauthStatus != null) oauthStatus.setText(
+                            "Google 登入失敗：" + e.getMessage()
+                                    + "。下一步：確認 Client ID 類型為「桌面應用程式」、"
+                                    + "同意畫面已加測試使用者，再重新登入。");
+                });
+            }
+        }, "oauth-google").start();
+    }
+
+    // Twitch 登入：官方 device code flow
+    private void twitchLogin() {
+        saveOauthSettings();
+        String clientId = prefs.getString("twitchClientId", "");
+        if (clientId.isEmpty()) {
+            toast("先在進階設定填 Twitch Client ID");
+            if (oauthStatus != null) oauthStatus.setText(
+                    "Twitch 未設定：填 Client ID 後再登入（建立步驟見上方說明）。");
+            return;
+        }
+        new Thread(() -> {
+            try {
+                String[] r = httpForm("https://id.twitch.tv/oauth2/device",
+                        ChatAuth.twitchDeviceBody(clientId));
+                if (!"200".equals(r[0]))
+                    throw new Exception(ChatAuth.classifySendError(
+                            "Twitch", Integer.parseInt(r[0]), r[1]));
+                JSONObject d = new JSONObject(r[1]);
+                String userCode = d.optString("user_code", "");
+                String verify = d.optString("verification_uri",
+                        "https://www.twitch.tv/activate");
+                String deviceCode = d.optString("device_code", "");
+                long interval = Math.max(5, d.optLong("interval", 5)) * 1000L;
+                long deadline = System.currentTimeMillis()
+                        + d.optLong("expires_in", 1800) * 1000L;
+                ui.post(() -> {
+                    if (oauthStatus != null) oauthStatus.setText(
+                            "Twitch 登入代碼：" + userCode
+                                    + "（已開啟 twitch.tv/activate，輸入代碼授權後自動完成）");
+                    openUrl(verify);
+                });
+                while (System.currentTimeMillis() < deadline) {
+                    Thread.sleep(interval);
+                    String[] tr = httpForm("https://id.twitch.tv/oauth2/token",
+                            ChatAuth.twitchDeviceTokenBody(clientId, deviceCode));
+                    if ("200".equals(tr[0])) {
+                        saveToken("twitch", new JSONObject(tr[1]), null);
+                        ui.post(() -> {
+                            toast("Twitch 登入成功");
+                            refreshOauthUi();
+                        });
+                        return;
+                    }
+                    if (!tr[1].contains("authorization_pending")
+                            && !tr[1].contains("slow_down"))
+                        throw new Exception(ChatAuth.classifySendError(
+                                "Twitch", Integer.parseInt(tr[0]), tr[1]));
+                }
+                throw new Exception("device code 已過期，請重新登入");
+            } catch (Exception e) {
+                ui.post(() -> {
+                    if (oauthStatus != null) oauthStatus.setText(
+                            "Twitch 登入失敗：" + e.getMessage()
+                                    + "。下一步：確認 Client ID 正確後重新登入。");
+                });
+            }
+        }, "oauth-twitch").start();
+    }
+
+    // 取得有效 access token（過期自動 refresh）；未登入回 null
+    private String validAccessToken(String platform) throws Exception {
+        JSONObject tok = loadToken(platform);
+        if (tok == null) return null;
+        if (tok.optLong("expiresAt", 0) > System.currentTimeMillis() + 60000)
+            return tok.optString("access", "");
+        String refresh = tok.optString("refresh", "");
+        if (refresh.isEmpty()) return null;
+        String[] r;
+        if ("google".equals(platform)) {
+            String secret = secureGet("googleClientSecret");
+            r = httpForm("https://oauth2.googleapis.com/token",
+                    ChatAuth.googleRefreshBody(
+                            prefs.getString("googleClientId", ""),
+                            secret == null ? "" : secret, refresh));
+        } else {
+            r = httpForm("https://id.twitch.tv/oauth2/token",
+                    ChatAuth.twitchRefreshBody(
+                            prefs.getString("twitchClientId", ""), refresh));
+        }
+        if (!"200".equals(r[0]))
+            throw new Exception(ChatAuth.classifySendError(
+                    "google".equals(platform) ? "Google" : "Twitch",
+                    Integer.parseInt(r[0]), r[1]));
+        saveToken(platform, new JSONObject(r[1]), refresh);
+        JSONObject fresh = loadToken(platform);
+        return fresh == null ? null : fresh.optString("access", "");
+    }
+
+    private void chatSendClicked() {
+        String text = chatSendInput == null ? ""
+                : chatSendInput.getText().toString().trim();
+        if (text.isEmpty()) { toast("先輸入要發送的訊息"); return; }
+        String url = currentUrl.isEmpty()
+                ? urlInput.getText().toString().trim() : currentUrl;
+        String ytId = LiveChat.youtubeId(url);
+        String twCh = ytId == null ? LiveChat.twitchChannel(url) : null;
+        if (ytId == null && twCh == null) {
+            toast("目前連結不是 YouTube／Twitch 直播，無法發言");
+            return;
+        }
+        boolean translateFirst = chatSendTranslateBox != null
+                && chatSendTranslateBox.isChecked();
+        String liveLang = sourceBase();
+        if (!translateFirst || "auto".equals(liveLang)
+                || liveLang.startsWith("zh")) {
+            confirmAndSend(text, ytId, twCh);
+            return;
+        }
+        // 先翻譯成直播語言（來源語言設定）預覽，確認後送出
+        chatSendBtn.setEnabled(false);
+        String srcMl = mlLang("zh-TW"), tgtMl = mlLang(liveLang);
+        Translator tr = Translation.getClient(new TranslatorOptions.Builder()
+                .setSourceLanguage(srcMl).setTargetLanguage(tgtMl).build());
+        tr.downloadModelIfNeeded(new DownloadConditions.Builder().build())
+                .addOnSuccessListener(v -> tr.translate(text)
+                        .addOnSuccessListener(out -> {
+                            chatSendBtn.setEnabled(true);
+                            new AlertDialog.Builder(this)
+                                    .setTitle("翻譯預覽（"
+                                            + LiveChat.langLabel(liveLang) + "）")
+                                    .setMessage("原文：" + text + "\n譯文：" + out)
+                                    .setPositiveButton("送出譯文",
+                                            (d, w) -> confirmAndSend(out, ytId, twCh))
+                                    .setNeutralButton("送出原文",
+                                            (d, w) -> confirmAndSend(text, ytId, twCh))
+                                    .setNegativeButton("取消", null)
+                                    .show();
+                        })
+                        .addOnFailureListener(e -> {
+                            chatSendBtn.setEnabled(true);
+                            toast("翻譯失敗：" + e.getMessage()
+                                    + "（可取消勾選先翻譯，直接送出原文）");
+                        }))
+                .addOnFailureListener(e -> {
+                    chatSendBtn.setEnabled(true);
+                    toast("翻譯模型下載失敗：" + e.getMessage());
+                });
+    }
+
+    private void confirmAndSend(String text, String ytId, String twCh) {
+        chatSendBtn.setEnabled(false);
+        new Thread(() -> {
+            String result;
+            try {
+                result = ytId != null ? sendYouTubeChat(ytId, text)
+                        : sendTwitchChat(twCh, text);
+            } catch (Exception e) {
+                result = e.getMessage();
+            }
+            final String msg = result;
+            ui.post(() -> {
+                chatSendBtn.setEnabled(true);
+                toast(msg);
+                if (msg.startsWith("已送出") && chatSendInput != null)
+                    chatSendInput.setText("");
+                if (chatAuthStatus != null) chatAuthStatus.setText("發言：" + msg);
+            });
+        }, "chat-send").start();
+    }
+
+    private String sendYouTubeChat(String videoId, String text) throws Exception {
+        if (prefs.getString("googleClientId", "").isEmpty())
+            return "尚未設定 Google Client ID（進階設定），不能登入發言";
+        String token = validAccessToken("google");
+        if (token == null) return "尚未登入 Google/YouTube（進階設定登入後再送）";
+        String[] v = httpJson("https://www.googleapis.com/youtube/v3/videos"
+                + "?part=liveStreamingDetails&id=" + videoId, "GET", null, token, null);
+        if (!"200".equals(v[0]))
+            return ChatAuth.classifySendError("YouTube",
+                    Integer.parseInt(v[0]), v[1]);
+        String liveChatId = ChatAuth.activeLiveChatId(new JSONObject(v[1]));
+        if (liveChatId == null)
+            return "找不到進行中的聊天室：直播未開始/已結束/聊天關閉，無法發言";
+        String[] r = httpJson("https://www.googleapis.com/youtube/v3/"
+                + "liveChat/messages?part=snippet", "POST",
+                ChatAuth.youtubeInsertBody(liveChatId, text), token, null);
+        if (!"200".equals(r[0]))
+            return ChatAuth.classifySendError("YouTube",
+                    Integer.parseInt(r[0]), r[1]);
+        return "已送出到 YouTube 聊天室";
+    }
+
+    private String sendTwitchChat(String channel, String text) throws Exception {
+        String clientId = prefs.getString("twitchClientId", "");
+        if (clientId.isEmpty())
+            return "尚未設定 Twitch Client ID（進階設定），不能登入發言";
+        String token = validAccessToken("twitch");
+        if (token == null) return "尚未登入 Twitch（進階設定登入後再送）";
+        String[] me = httpJson("https://api.twitch.tv/helix/users",
+                "GET", null, token, clientId);
+        if (!"200".equals(me[0]))
+            return ChatAuth.classifySendError("Twitch",
+                    Integer.parseInt(me[0]), me[1]);
+        String senderId = ChatAuth.helixUserId(new JSONObject(me[1]));
+        String[] bc = httpJson("https://api.twitch.tv/helix/users?login=" + channel,
+                "GET", null, token, clientId);
+        if (!"200".equals(bc[0]))
+            return ChatAuth.classifySendError("Twitch",
+                    Integer.parseInt(bc[0]), bc[1]);
+        String broadcasterId = ChatAuth.helixUserId(new JSONObject(bc[1]));
+        if (senderId == null || broadcasterId == null)
+            return "找不到 Twitch 頻道或登入帳號，無法發言";
+        String[] r = httpJson("https://api.twitch.tv/helix/chat/messages",
+                "POST", ChatAuth.twitchSendBody(broadcasterId, senderId, text),
+                token, clientId);
+        if (!"200".equals(r[0]))
+            return ChatAuth.classifySendError("Twitch",
+                    Integer.parseInt(r[0]), r[1]);
+        String drop = ChatAuth.twitchDropReason(new JSONObject(r[1]));
+        return drop == null ? "已送出到 Twitch 聊天室（#" + channel + "）"
+                : "Twitch 未送出：" + drop;
     }
 
     // ---------- Twitch 匿名 IRC ----------
@@ -4055,10 +4757,7 @@ public class MainActivity extends Activity {
     }
 
     private String youtubeId(String url) {
-        Matcher m = Pattern.compile(
-            "(?:youtube\\.com/(?:watch\\?v=|live/|shorts/|embed/)|youtu\\.be/)([A-Za-z0-9_-]{6,})")
-            .matcher(url);
-        return m.find() ? m.group(1) : null;
+        return LiveChat.youtubeId(url);
     }
 
     // ---------- 主按鈕 / 模式啟停 ----------

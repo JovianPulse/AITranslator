@@ -33,18 +33,31 @@ public final class LiveChat {
         public String continuation = null;
         public boolean isReplay = false;
         public boolean hasRenderer = false;
+        public java.util.List<Msg> initialActions = new ArrayList<>();
     }
 
     // ---------- 連結辨識 ----------
-    private static final Pattern YT_ID = Pattern.compile(
-            "(?:youtube\\.com/(?:watch\\?v=|live/|shorts/|embed/)|youtu\\.be/)([A-Za-z0-9_-]{6,})");
+    // v1.6.11：真機回報讀不到聊天。舊 pattern 只認 watch?v=（v 必須是第一個
+    // 參數），分享連結常見 watch?si=…&v=…、watch?feature=share&v=… 會擷取
+    // 失敗、聊天直接判「不是 YouTube 連結」。改為：路徑型（live/shorts/embed/
+    // v/clip 不含）與查詢參數 v=（任意位置）都認，含 m./music./nocookie 網域
+    // 與分享文字中夾帶的連結。
+    private static final Pattern YT_PATH_ID = Pattern.compile(
+            "(?:youtube(?:-nocookie)?\\.com/(?:live/|shorts/|embed/|v/)|youtu\\.be/)"
+                    + "([A-Za-z0-9_-]{6,})");
+    private static final Pattern YT_QUERY_ID = Pattern.compile(
+            "youtube(?:-nocookie)?\\.com/watch\\?[^\\s#]*[?&]v=([A-Za-z0-9_-]{6,})"
+                    + "|youtube(?:-nocookie)?\\.com/watch\\?v=([A-Za-z0-9_-]{6,})");
     private static final Pattern TW_CH = Pattern.compile(
             "twitch\\.tv/([A-Za-z0-9_]{2,25})(?:[/?#]|$)");
 
     public static String youtubeId(String url) {
         if (url == null) return null;
-        Matcher m = YT_ID.matcher(url);
-        return m.find() ? m.group(1) : null;
+        Matcher m = YT_PATH_ID.matcher(url);
+        if (m.find()) return m.group(1);
+        m = YT_QUERY_ID.matcher(url);
+        if (m.find()) return m.group(1) != null ? m.group(1) : m.group(2);
+        return null;
     }
 
     public static String twitchChannel(String url) {
@@ -74,6 +87,8 @@ public final class LiveChat {
                 info.hasRenderer = true;
                 info.isReplay = r.optBoolean("isReplay", false);
                 info.continuation = firstContinuation(r.optJSONArray("continuations"));
+                JSONArray acts = r.optJSONArray("actions");
+                if (acts != null) info.initialActions = parseActionsArray(acts);
                 return true;
             }
             JSONArray names = j.names();
@@ -145,12 +160,32 @@ public final class LiveChat {
         if (cc == null) return out;
         JSONArray actions = cc.optJSONArray("actions");
         if (actions == null) return out;
+        return parseActionsArray(actions);
+    }
+
+    // actions 陣列解析（get_live_chat 與 liveChatRenderer 初始 actions 共用）。
+    // v1.6.11 補 replayChatItemAction／replaceChatItemAction 變體，避免整批漏訊息。
+    public static List<Msg> parseActionsArray(JSONArray actions) {
+        List<Msg> out = new ArrayList<>();
+        if (actions == null) return out;
         for (int i = 0; i < actions.length(); i++) {
             JSONObject a = actions.optJSONObject(i);
             if (a == null) continue;
             JSONObject add = a.optJSONObject("addChatItemAction");
             if (add != null) {
                 Msg m = parseYtItem(add.optJSONObject("item"));
+                if (m != null) out.add(m);
+                continue;
+            }
+            JSONObject replay = a.optJSONObject("replayChatItemAction");
+            if (replay != null) {
+                JSONArray inner = replay.optJSONArray("actions");
+                if (inner != null) out.addAll(parseActionsArray(inner));
+                continue;
+            }
+            JSONObject replace = a.optJSONObject("replaceChatItemAction");
+            if (replace != null) {
+                Msg m = parseYtItem(replace.optJSONObject("replacementItem"));
                 if (m != null) out.add(m);
                 continue;
             }

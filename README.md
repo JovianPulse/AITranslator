@@ -7,7 +7,7 @@
 
 | 版本 | 目錄 | 狀態 |
 |---|---|---|
-| Android App | `apps/android/` | v1.6.10：通用版 APK（含 arm64-v8a、armeabi-v7a、x86、x86_64 四種 ABI，功能同 v1.6.9，APK 由 29,204,956 bytes 增至 98,551,358 bytes，見下方「注意」）；v1.6.9：YouTube＋Twitch 公開直播聊天室翻譯（免登入免金鑰，見下方專節）；v1.6.8：對話／語音／畫面・截圖・文字翻譯不用直播連結（進入不顯示連結欄位／播放器／貼連結步驟，語音啟動不再被「先貼上直播連結」擋下）；v1.6.7：本地/雲端模型設定優化（供應商範本、辨識/翻譯/OCR 分開模型、GET /models 清單、逾時/重試/溫度/串流、備援順序、分項連線測試、用量估算、設定匯出入不含金鑰、恢復預設）＋四大功能入口（影片即時翻譯→對話翻譯→語音翻譯→畫面・截圖・文字翻譯 OCR）＋直觀三步流程（貼連結→開始翻譯→看字幕）、推薦模型一鍵下載、進階設定收合；三模式（內部音訊／麥克風／本地後端串流）＋CPU ONNX 辨識（SenseVoice 預設・Moonshine Base JA・Streaming Zipformer 八語）＋ML Kit 翻譯＋硬體檢測建議 |
+| Android App | `apps/android/` | v1.6.11：分 ABI 四包（arm64-v8a 一般手機／armeabi-v7a 舊 32 位元／x86_64・x86 模擬器，取代 v1.6.10 通用單包 98,551,358 bytes）＋修 YouTube 聊天讀不到（貼連結自動連、分享格式、雙路徑重試、狀態診斷）＋登入發聊天訊息（Google/Twitch 官方 OAuth，自建 Client ID）；v1.6.10：通用版 APK；v1.6.9：YouTube＋Twitch 公開直播聊天室翻譯（免登入免金鑰，見下方專節）；v1.6.8：對話／語音／畫面・截圖・文字翻譯不用直播連結（進入不顯示連結欄位／播放器／貼連結步驟，語音啟動不再被「先貼上直播連結」擋下）；v1.6.7：本地/雲端模型設定優化（供應商範本、辨識/翻譯/OCR 分開模型、GET /models 清單、逾時/重試/溫度/串流、備援順序、分項連線測試、用量估算、設定匯出入不含金鑰、恢復預設）＋四大功能入口（影片即時翻譯→對話翻譯→語音翻譯→畫面・截圖・文字翻譯 OCR）＋直觀三步流程（貼連結→開始翻譯→看字幕）、推薦模型一鍵下載、進階設定收合；三模式（內部音訊／麥克風／本地後端串流）＋CPU ONNX 辨識（SenseVoice 預設・Moonshine Base JA・Streaming Zipformer 八語）＋ML Kit 翻譯＋硬體檢測建議 |
 | Windows 本地版 | `apps/windows/` | v1.6.0：YouTube＋Twitch 公開直播聊天室翻譯；v1.5.0 四入口、本地/雲端模型設定、yt-dlp/ffmpeg 抓串流 |
 | 瀏覽器插件 | `apps/extension/` | v0.4.0：YouTube＋Twitch 公開直播聊天室翻譯；頁面字幕/captureStream 切塊送後端；本地/雲端模型設定優化（XPI 未簽章） |
 | Muse 空間版 | `apps/space/` | 待上傳：規格與匯出（沙盒無法擷取嵌入播放器音訊） |
@@ -22,6 +22,42 @@
 ```bash
 cd apps/android && ./gradlew assembleRelease
 ```
+
+## Android 聊天室翻譯與登入發言（v1.6.11）
+
+v1.6.11 修真機回報「YouTube 聊天讀不到」：貼上／輸入／最近連結即自動連
+聊天（不需先按播放或開始字幕翻譯；舊版只在按播放時啟動）；連結擷取支援
+`watch?si=…&v=…` 等分享格式（舊版 v 必須是第一個參數）；連線改觀看頁＋
+首頁/`/next` 雙路徑、失敗自動重試（舊版單一路徑失敗即結束）；狀態顯示
+輪詢次數／最近回應則數，0 則顯示原因（等待訊息／聊天關閉／會員限定／
+連線失敗與下一步）不空白。
+
+登入發言（App 版先行）：聊天面板有發言框，可直接送出，或勾「先翻譯成
+直播語言預覽」輸入中文→譯文預覽→確認送出。登入走官方 OAuth、不用
+WebView 登入，憑證需自建（免費），填在進階設定「聊天登入發言」：
+
+- **Google/YouTube**：Google Cloud Console 建專案→啟用 YouTube Data
+  API v3→OAuth 同意畫面（外部，加入自己的測試使用者）→憑證→建立 OAuth
+  用戶端 ID（類型「桌面應用程式」）→填 Client ID＋Client Secret。
+  登入開系統瀏覽器授權，redirect 為本機
+  `http://127.0.0.1:8765/oauth2callback`（桌面類型自動允許 loopback，
+  不用在主控台填 redirect URI）。scope 只取 `youtube.force-ssl`，
+  發言走官方 `liveChatMessages.insert`（先以 `videos.list` 取
+  `activeLiveChatId`）。注意 Data API 有每日配額，發言與查詢都耗配額。
+- **Twitch**：dev.twitch.tv/console 建應用程式→填 Client ID（免
+  secret、免 redirect URI）。登入用官方 device code flow：App 顯示
+  代碼並開啟 twitch.tv/activate，輸入代碼授權。scope 只取
+  `user:write:chat`，發言走 Helix Send Chat Message。
+- 未填 Client ID 不能登入發言，介面明示、不假裝已登入。token 以
+  Android Keystore 加密保存、遮罩顯示、登出清除，不進設定匯出/repo。
+  失敗顯示原因（配額／權限／慢速模式／會員限定等）與下一步。
+- 真帳號登入與真發言待填 Client ID 後真機實測，尚未驗證。
+
+分 ABI 下載（v1.6.11 起，不再發通用單包）：一般手機選 **arm64-v8a**
+（含紅米 Note 10 5G）、舊 32 位元手機選 **armeabi-v7a**、電腦模擬器選
+**x86_64**（舊模擬器 x86）。資產命名
+`AITranslator-android-v1.6.11-<abi>.apk`，versionCode 分別為
+311／312／313／314，CI 解包驗證每包只含對應 ABI 的 .so。
 
 ## Android 聊天室翻譯（v1.6.9）
 
@@ -125,19 +161,17 @@ debug 簽章 prerelease 測試版並明示，非正式版，安裝前需解除�
 `ANDROID_KEY_PASSWORD` 則以該金鑰簽 release；未設定時一般 push 用 debug
 簽章（僅供測試，無法覆蓋安裝正式版）。
 
-注意：v1.6.10 起 App 為通用版 APK，打包 arm64-v8a、armeabi-v7a、x86、
-x86_64 四種 ABI（已解包驗證 ML Kit translate 17.0.3、ML Kit OCR
-text-recognition-bundled-common 16.0.0、sherpa-onnx v1.13.5/ONNX Runtime
-三組原生依賴皆提供四種 ABI 的 .so；OCR 各 script AAR 本身無 .so）。
-代價是 APK 由 v1.6.9（僅 arm64-v8a）29,204,956 bytes 增至
-98,551,358 bytes（約 3.37 倍；Release 資產實測大小）。
-32 位元（armeabi-v7a/x86）與 x86_64 裝置/模擬器實裝尚未真機驗證。
+注意：v1.6.10 曾為通用版 APK（含四種 ABI，98,551,358 bytes）；
+v1.6.11 起改分 ABI 四包（見上方選包說明），每包只含對應 ABI 的 .so
+（ML Kit translate/OCR、sherpa-onnx 三組原生依賴皆提供四種 ABI，
+v1.6.10 已解包驗證）。32 位元（armeabi-v7a/x86）與 x86_64
+裝置/模擬器實裝尚未真機驗證。
 
 ## 目錄分類（monorepo）
 
 ```
 AITranslator/
-  apps/android/      # Android App（v1.6.10）
+  apps/android/      # Android App（v1.6.11）
   apps/windows/      # Windows 本地版（待補上）
   apps/extension/    # 瀏覽器插件（待補上）
   apps/space/        # Muse 空間版規格/匯出（待補上）

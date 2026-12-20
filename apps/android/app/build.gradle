@@ -7,14 +7,32 @@ android {
         applicationId "com.ailivetranslate.app"
         minSdk 26
         targetSdk 33
-        versionCode 30
-        versionName "1.6.10"
-        // v1.6.10 通用版：打包全部可用 ABI。已解包驗證三組原生依賴皆提供
-        // 四種 ABI：ML Kit translate 17.0.3（libtranslate_jni.so）、ML Kit OCR
-        // text-recognition-bundled-common 16.0.0（libmlkit_google_ocr_pipeline.so，
-        // 各 script AAR 本身無 .so）、sherpa-onnx v1.13.5（libonnxruntime.so＋
-        // libsherpa-onnx-jni/c-api/cxx-api.so）。代價是 APK 明顯變大（見 README）。
-        ndk { abiFilters "arm64-v8a", "armeabi-v7a", "x86", "x86_64" }
+        versionCode 31
+        versionName "1.6.11"
+        // v1.6.11 起分 ABI 打包（使用者選定分開，取代 v1.6.10 通用單包
+        // 98,551,358 bytes）：四個 APK 各只含對應 ABI .so。三組原生依賴
+        // （ML Kit translate/OCR、sherpa-onnx）皆提供四種 ABI（v1.6.10 已解包驗證）。
+        // versionCode 以 splits 偏移區分：arm64-v8a 311、armeabi-v7a 312、
+        // x86_64 313、x86 314（皆 > v1.6.10 的 30）。
+    }
+    splits {
+        abi {
+            enable true
+            reset()
+            include "arm64-v8a", "armeabi-v7a", "x86_64", "x86"
+            universalApk false
+        }
+    }
+    // 各 ABI versionCode 偏移（可辨識且大於 v1.6.10 的 30）
+    def abiVersionCodes = ["arm64-v8a": 311, "armeabi-v7a": 312,
+                           "x86_64": 313, "x86": 314]
+    applicationVariants.all { variant ->
+        variant.outputs.each { output ->
+            def abi = output.getFilter(com.android.build.OutputFile.ABI)
+            if (abi != null && abiVersionCodes.containsKey(abi)) {
+                output.versionCodeOverride = abiVersionCodes[abi]
+            }
+        }
     }
     signingConfigs {
         release {

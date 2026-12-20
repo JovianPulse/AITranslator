@@ -52,35 +52,56 @@ jobs:
           # 無 keystore secrets 時 build.gradle 退回 debug 簽章（僅供測試）。
           # v1.6.9 先跑聊天解析單元測試（fixture），再一律 assembleRelease
           gradle testReleaseUnitTest assembleRelease
-          APK=$(find app/build/outputs/apk -name '*.apk' | head -1)
           VER=$(grep -o 'versionName "[^"]*"' app/build.gradle | cut -d'"' -f2)
-          cp "$APK" "AITranslator-android-v${VER}.apk"
-          echo "APK_NAME=AITranslator-android-v${VER}.apk" >> "$GITHUB_ENV"
           if [ "$HAS_KEYSTORE" = "1" ]; then
             echo "簽章：正式 release keystore，可覆蓋更新。" > release-signing-note.md
           else
             echo "簽章：debug 簽章測試版（非正式版），安裝前請先解除安裝舊版，設定與已下載模型會重設。" > release-signing-note.md
             echo "::warning::DEBUG-SIGNED TEST BUILD v${VER} (not formal release)"
           fi
-          APK_FILE="AITranslator-android-v${VER}.apk"
-          for abi in arm64-v8a armeabi-v7a x86 x86_64; do
-            unzip -l "$APK_FILE" "lib/$abi/*.so" | grep -q '\.so' || { echo "::error::APK missing native libs for $abi"; exit 1; }
-          done
           {
             echo ""
-            echo "通用版 APK（v1.6.10 起）：含 arm64-v8a、armeabi-v7a、x86、x86_64 四種 ABI 原生庫（ML Kit 翻譯/OCR 與 sherpa-onnx/ONNX Runtime 依賴皆提供四種，已解包驗證）。"
-            echo "APK 大小：$(stat -c%s "$APK_FILE") bytes（v1.6.9 僅 arm64-v8a 為 29,204,956 bytes）。"
+            echo "## 下載哪一個？（v1.6.11 起分 ABI 打包，取代 v1.6.10 通用單包 98,551,358 bytes）"
             echo ""
-            echo 'APK 內 lib/ 清單：'
-            echo '```'
-            unzip -l "$APK_FILE" 'lib/*'
-            echo '```'
+            echo "- 一般手機（近幾年 Android，含紅米 Note 10 5G）：**arm64-v8a**"
+            echo "- 舊 32 位元手機：**armeabi-v7a**"
+            echo "- 電腦模擬器：**x86_64**（舊模擬器 x86）"
+            echo ""
+            echo "各包 versionCode：arm64-v8a 311、armeabi-v7a 312、x86_64 313、x86 314。"
+            echo ""
+            echo "## v1.6.11 更新"
+            echo ""
+            echo "- 修 YouTube 聊天讀不到：貼上/輸入/最近連結即自動連聊天（不需先按播放或開始翻譯）；連結擷取支援 watch?si=…&v=… 等分享格式；連線改觀看頁＋首頁/next 雙路徑、失敗自動重試；狀態顯示輪詢次數與最近回應則數，0 則顯示原因不空白。"
+            echo "- 登入發聊天訊息（App 版）：Google/YouTube 與 Twitch 官方 OAuth（自建 Client ID 填進階設定，未設定不能登入發言）；聊天面板發言框可直接送出或先翻譯成直播語言預覽確認；YouTube 走官方 liveChatMessages.insert、Twitch 走 Helix Send Chat Message。真帳號登入與真發言待填 Client ID 後實測，未驗證。"
+            echo "- 分 ABI 四包（見上），不再發通用單包。"
+            echo ""
+            echo "## 資產大小與 ABI 驗證（CI 解包檢查：每包只含對應 ABI .so）"
+            echo ""
           } >> release-signing-note.md
+          for abi in arm64-v8a armeabi-v7a x86_64 x86; do
+            SRC=$(find app/build/outputs/apk -name "*${abi}*.apk" | head -1)
+            if [ -z "$SRC" ]; then echo "::error::missing APK for $abi"; exit 1; fi
+            OUT="AITranslator-android-v${VER}-${abi}.apk"
+            cp "$SRC" "$OUT"
+            # 本包必須含對應 ABI .so，且不得含其他 ABI .so
+            unzip -l "$OUT" "lib/${abi}/*.so" | grep -q '\.so' || { echo "::error::$OUT missing lib/$abi .so"; exit 1; }
+            for other in arm64-v8a armeabi-v7a x86_64 x86; do
+              if [ "$other" != "$abi" ] && unzip -l "$OUT" "lib/${other}/*.so" | grep -q '\.so'; then
+                echo "::error::$OUT unexpectedly contains lib/$other .so"; exit 1
+              fi
+            done
+            SIZE=$(stat -c%s "$OUT")
+            echo "- \`$OUT\`：${SIZE} bytes（只含 lib/${abi}/）" >> release-signing-note.md
+            echo "$OUT $SIZE bytes"
+          done
           cat release-signing-note.md >> "$GITHUB_STEP_SUMMARY"
       - name: Verify APK signature
         working-directory: apps/android
         run: |
-          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs AITranslator-android-v*.apk
+          for f in AITranslator-android-v*.apk; do
+            echo "== $f"
+            "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs "$f"
+          done
       - name: Remove keystore
         if: always()
         run: rm -f "$RUNNER_TEMP/release.keystore"
