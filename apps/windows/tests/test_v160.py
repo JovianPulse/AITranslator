@@ -17,9 +17,9 @@ def msg(text, author="user", mid="", kind="normal", priority=False, emotes=None,
 
 class TestVersionAndSettings(unittest.TestCase):
     def test_version_and_defaults(self):
-        self.assertEqual(app.VERSION, "1.6.6")
+        self.assertEqual(app.VERSION, "1.6.7")
         self.assertIn("v1.6.1", app.HTML)
-        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.6")
+        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.7")
         cfg = app.normalize_config({})
         self.assertEqual(cfg["chat_translate_mode"], "auto")
         self.assertFalse(cfg["chat_only_translated"])
@@ -369,7 +369,7 @@ class TestChatEndpoints(unittest.TestCase):
         self.assertEqual(code, 204)
 
     def test_ui_markers(self):
-        for marker in ("聊天室翻譯（YouTube／Twitch 公開直播與直播存檔重播）", "開啟聊天室翻譯",
+        for marker in ("聊天室／彈幕翻譯（YouTube／Twitch 公開直播、存檔重播、Bilibili 直播彈幕）", "開啟聊天室翻譯",
                        "只看譯文", "只翻選定語系", "原文＋譯文雙行",
                        "暫停接收", "抽樣丟棄", "v1.6.1"):
             self.assertIn(marker, app.HTML)

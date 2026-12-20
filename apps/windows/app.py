@@ -5,6 +5,7 @@ Python 3.10+ 標準函式庫核心，零必裝依賴。
 """
 import argparse, base64, hashlib, io, json, math, os, queue, re, secrets, shutil
 import socket, sqlite3, ssl, struct, subprocess, sys, tempfile, threading, time, urllib.parse
+import zlib
 import urllib.request, uuid, wave, zipfile
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -13,9 +14,13 @@ from pathlib import Path
 BASE = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("AILT_DATA_DIR", BASE / "data"))
 TOOLS = BASE / "tools"
-VERSION = "1.6.6"
+VERSION = "1.6.7"
 SETTINGS_VERSION = 6
 CHANGELOG = [
+    {"version": "1.6.7", "date": "2026-12-21",
+     "items": ["雙軌精修字幕：快速軌既有引擎即時顯示不等待；已啟用 Bilibili Index-Translate 範本時，精修軌以批次（10 句或 6 秒）依前後文/角色名/術語表重譯，回來只替換對應句（逐字稿保留原文與快速譯文可查、標示實際引擎與精修狀態，不跳動錯位）。編號/行數對齊驗證，不一致逐句重試、仍失敗保留快速譯文；限流（429/412）/逾時/離線自動降載停用精修 120 秒並明示。精修可開關；未啟用 Index 範本不送出。適用 ASR 原文字幕（YouTube/Twitch/Bilibili 音訊辨識）與 Bilibili 官方字幕（播放位置附近視窗精修）",
+               "搜尋結果翻譯：Bilibili/YouTube/Twitch 搜尋結果標題/簡介/頻道（UP主）批次翻譯成目標語言（快取去重、簡中轉繁本地處理），可切換原文/譯文；翻譯失敗保留原文不擋搜尋與播放。關鍵字可選先翻成簡體中文/日文/英文預覽（可見可改，按下才用譯文搜尋，不偷改）",
+               "Bilibili 直播彈幕翻譯：匿名 WebSocket 接公開彈幕（getDanmuInfo 免登入 token、uid=0、不擷取 Cookie、不冒充登入；未登入暱稱由官方遮罩、彈幕文字可讀），沿用聊天預設（語系偵測/去重/忙碌抽樣/重要優先/原文+譯文），快速軌先顯示、Index 精修俚語後替換；接不到（未開播/風控/網路擋直連）照實降級明示。發言草稿新增語氣（禮貌/口語/粉絲聊天）：中文翻直播語言先預覽確認，沿用複製貼上邊界不自動送出"]},
     {"version": "1.6.6", "date": "2026-12-21",
      "items": ["Index-Translate 一鍵範本正式化：名稱「Bilibili Index-Translate（免費公開 API，免申請）」，一鍵只設定翻譯端點與模型，OCR/圖文視覺同步套用並標用途，不改 STT；免金鑰公開端點正式支援、不要求假金鑰。套用前後明示文字/圖片送 Bilibili、額度/限流/可用性無保證、失敗退回既有引擎；不自動預設",
                "字幕/聊天彈幕/圖文分開 prompt：字幕繁中台灣用語、只輸出譯文、保留行數/順序/專名/術語表，批次行數不一致逐句重試或退回；連線測試一鍵驗證文字翻譯，圖文另報端點/模型狀態",
@@ -103,6 +108,12 @@ DEFAULTS = {
     "chat_overlay_font_size": 14, "chat_send_lang": "ja",
     # v1.6.4 Bilibili 彈幕開關（預設開；翻譯字幕疊在 iframe 外層上方）
     "bilibili_danmaku": True,
+    # v1.6.7 三項精修：雙軌精修（只在已啟用 Index-Translate 範本時送出）、
+    # 搜尋結果翻譯、發言草稿語氣
+    "refine_enabled": True,
+    "search_translate_enabled": True,
+    "search_translate_original": False,
+    "chat_send_tone": "casual",  # polite 禮貌 / casual 口語 / fan 粉絲聊天
 }
 # v1.4.1 供應商預設範本：套用只填端點與建議模型（模型欄已有值不覆寫），金鑰永遠自己填。
 # 本地範本（Ollama/LM Studio）免費離線、資料不離開電腦；雲端範本會送出文字/圖片/音訊、
@@ -495,9 +506,13 @@ TRANSLATOR = TranslationEngine()
 
 def subtitle_event(index, start, end, source, translated, source_kind,
                    lang="", latency_ms=0):
+    # v1.6.7 雙軌：translated 顯示用（精修後替換），fast_translated 保留
+    # 快速譯文可查，refine_status: fast/pending/refined/kept_fast/off
     return {"index": index, "start": round(float(start), 2),
             "end": round(float(end), 2), "source": source,
-            "translated": translated, "source_kind": source_kind,
+            "translated": translated, "fast_translated": translated,
+            "refine_status": "fast", "refine_engine": "",
+            "source_kind": source_kind,
             "lang": lang, "latency": round(latency_ms / 1000, 1),
             "latency_ms": int(latency_ms)}
 
@@ -738,6 +753,12 @@ def normalize_config(cfg):
     cfg["chat_overlay_enabled"] = bool(cfg.get("chat_overlay_enabled"))
     cfg["subtitle_visible"] = cfg.get("subtitle_visible") is not False
     cfg["bilibili_danmaku"] = cfg.get("bilibili_danmaku") is not False
+    cfg["refine_enabled"] = cfg.get("refine_enabled") is not False
+    cfg["search_translate_enabled"] = \
+        cfg.get("search_translate_enabled") is not False
+    cfg["search_translate_original"] = bool(cfg.get("search_translate_original"))
+    if cfg.get("chat_send_tone") not in ("polite", "casual", "fan"):
+        cfg["chat_send_tone"] = "casual"
     cfg["search_collapsed"] = cfg.get("search_collapsed") is not False
     cfg["chat_overlay_opacity"] = _clamp_num(cfg.get("chat_overlay_opacity"), 0.2, 1.0, 0.85, float)
     cfg["chat_overlay_font_size"] = int(_clamp_num(cfg.get("chat_overlay_font_size"), 11, 22, 14, float))
@@ -1019,6 +1040,7 @@ def parse_youtube_html(html):
                     "platform": "youtube", "id": v["videoId"],
                     "title": _runs_text(v.get("title", {})) or "（無標題）",
                     "channel": _runs_text(v.get("ownerText", {})) or _runs_text(v.get("longBylineText", {})),
+                    "description": _runs_text(v.get("descriptionSnippet", {}))[:200],
                     "live": live, "viewers": viewers,
                     "published": published, "length": length,
                     "meta": "・".join(meta_parts),
@@ -1974,6 +1996,7 @@ def _twitch_result(login, channel, title, live, viewers_count=-1, game="",
         meta_parts.append(game)
     return {"platform": "twitch", "id": login,
             "title": title or channel or login, "channel": channel or login,
+            "description": game or "",
             "live": bool(live),
             "viewers": (f"{viewers_count} 人正在收看"
                         if live and viewers_count is not None
@@ -2489,7 +2512,8 @@ def stt_transcribe(wav_path, cfg):
         return (d.get("text") or "").strip(), d.get("language", "")
     raise RuntimeError("尚未設定 STT 供應商：請到設定選 Breeze-ASR-25 / faster-whisper / sherpa-onnx / whisper.cpp / OpenAI 相容端點")
 
-def _translate_raw(text, cfg, context=None, glossary=None):
+def _translate_raw(text, cfg, context=None, glossary=None,
+                   system_override=None):
     if not text: return ""
     provider = cfg.get("translate_provider", "none")
     target = LANGS.get(cfg.get("target_lang"), cfg.get("target_lang"))
@@ -2506,7 +2530,7 @@ def _translate_raw(text, cfg, context=None, glossary=None):
             raise RuntimeError("翻譯供應商未設定完整：需要端點與模型名稱（例如 Ollama 的 qwen2.5:7b）")
         headers = {}
         if cfg.get("translate_key"): headers["Authorization"] = "Bearer " + cfg["translate_key"]
-        system = f"你是即時字幕翻譯。把使用者文字翻成{target}，只輸出譯文，不要解釋。保留專有名詞。"
+        system = system_override or f"你是即時字幕翻譯。把使用者文字翻成{target}，只輸出譯文，不要解釋。保留專有名詞。"
         if glossary:
             system += " 術語表（必須照用）：" + "；".join(f"{a}→{b}" for a, b in glossary.items())
         messages = [{"role": "system", "content": system}]
@@ -2520,9 +2544,12 @@ def _translate_raw(text, cfg, context=None, glossary=None):
         return d["choices"][0]["message"]["content"].strip()
     raise RuntimeError("尚未設定翻譯供應商：請到設定選 OpenAI 相容端點（含 Ollama/LM Studio）或 LibreTranslate")
 
-def translate_text(text, cfg, context=None, glossary=None):
-    return maybe_traditional(_translate_raw(text, cfg, context=context, glossary=glossary),
-                             cfg.get("target_lang"))
+def translate_text(text, cfg, context=None, glossary=None,
+                   system_override=None):
+    return maybe_traditional(
+        _translate_raw(text, cfg, context=context, glossary=glossary,
+                       system_override=system_override),
+        cfg.get("target_lang"))
 
 def provider_readiness(cfg):
     # 狀態與實際一致：雲端辨識模型已填時 STT 算就緒；翻譯依備援順序判定
@@ -2833,6 +2860,539 @@ def translate_any(text, cfg):
         return translate_text(text, cfg)
     return TRANSLATOR.translate(text, cfg)
 
+
+# ---------- v1.6.7 雙軌精修字幕 / 搜尋結果翻譯 / 發言草稿語氣 ----------
+# 雙軌原則：快速軌（既有引擎）即時顯示、永不等待精修；精修軌只在使用者
+# 已啟用 Bilibili Index-Translate 範本時才送出（文字送 Bilibili，免費公開
+# API 無限流/條款/SLA 保證），批次依前後文/角色名/術語表重譯，回來只
+# 替換對應句，原文與快速譯文保留可查。編號/行數對齊驗證：不一致逐句
+# 重試，仍失敗保留快速譯文，不跳動錯位、不假裝精修成功。限流/逾時/
+# 離線自動降載停用精修一段時間並明示，快速軌不受影響。
+REFINE_BATCH_SIZE = 10        # 批次句數（實測 15 句約 6.5 秒；10 句兼顧延遲）
+REFINE_FLUSH_SECONDS = 6.0    # 最舊一句等待上限，湊不滿也送
+REFINE_MAX_PENDING = 60       # 佇列上限，超過丟最舊（保留快速譯文並計數）
+REFINE_TIMEOUT = 35.0         # 精修批次逾時（秒）
+REFINE_COOLDOWN = 120.0       # 降載停用秒數
+REFINE_FAIL_LIMIT = 3         # 連續失敗達此數也降載
+REFINE_ENGINE_LABEL = "Index-Translate 精修"
+CHAT_SEND_TONES = {"polite": "禮貌", "casual": "口語", "fan": "粉絲聊天"}
+CHAT_SEND_TONE_RULES = {
+    "polite": "禮貌客氣、用敬語與完整句，適合對主播與不熟的觀眾說話",
+    "casual": "自然口語、像朋友聊天，不要太正式也不要失禮",
+    "fan": "粉絲聊天室語氣：短句、活潑，可保留常見聊天縮寫與表情符號，"
+           "但不要過度刷屏式重複",
+}
+
+def refine_available(cfg):
+    """回 (可用, 原因)。預設只有已啟用 Index 範本才送精修。"""
+    cfg = cfg or {}
+    if cfg.get("refine_enabled") is False:
+        return False, "精修已關閉（影片頁「雙軌精修」開關），只顯示快速譯文"
+    if not is_index_translate(cfg):
+        return False, ("精修只在已啟用「Bilibili Index-Translate（免費公開 "
+                       "API，免申請）」範本時送出；目前未啟用，只顯示快速譯文")
+    if not cloud_configured(cfg, "translate"):
+        return False, "Index-Translate 端點/模型未設定完整，只顯示快速譯文"
+    return True, "精修開啟：快速譯文先顯示，Index-Translate 批次精修後替換對應句"
+
+def parse_numbered_translations(text):
+    """解析「編號. 譯文」逐行回傳，回 {編號: 譯文}（空譯文不收）。"""
+    parts = {}
+    for line in (text or "").splitlines():
+        m = re.match(r"\s*(\d+)[.、)]\s*(.*)", line)
+        if m and m.group(2).strip():
+            parts[int(m.group(1))] = m.group(2).strip()
+    return parts
+
+def _numbered_translate(texts, cfg, target_lang, system, prompt_kind="text",
+                        chat_fn=None, timeout=None):
+    """編號逐行批次翻譯＋對齊驗證。回與 texts 等長的 list，失敗處為 None
+    （呼叫端保留原文/快速譯文）。批次行數/編號不一致時逐句重試一次。
+    chat_fn(messages, cfg) 可注入測試替身；正式走既有供應商路線。"""
+    texts = [t or "" for t in texts]
+    out = [None] * len(texts)
+    idx = [i for i, t in enumerate(texts) if t.strip()]
+    if not idx:
+        return out
+    def call(messages):
+        if chat_fn is not None:
+            return chat_fn(messages, cfg)
+        seq = fallback_sequence(cfg)
+        if "cloud" in seq and (is_index_translate(cfg)
+                               or seq[0] == "cloud"):
+            return _cloud_chat(messages, cfg, timeout=timeout,
+                               purpose="translate")
+        # 既有供應商：把 system 指令併入文字（LibreTranslate 無 system，
+        # 對齊失敗會走逐句重試，仍失敗保留原文並明示）
+        joined = "\n".join(m["content"] for m in messages
+                           if m["role"] == "user")
+        cfg_t = dict(cfg); cfg_t["target_lang"] = target_lang
+        return translate_text(joined, cfg_t)
+    if len(idx) > 1:
+        numbered = "\n".join(f"{n + 1}. {texts[i]}"
+                             for n, i in enumerate(idx))
+        try:
+            joined = call([{"role": "system", "content": system},
+                           {"role": "user", "content": numbered}])
+            parts = parse_numbered_translations(joined)
+            for n, i in enumerate(idx):
+                if parts.get(n + 1):
+                    out[i] = maybe_traditional(parts[n + 1], target_lang)
+        except Exception:
+            pass  # 批次失敗改逐句，單句失敗不卡整體
+    for i in idx:
+        if out[i] is None:
+            try:
+                single = call([{"role": "system", "content": system},
+                               {"role": "user", "content": texts[i]}])
+                # 逐句回傳若仍帶編號前綴，剝掉
+                single = re.sub(r"^\s*\d+[.、)]\s*", "",
+                                (single or "").strip())
+                if single:
+                    out[i] = maybe_traditional(single, target_lang)
+            except Exception:
+                out[i] = None
+    return out
+
+def refine_system_prompt(cfg, target_lang, kind="subtitle",
+                         context_before=None, context_after=None):
+    glossary = parse_glossary((cfg or {}).get("glossary_text"))
+    prompt_kind = "chat" if kind == "chat" else "subtitle"
+    system = index_translate_system_prompt(target_lang, glossary, prompt_kind)
+    system += (" 這是精修重譯：快速譯文已先顯示，你依前後文修正語氣、"
+               "代名詞、俚語/梗與術語一致性；角色名與專有名詞照術語表，"
+               "沒有術語表時前後文出現過的譯法要一致。"
+               "輸入是編號逐行原文，輸出必須同編號逐行譯文，"
+               "行數與編號不可增減、合併或省略。")
+    def fmt(ctx):
+        return "；".join(f"{s}（{t}）" if t else s
+                         for s, t in (ctx or []) if s)
+    before, after = fmt(context_before), fmt(context_after)
+    if before:
+        system += f" 前文（只供理解，不要輸出）：{before}。"
+    if after:
+        system += f" 後文（只供理解，不要輸出）：{after}。"
+    return system
+
+def refine_batch_translate(items, cfg, context_before=None,
+                           context_after=None, kind="subtitle",
+                           chat_fn=None):
+    """items: [{id, source, fast}]。回 {id: 精修譯文}（只含成功且與快速
+    譯文不同者；相同或失敗不回，呼叫端保留快速譯文）。整批連線失敗
+    （逐句也全失敗且有例外）時拋出最後例外供降載判定。"""
+    target = (cfg or {}).get("target_lang") or "zh-TW"
+    system = refine_system_prompt(cfg, target, kind,
+                                  context_before, context_after)
+    errors = []
+    def tracking_chat(messages, c):
+        try:
+            if chat_fn is not None:
+                return chat_fn(messages, c)
+            return _cloud_chat(messages, c, timeout=REFINE_TIMEOUT,
+                               purpose="translate")
+        except Exception as e:
+            errors.append(e)
+            raise
+    results = _numbered_translate([it["source"] for it in items], cfg,
+                                  target, system, prompt_kind=kind,
+                                  chat_fn=tracking_chat)
+    if items and all(r is None for r in results) and errors:
+        raise errors[-1]
+    out = {}
+    for it, refined in zip(items, results):
+        if refined and refined.strip() and refined.strip() != (it.get("fast") or "").strip():
+            out[it["id"]] = refined.strip()
+    return out
+
+def _refine_error_kind(e):
+    msg = str(e)
+    code = getattr(e, "code", None)
+    if code is None:
+        m = re.search(r"\b(412|429)\b", msg)
+        code = int(m.group(1)) if m else None
+    if code in (412, 429):
+        return "rate_limited"
+    if isinstance(e, (TimeoutError,)) or "timed out" in msg.lower() \
+            or "逾時" in msg:
+        return "timeout"
+    if isinstance(e, (urllib.error.URLError, ConnectionError, OSError)) \
+            or "connection" in msg.lower() or "name or service" in msg.lower():
+        return "offline"
+    return "error"
+
+class RefineEngine:
+    """精修佇列：批次送 Index-Translate，結果以 apply_fn(id, refined,
+    meta) 替換對應句。apply_fn 回 False 表示該句已不在顯示/逐字稿
+    （換場次等），計數明示不錯位。"""
+    def __init__(self, name):
+        self.name = name
+        self.lock = threading.Lock()
+        self.pending = []          # [{id, source, fast, kind, priority, ts, seq, apply_fn, meta}]
+        self.history = []          # [{seq, source, translated}] 前後文
+        self.seq = 0
+        self.cache = {}
+        self.stats = {"submitted": 0, "refined": 0, "kept_fast": 0,
+                      "dropped": 0, "cache_hits": 0, "batches": 0,
+                      "failures": 0, "degraded": 0, "stale": 0}
+        self.last_error = ""
+        self.last_latency_ms = 0
+        self.disabled_until = 0.0
+        self.cfg = dict(DEFAULTS)
+        self.chat_fn = None        # 測試注入
+        self._thread = None
+        self._wake = threading.Event()
+    def reset(self):
+        with self.lock:
+            self.pending = []; self.history = []; self.seq = 0
+            self.stats = {k: 0 for k in self.stats}
+            self.last_error = ""; self.disabled_until = 0.0
+    def status(self, cfg=None):
+        cfg = cfg or self.cfg
+        ok, reason = refine_available(cfg)
+        with self.lock:
+            disabled = max(0.0, self.disabled_until - time.time())
+            return {"name": self.name, "enabled": cfg.get("refine_enabled")
+                    is not False, "available": ok and disabled <= 0,
+                    "reason": (f"精修已自動降載停用（{self.last_error}），"
+                               f"約 {int(disabled)} 秒後自動恢復；"
+                               "快速譯文不受影響" if disabled > 0 else reason),
+                    "engine": REFINE_ENGINE_LABEL if ok else "",
+                    "pending": len(self.pending),
+                    "batch_size": REFINE_BATCH_SIZE,
+                    "flush_seconds": REFINE_FLUSH_SECONDS,
+                    "last_latency_ms": self.last_latency_ms,
+                    "last_error": self.last_error,
+                    "disabled_seconds": int(disabled),
+                    "stats": dict(self.stats)}
+    def submit(self, item_id, source, fast, cfg, apply_fn, kind="subtitle",
+               priority=False, meta=None):
+        """回狀態字串：pending/cached/off/degraded/dropped/duplicate。"""
+        source = (source or "").strip()
+        if not source or not (fast or "").strip():
+            return "off"
+        ok, _reason = refine_available(cfg)
+        if not ok:
+            return "off"
+        self.cfg = dict(cfg)
+        target = cfg.get("target_lang") or "zh-TW"
+        # 已是目標語言（快速譯文=原文且語系相同）不送精修，省額度
+        if fast.strip() == source and detect_chat_lang(source) == target:
+            return "off"
+        with self.lock:
+            if time.time() < self.disabled_until:
+                self.stats["dropped"] += 1
+                return "degraded"
+            if any(p["id"] == item_id for p in self.pending):
+                return "duplicate"
+            self.seq += 1
+            seq = self.seq
+            self.history.append({"seq": seq, "source": source,
+                                 "translated": fast})
+            self.history = self.history[-40:]
+            hit = self.cache.get((source, target))
+            if hit is not None:
+                self.stats["cache_hits"] += 1
+                if hit and hit != fast.strip():
+                    self.stats["refined"] += 1
+                    cached = hit
+                else:
+                    self.stats["kept_fast"] += 1
+                    return "cached"
+            else:
+                cached = None
+                while len(self.pending) >= REFINE_MAX_PENDING:
+                    victim = next((p for p in self.pending
+                                   if not p["priority"]), None)
+                    if victim is None:
+                        self.stats["dropped"] += 1
+                        return "dropped"
+                    self.pending.remove(victim)
+                    self.stats["dropped"] += 1
+                self.pending.append(
+                    {"id": item_id, "source": source, "fast": fast,
+                     "kind": kind, "priority": bool(priority),
+                     "ts": time.time(), "seq": seq,
+                     "apply_fn": apply_fn, "meta": meta or {}})
+                self.stats["submitted"] += 1
+        if cached is not None:
+            apply_fn(item_id, cached, meta or {})
+            return "cached"
+        self._ensure_worker()
+        self._wake.set()
+        return "pending"
+    def _ensure_worker(self):
+        if self._thread is None or not self._thread.is_alive():
+            self._thread = threading.Thread(target=self._loop, daemon=True,
+                                            name=f"refine-{self.name}")
+            self._thread.start()
+    def _loop(self):
+        while True:
+            self._wake.wait(timeout=0.5)
+            self._wake.clear()
+            try:
+                while self._should_flush():
+                    if self.process_once() == 0:
+                        break
+            except Exception:
+                pass  # process_once 內部已計數降載；worker 不可死
+    def _should_flush(self):
+        with self.lock:
+            if not self.pending:
+                return False
+            if time.time() < self.disabled_until:
+                return False
+            if len(self.pending) >= REFINE_BATCH_SIZE:
+                return True
+            return time.time() - self.pending[0]["ts"] >= REFINE_FLUSH_SECONDS
+    def process_once(self, cfg=None, now=None):
+        """送出一批精修（測試可直接呼叫）。回處理句數。"""
+        now = now if now is not None else time.time()
+        cfg = dict(cfg or self.cfg)
+        with self.lock:
+            if not self.pending or now < self.disabled_until:
+                return 0
+            batch = self.pending[:REFINE_BATCH_SIZE]
+            self.pending = self.pending[len(batch):]
+            seqs = [b["seq"] for b in batch]
+            before = [(h["source"], h["translated"]) for h in self.history
+                      if h["seq"] < min(seqs)][-3:]
+            after = [(h["source"], h["translated"]) for h in self.history
+                     if h["seq"] > max(seqs)][:3]
+        kind = batch[0]["kind"]
+        t0 = time.time()
+        try:
+            refined = refine_batch_translate(
+                batch, cfg, context_before=before, context_after=after,
+                kind=kind, chat_fn=self.chat_fn)
+        except Exception as e:
+            kind_err = _refine_error_kind(e)
+            with self.lock:
+                self.stats["failures"] += 1
+                self.stats["kept_fast"] += len(batch)
+                self.last_error = str(e)[:200]
+                degrade = kind_err in ("rate_limited", "timeout", "offline") \
+                    or self.stats["failures"] >= REFINE_FAIL_LIMIT
+                if degrade:
+                    self.disabled_until = now + REFINE_COOLDOWN
+                    self.stats["degraded"] += 1
+                    self.stats["dropped"] += len(self.pending)
+                    self.pending = []
+                    self.last_error = (f"{kind_err}：{str(e)[:160]}")
+            return len(batch)
+        target = cfg.get("target_lang") or "zh-TW"
+        with self.lock:
+            self.stats["batches"] += 1
+            self.stats["failures"] = 0
+            self.last_latency_ms = int((time.time() - t0) * 1000)
+            for b in batch:
+                self.cache[(b["source"], target)] = \
+                    refined.get(b["id"], b["fast"].strip())
+            while len(self.cache) > 500:
+                self.cache.pop(next(iter(self.cache)), None)
+        for b in batch:
+            text = refined.get(b["id"])
+            if text:
+                applied = False
+                try:
+                    applied = bool(b["apply_fn"](b["id"], text, b["meta"]))
+                except Exception:
+                    applied = False
+                with self.lock:
+                    if applied:
+                        self.stats["refined"] += 1
+                    else:
+                        self.stats["stale"] += 1
+            else:
+                with self.lock:
+                    self.stats["kept_fast"] += 1
+        return len(batch)
+
+REFINE_SUBTITLE = RefineEngine("subtitle")
+REFINE_CHAT = RefineEngine("chat")
+
+# ---------- v1.6.7 搜尋結果翻譯（標題/簡介/頻道，批次＋快取去重） ----------
+_search_translate_cache = {}
+_search_translate_lock = threading.Lock()
+
+def _search_translate_engine_label(cfg):
+    if is_index_translate(cfg):
+        return "Index-Translate"
+    seq = fallback_sequence(cfg)
+    if seq and seq[0] == "cloud":
+        return f"雲端（{cloud_model_for(cfg, 'translate')}）"
+    return f"既有翻譯供應商（{cfg.get('translate_provider')}）"
+
+def translate_search_results(results, cfg, target_lang=None, chat_fn=None):
+    """批次翻譯搜尋結果標題/簡介/頻道（UP主）。原文保留在原欄位，
+    譯文放 *_translated；失敗保留原文不擋搜尋播放。回 (results, info)。"""
+    cfg = dict(cfg or {})
+    target = target_lang or cfg.get("target_lang") or "zh-TW"
+    cfg["target_lang"] = target
+    out = [dict(r) for r in (results or [])]
+    info = {"enabled": cfg.get("search_translate_enabled") is not False,
+            "target_lang": target, "translated_fields": 0,
+            "converted_fields": 0, "cache_hits": 0, "deduped": 0,
+            "batches": 0, "ms": 0, "engine": "", "error": "", "note": ""}
+    if not out:
+        return out, info
+    if not info["enabled"]:
+        info["note"] = "搜尋結果翻譯已關閉，顯示原文"
+        return out, info
+    if chat_fn is None and not translate_available(cfg):
+        info["error"] = "尚未設定翻譯供應商，搜尋結果顯示原文"
+        info["note"] = info["error"] + "；設定後重新搜尋即可翻譯，不影響播放"
+        return out, info
+    t0 = time.time()
+    fields = ("title", "channel", "description")
+    # 收集待翻文字：去重、已是目標語言不送、簡中→繁中本地轉換不送供應商
+    wanted = {}   # text -> [(result_idx, field)]
+    total_fields = 0
+    for i, r in enumerate(out[:30]):
+        for f in fields:
+            text = (r.get(f) or "").strip()
+            if not text:
+                continue
+            total_fields += 1
+            if f == "description":
+                text = text[:160]
+            lang = detect_chat_lang(text)
+            if lang == target or chat_text_kind(text) != "text":
+                continue
+            if lang == "zh-CN" and target == "zh-TW":
+                r[f + "_translated"] = to_traditional(text)
+                info["converted_fields"] += 1
+                continue
+            wanted.setdefault(text, []).append((i, f))
+    info["deduped"] = total_fields - len(wanted) - info["converted_fields"]
+    sig = (cfg.get("cloud_endpoint"), cloud_model_for(cfg, "translate"),
+           cfg.get("translate_provider"), cfg.get("translate_model"))
+    to_send = []
+    with _search_translate_lock:
+        for text in wanted:
+            hit = _search_translate_cache.get((text, target, sig))
+            if hit is not None:
+                info["cache_hits"] += 1
+                for i, f in wanted[text]:
+                    out[i][f + "_translated"] = hit
+                    info["translated_fields"] += 1
+            else:
+                to_send.append(text)
+    if to_send:
+        system = (index_translate_system_prompt(target, prompt_kind="text")
+                  if is_index_translate(cfg) else
+                  f"你是翻譯。把使用者文字翻成{LANGS.get(target, target)}，"
+                  "只輸出譯文，不要解釋。保留專有名詞。")
+        system += (" 這是搜尋結果的標題/簡介/頻道名，輸入是編號逐行，"
+                   "輸出必須同編號逐行譯文，行數與編號不可增減合併；"
+                   "頻道名/UP主名是專名，音譯或保留原名皆可但要一致。")
+        bs = translate_batch_size(cfg)
+        for start in range(0, len(to_send), bs):
+            chunk = to_send[start:start + bs]
+            info["batches"] += 1
+            try:
+                translated = _numbered_translate(
+                    chunk, cfg, target, system, prompt_kind="text",
+                    chat_fn=chat_fn, timeout=30)
+            except Exception as e:
+                translated = [None] * len(chunk)
+                info["error"] = str(e)[:200]
+            for text, tr in zip(chunk, translated):
+                if tr and tr.strip():
+                    with _search_translate_lock:
+                        _search_translate_cache[(text, target, sig)] = tr.strip()
+                        while len(_search_translate_cache) > 500:
+                            _search_translate_cache.pop(
+                                next(iter(_search_translate_cache)), None)
+                    for i, f in wanted[text]:
+                        out[i][f + "_translated"] = tr.strip()
+                        info["translated_fields"] += 1
+                elif not info["error"]:
+                    info["error"] = "部分欄位翻譯失敗，已保留原文"
+    info["ms"] = int((time.time() - t0) * 1000)
+    info["engine"] = _search_translate_engine_label(cfg) \
+        if (info["translated_fields"] or to_send) else ""
+    if info["translated_fields"] or info["converted_fields"]:
+        info["note"] = (f"搜尋結果已翻譯（{info['engine'] or '簡轉繁'}，"
+                        f"{info['translated_fields'] + info['converted_fields']} 欄位"
+                        f"，快取命中 {info['cache_hits']}，{info['ms']}ms）；"
+                        "可切換原文/譯文，點結果播放不受影響")
+    elif info["error"]:
+        info["note"] = f"搜尋結果翻譯失敗（{info['error']}），已保留原文，不影響搜尋與播放"
+    else:
+        info["note"] = "搜尋結果已是目標語言，顯示原文"
+    return out, info
+
+def translate_search_keyword(query, target_lang, cfg):
+    """關鍵字先翻預覽（簡中/日/英），不偷改：回譯文供使用者確認修改。"""
+    query = (query or "").strip()
+    if target_lang not in ("zh-CN", "ja", "en"):
+        raise ValueError("關鍵字翻譯目標只支援簡體中文/日文/英文")
+    if not query:
+        raise ValueError("請先輸入關鍵字")
+    if detect_chat_lang(query) == target_lang:
+        return {"original": query, "translated": query,
+                "target_lang": target_lang, "engine": "",
+                "note": "關鍵字已是目標語言，不需翻譯"}
+    if target_lang == "zh-CN" and detect_chat_lang(query) == "zh-TW":
+        pass  # 繁→簡沒有本地對照表，走供應商
+    translated, via, warning = translate_with_fallback(
+        query, "auto", target_lang, cfg, prompt_kind="text")
+    return {"original": query, "translated": translated.strip(),
+            "target_lang": target_lang,
+            "engine": "Index-Translate" if is_index_translate(cfg) else via,
+            "warning": warning,
+            "note": "這是預覽譯文，可修改；按下「用譯文搜尋」才會用它搜尋，"
+                    "原關鍵字不會被偷改"}
+
+def draft_translate(text, source_lang, target_lang, tone, cfg):
+    """發言草稿：中文→直播語言，語氣禮貌/口語/粉絲聊天。只回預覽，
+    不自動送出（沿用複製貼上邊界）。"""
+    text = (text or "").strip()
+    if not text:
+        raise ValueError("請先輸入要說的話")
+    if tone not in CHAT_SEND_TONES:
+        tone = "casual"
+    if target_lang not in LANGS:
+        raise ValueError(f"不支援的目標語言：{target_lang}")
+    rule = CHAT_SEND_TONE_RULES[tone]
+    if is_index_translate(cfg):
+        system = index_translate_system_prompt(target_lang, prompt_kind="chat")
+    else:
+        system = (f"你是直播聊天發言翻譯。把使用者文字翻成"
+                  f"{LANGS.get(target_lang, target_lang)}，只輸出譯文，"
+                  "不要解釋、不要加引號。保留表情符號與專有名詞。")
+    system += f" 語氣要求：{rule}（{CHAT_SEND_TONES[tone]}）。"
+    seq = fallback_sequence(cfg)
+    if not seq:
+        raise RuntimeError("尚未設定翻譯供應商。" + TRANSLATE_SETUP_HINT)
+    errors = []
+    for route in seq:
+        try:
+            if route == "cloud":
+                out = _cloud_chat(
+                    [{"role": "system", "content": system},
+                     {"role": "user", "content": text}], cfg,
+                    purpose="translate")
+                via = "index-translate" if is_index_translate(cfg) else "cloud"
+            else:
+                cfg_t = dict(cfg); cfg_t["target_lang"] = target_lang
+                out = translate_text(text, cfg_t, system_override=system)
+                via = "existing"
+            out = maybe_traditional((out or "").strip(), target_lang)
+            if not out:
+                raise RuntimeError("翻譯供應商回傳空譯文")
+            warning = (f"第一條路線失敗（{errors[0]}），已退回{via}"
+                       if errors else "")
+            return {"translated": out, "tone": tone,
+                    "tone_label": CHAT_SEND_TONES[tone], "via": via,
+                    "warning": warning,
+                    "note": "草稿預覽：確認/編輯後用複製貼上送出，"
+                            "本程式不會自動送出"}
+        except Exception as e:
+            errors.append(str(e))
+    raise RuntimeError("發言草稿翻譯失敗：" + "；".join(errors))
+
+
 class ServiceTestError(RuntimeError):
     def __init__(self, message, checks):
         super().__init__(message)
@@ -3114,14 +3674,26 @@ def feature_status(cfg):
             "context_enabled": bool(cfg.get("context_enabled", True)),
             "batch_enabled": bool(cfg.get("batch_enabled", True)),
             "glossary_terms": len(parse_glossary(cfg.get("glossary_text")))},
-        "chat": {"platforms": ["youtube", "twitch"],
+        "refine": {"subtitle": REFINE_SUBTITLE.status(cfg),
+                   "chat": REFINE_CHAT.status(cfg),
+                   "note": "雙軌精修：快速譯文先顯示；只有已啟用 "
+                           "Index-Translate 範本才批次精修替換對應句，"
+                           "限流/逾時/離線自動降載，原文與快速譯文保留可查"},
+        "search_translate": {
+            "enabled": cfg.get("search_translate_enabled") is not False,
+            "show_original": bool(cfg.get("search_translate_original")),
+            "note": "搜尋結果標題/簡介/頻道批次翻譯成目標語言（快取去重、"
+                    "可切原文）；關鍵字可先翻簡中/日/英預覽，不偷改"},
+        "chat": {"platforms": ["youtube", "twitch", "bilibili"],
                  "translate_mode": cfg.get("chat_translate_mode") or "auto",
                  "translate_mode_label": CHAT_MODE_LABELS.get(
                      cfg.get("chat_translate_mode") or "auto", ""),
                  "only_translated": bool(cfg.get("chat_only_translated")),
-                 "note": "公開聊天免登入免金鑰（YouTube 自寫最小 Innertube、Twitch 匿名 IRC 唯讀）；"
-                         "會員限定/私人/關閉聊天讀不到，不繞限制。Twitch 置頂訊息不經匿名 IRC 傳送，"
-                         "無法顯示置頂標記；YouTube 置頂/Super Chat/會員/版主可解析並優先翻譯。"},
+                 "note": "公開聊天免登入免金鑰（YouTube 自寫最小 Innertube、Twitch 匿名 IRC 唯讀、"
+                         "Bilibili 直播彈幕匿名 WebSocket uid=0 只讀，未登入暱稱官方遮罩）；"
+                         "會員限定/私人/關閉聊天讀不到，不繞限制、不擷取 Cookie、不冒充登入。"
+                         "Twitch 置頂訊息不經匿名 IRC 傳送，無法顯示置頂標記；"
+                         "YouTube 置頂/Super Chat/會員/版主與 Bilibili 醒目留言/大航海優先翻譯。"},
         "twitch_auth": twitch_auth_status(cfg),
         "changelog": CHANGELOG,
         "ocr": ocr_status(cfg),
@@ -3137,6 +3709,7 @@ class Pipeline:
         self.procs = []; self.status = "閒置"; self.error = ""
         self.lock = threading.Lock(); self.diag = Diagnostics()
         self.machine = PipelineStateMachine(); self.last_source_text = ""
+        self.cfg = dict(DEFAULTS)
     def broadcast(self, event):
         for q in list(self.subscribers):
             try: q.put_nowait(event)
@@ -3144,7 +3717,48 @@ class Pipeline:
     def diagnostics(self):
         d = self.diag.snapshot(running=self.running, status=self.status)
         d["pipeline_state"] = self.machine.snapshot()
+        d["refine"] = REFINE_SUBTITLE.status(self.cfg)
         return d
+    def _apply_refined(self, index, refined, meta):
+        """精修回來只替換對應句：核對 index 與原文，換場次/錯位不套用。"""
+        for cue in self.cues:
+            if cue.get("index") == index:
+                if meta.get("source") and cue.get("source") != meta["source"]:
+                    return False
+                if not cue.get("fast_translated"):
+                    cue["fast_translated"] = cue.get("translated", "")
+                cue["translated"] = refined
+                cue["refine_status"] = "refined"
+                cue["refine_engine"] = REFINE_ENGINE_LABEL
+                self.broadcast({"type": "cue_update", "cue": cue,
+                                "diagnostics": self.diagnostics()})
+                return True
+        return False
+    def submit_refine(self, cue, cfg):
+        status = REFINE_SUBTITLE.submit(
+            cue["index"], cue.get("source", ""), cue.get("translated", ""),
+            cfg, self._apply_refined, kind="subtitle",
+            meta={"source": cue.get("source", "")})
+        cue["refine_status"] = {"pending": "pending", "cached": "refined"
+                                if cue.get("refine_status") == "refined"
+                                else "kept_fast",
+                                "degraded": "kept_fast",
+                                "dropped": "kept_fast"}.get(status, "fast")
+        if status == "off":
+            cue["refine_status"] = "off"
+        return status
+    def submit_refine_window(self, indexes, cfg):
+        """官方字幕/上傳字幕：只精修播放位置附近視窗，不整部送出。"""
+        self.cfg = dict(cfg)
+        by_index = {c.get("index"): c for c in self.cues}
+        submitted = 0
+        for i in list(indexes or [])[:30]:
+            cue = by_index.get(i)
+            if cue and cue.get("refine_status") not in ("refined", "pending"):
+                if self.submit_refine(cue, cfg) in ("pending", "cached"):
+                    submitted += 1
+        return {"submitted": submitted,
+                "refine": REFINE_SUBTITLE.status(cfg)}
     def set_status(self, s):
         self.status = s
         self.broadcast({"type": "status", "status": s, "running": self.running,
@@ -3166,6 +3780,7 @@ class Pipeline:
             if missing:
                 raise RuntimeError("還缺：" + "、".join(missing) + "。設定完成後再開始，不會產生假字幕。")
             self.running = True; self.url = url; self.cues = []
+            self.cfg = dict(cfg); REFINE_SUBTITLE.reset()
             self.session = uuid.uuid4().hex[:12]; self.started = time.time(); self.error = ""
             self.status = "啟動中…"; session = self.session
             self.diag.reset(cfg); TRANSLATOR.reset_context(); self.last_source_text = ""
@@ -3251,6 +3866,8 @@ class Pipeline:
                                  self.machine.snapshot()["source"] or "local",
                                  lang=item.get("lang", ""), latency_ms=int(latency * 1000))
             self.cues.append(cue)
+            # 雙軌：快速譯文先顯示（下方廣播），精修背景批次不等待
+            self.submit_refine(cue, cfg)
             try:
                 con = db(); con.execute("INSERT INTO cues(session,start,end,source,translated) VALUES(?,?,?,?,?)",
                                          (self.session, cue["start"], cue["end"], cue["source"], translated))
@@ -3346,8 +3963,10 @@ CHAT_LANG_LABELS = {**LANGS, "zh": "中文", "ar": "阿拉伯文", "ru": "俄文
                     "te": "泰盧固文", "ur": "烏爾都文", "pt": "葡萄牙文",
                     "it": "義大利文", "nl": "荷蘭文", "pl": "波蘭文",
                     "tr": "土耳其文", "other": "其他語系", "unknown": "未知"}
-CHAT_KIND_LABELS = {"superchat": "Super Chat", "member": "會員", "pinned": "置頂",
-                    "mod": "版主", "owner": "頻道主", "sticker": "貼圖"}
+CHAT_MSG_KIND_LABELS = {"superchat": "Super Chat", "member": "會員",
+                        "pinned": "置頂", "mod": "版主", "owner": "頻道主",
+                        "sticker": "貼圖", "superchat_bili": "醒目留言",
+                        "guard": "大航海"}
 CHAT_TRANSLATE_MODES = ("auto", "selected", "all")
 CHAT_MODE_LABELS = {"auto": "自動（只翻非目標語系）", "selected": "只翻選定語系",
                     "all": "全翻"}
@@ -3509,6 +4128,7 @@ def _find_key_values(obj, key, out=None):
 
 CHAT_KIND_LABELS = {"live": "直播中聊天", "replay": "直播存檔・聊天重播",
                     "none": "此影片沒有聊天室", "twitch": "Twitch 直播聊天",
+                    "danmaku": "Bilibili 直播彈幕",
                     "unknown": "聊天狀態確認中"}
 
 def _typed_continuation(conts, kind):
@@ -3876,20 +4496,42 @@ class ChatPipeline:
     # -- 生命週期 --
     def start(self, url, cfg, offset_ms=0, replay_mode=None):
         platform = detect_platform(url or "")
+        bili_room = None
+        if platform == "bilibili" or extract_bilibili_input(url or ""):
+            info = extract_bilibili_input(url or "")
+            if info and info.get("kind") == "live":
+                bili_room = info.get("room_id")
+            elif info and info.get("kind") == "short":
+                try:
+                    resolved = resolve_bilibili(url, enrich=False)
+                    if resolved.get("kind") == "live":
+                        bili_room = resolved.get("room_id")
+                        url = resolved.get("canonical_url") or url
+                except Exception:
+                    bili_room = None
+            if not bili_room:
+                raise ChatSourceError(
+                    "Bilibili 彈幕翻譯只支援直播房間連結（live.bilibili.com/房間號）；"
+                    "影片/番劇沒有即時彈幕流可接。下一步：貼直播房間連結，"
+                    "或影片用官方字幕/音訊辨識翻譯。")
+            platform = "bilibili"
         if platform == "youtube" and not youtube_id(url):
             raise ChatSourceError("YouTube 連結裡找不到影片 ID。下一步：貼 watch／live 連結。")
         if platform == "twitch" and not twitch_channel_from_url(url):
             raise ChatSourceError("Twitch 連結裡找不到頻道名稱（VOD 存檔聊天重播目前不支援）。"
                                   "下一步：貼 twitch.tv/頻道 直播連結。")
-        if platform not in ("youtube", "twitch"):
-            raise ChatSourceError("聊天室翻譯目前支援 YouTube 與 Twitch 公開直播。"
-                                  "HLS／其他平台沒有公開聊天來源可讀；請貼 YouTube 或 Twitch 連結。")
+        if platform not in ("youtube", "twitch", "bilibili"):
+            raise ChatSourceError("聊天室翻譯目前支援 YouTube、Twitch 公開直播與 "
+                                  "Bilibili 直播彈幕。HLS／其他平台沒有公開聊天來源可讀；"
+                                  "請貼 YouTube、Twitch 或 Bilibili 直播連結。")
         self.stop()
         with self.lock:
             self.running = True; self.paused = False
             self.session = uuid.uuid4().hex[:12]
             self.platform = platform; self.url = url
-            self.channel = youtube_id(url) if platform == "youtube" else twitch_channel_from_url(url)
+            self.channel = (youtube_id(url) if platform == "youtube"
+                            else str(bili_room) if platform == "bilibili"
+                            else twitch_channel_from_url(url))
             self.cfg = dict(cfg or DEFAULTS)
             self.status = "連線中…"; self.error = ""
             self.next_step = "正在連接公開聊天室（免登入、免金鑰）。"
@@ -3898,7 +4540,10 @@ class ChatPipeline:
             self.seen_ids = {}; self.pending = []; self.recv_times = []
             self.stats = {k: 0 for k in self.stats}
             self.stop_event = threading.Event()
-            self.chat_kind = "twitch" if platform == "twitch" else "unknown"
+            self.chat_kind = ("twitch" if platform == "twitch"
+                              else "danmaku" if platform == "bilibili"
+                              else "unknown")
+            REFINE_CHAT.reset()
             self.replay_mode = replay_mode if replay_mode in ("follow", "browse") \
                 else (cfg.get("chat_replay_mode") if (cfg or {}).get("chat_replay_mode")
                       in ("follow", "browse") else "follow")
@@ -3916,7 +4561,9 @@ class ChatPipeline:
             session = self.session
         self._worker_thread = threading.Thread(target=self._worker_loop, daemon=True)
         self._worker_thread.start()
-        runner = self._run_youtube if platform == "youtube" else self._run_twitch
+        runner = (self._run_youtube if platform == "youtube"
+                  else self._run_bilibili_danmaku if platform == "bilibili"
+                  else self._run_twitch)
         self._source_thread = threading.Thread(target=runner, daemon=True)
         self._source_thread.start()
         return session
@@ -3989,10 +4636,13 @@ class ChatPipeline:
             line = {"index": self.index_seq, "rev": self.rev, "id": mid,
                     "platform": msg.get("platform") or self.platform,
                     "author": msg.get("author") or "", "text": text,
-                    "translated": decision["converted"], "lang": decision["lang"],
+                    "translated": decision["converted"],
+                    "fast_translated": decision["converted"],
+                    "refine_status": "fast", "refine_engine": "",
+                    "lang": decision["lang"],
                     "lang_label": decision["lang_label"], "ts": msg.get("ts") or now,
                     "kind": msg.get("kind") or "normal",
-                    "kind_label": CHAT_KIND_LABELS.get(msg.get("kind") or "", ""),
+                    "kind_label": CHAT_MSG_KIND_LABELS.get(msg.get("kind") or "", ""),
                     "priority": bool(msg.get("priority")),
                     "repeat_count": 1, "emotes": msg.get("emotes") or [],
                     "status": "pending", "note": decision["reason"],
@@ -4011,6 +4661,7 @@ class ChatPipeline:
                 self.stats["skipped"] += 1
             elif text in self.cache:
                 line["translated"] = self.cache[text]
+                line["fast_translated"] = self.cache[text]
                 line["status"] = "translated"
                 self.stats["translated"] += 1
                 self.stats["cache_hits"] += 1
@@ -4182,13 +4833,46 @@ class ChatPipeline:
                     line["translated"] = maybe_traditional(
                         restore_chat_text(results[i].strip(), protected[i][1]),
                         cfg.get("target_lang"))
+                    line["fast_translated"] = line["translated"]
                     line["status"] = "translated"
                     self.stats["translated"] += 1
                     self.cache[line["text"]] = line["translated"]
                     if len(self.cache) > 300:
                         self.cache.pop(next(iter(self.cache)), None)
                 self.rev += 1; line["rev"] = self.rev
+        # 雙軌：快速譯文已可顯示；Index 精修俚語背景批次，替換對應則
+        for line in batch:
+            if line.get("status") == "translated":
+                status = REFINE_CHAT.submit(
+                    line["index"], line["text"], line["translated"], cfg,
+                    self._apply_refined, kind="chat",
+                    priority=line.get("priority"),
+                    meta={"source": line["text"]})
+                with self.lock:
+                    if line.get("refine_status") != "refined":
+                        line["refine_status"] = (
+                            "pending" if status == "pending"
+                            else "kept_fast" if status in
+                            ("degraded", "dropped", "cached") else "off")
+                        self.rev += 1; line["rev"] = self.rev
         return len(batch)
+    def _apply_refined(self, index, refined, meta):
+        with self.lock:
+            for line in self.lines:
+                if line["index"] == index:
+                    if meta.get("source") and line["text"] != meta["source"]:
+                        return False
+                    if line.get("status") == "deleted":
+                        return False
+                    if not line.get("fast_translated"):
+                        line["fast_translated"] = line.get("translated", "")
+                    line["translated"] = refined
+                    line["refine_status"] = "refined"
+                    line["refine_engine"] = REFINE_ENGINE_LABEL
+                    self.cache[line["text"]] = refined
+                    self.rev += 1; line["rev"] = self.rev
+                    return True
+        return False
     def _worker_loop(self):
         while self.running and not self.stop_event.is_set():
             try:
@@ -4371,6 +5055,114 @@ class ChatPipeline:
                         sock.close()
                     except Exception:
                         pass
+    # -- 來源：Bilibili 直播彈幕（匿名 WebSocket，只讀） --
+    def _run_bilibili_danmaku(self):
+        room_id = int(self.channel)
+        retries = 0
+        while self.running and not self.stop_event.is_set():
+            sock = None
+            try:
+                info = bilibili_danmaku_info(room_id)
+                buvid = bilibili_buvid()
+                last_err = None
+                connected = None
+                for use_tls in (True, False):
+                    for host_entry in info["hosts"]:
+                        try:
+                            connected = _danmaku_ws_connect(
+                                host_entry, room_id, info["token"], buvid,
+                                use_tls=use_tls)
+                            break
+                        except Exception as e:
+                            last_err = e
+                    if connected:
+                        break
+                if not connected:
+                    raise ConnectionError(
+                        f"彈幕主機都連不上：{last_err}")
+                sock, parser, tls_note = connected
+                sock.settimeout(1.0)
+                self._set_state(
+                    "已連線（Bilibili 直播彈幕）",
+                    next_step="彈幕翻譯中（匿名只讀、不登入；未登入暱稱由"
+                              "官方遮罩，彈幕文字可讀）。" + tls_note)
+                retries = 0
+                authed = False
+                last_hb = 0.0
+                packet_rest = b""
+                while self.running and not self.stop_event.is_set():
+                    if time.time() - last_hb >= 30:
+                        sock.sendall(ws_encode_frame(
+                            danmaku_packet(2, "[object Object]")))
+                        last_hb = time.time()
+                    try:
+                        chunk = sock.recv(65536)
+                    except socket.timeout:
+                        continue
+                    if not chunk:
+                        raise ConnectionError("彈幕連線被伺服器關閉")
+                    for opcode, payload in parser.feed(chunk):
+                        if opcode == 9:  # ping -> pong
+                            sock.sendall(ws_encode_frame(payload, opcode=10))
+                            continue
+                        if opcode == 8:
+                            raise ConnectionError("彈幕伺服器要求關閉連線")
+                        if opcode not in (1, 2):
+                            continue
+                        events, packet_rest = parse_danmaku_packets(
+                            packet_rest + payload)
+                        for ev in events:
+                            if ev["op"] == 8:  # 認證回覆
+                                try:
+                                    code = json.loads(
+                                        ev["body"].decode(
+                                            "utf-8", "ignore")).get("code")
+                                except Exception:
+                                    code = None
+                                if code != 0:
+                                    raise ConnectionError(
+                                        f"彈幕認證被拒（code {code}）："
+                                        "可能房間未開播或介面風控；"
+                                        "本程式不冒充登入、不繞風控")
+                                authed = True
+                            elif ev["op"] == 5 and ev["body"]:
+                                try:
+                                    msg = json.loads(ev["body"].decode(
+                                        "utf-8", "ignore"))
+                                except Exception:
+                                    continue
+                                if msg.get("cmd") == "LOG_IN_NOTICE":
+                                    self._set_state(
+                                        "已連線（Bilibili 直播彈幕）",
+                                        next_step="彈幕翻譯中（匿名只讀）："
+                                                  "未登入無法查看他人暱稱"
+                                                  "（官方遮罩），彈幕文字"
+                                                  "照常翻譯。" + tls_note)
+                                    continue
+                                parsed = parse_danmaku_event(msg)
+                                if parsed:
+                                    self.ingest(parsed)
+            except Exception as e:
+                retries += 1
+                if retries >= 3 or not self.running:
+                    if self.running:
+                        self._fail(
+                            f"接不到 Bilibili 彈幕：{e}。下一步：確認房間"
+                            "正在直播、網路/防火牆允許直連彈幕主機 "
+                            "443/2244 埠後重新開啟；官方播放器內彈幕層"
+                            "仍可用開關控制，翻譯字幕可走官方字幕或"
+                            "音訊辨識。本程式不擷取 Cookie、不冒充登入、"
+                            "不繞風控。")
+                    return
+                self._set_state(f"彈幕連線中斷，自動重連（{retries}/3）…",
+                                error=str(e)[:200])
+                self.stop_event.wait(min(2 * retries, 6))
+            finally:
+                if sock:
+                    try:
+                        sock.close()
+                    except Exception:
+                        pass
     def _fail(self, message):
         self.running = False
         self.stop_event.set()
@@ -4382,7 +5174,8 @@ class ChatPipeline:
             per_min = sum(1 for t in self.recv_times if now - t <= 60)
             cfg = self.cfg
             provider_ok = bool(self.translate_fn) or translate_available(cfg)
-            source_label = {"youtube": "YouTube", "twitch": "Twitch"}.get(self.platform, "未連接")
+            source_label = {"youtube": "YouTube", "twitch": "Twitch",
+                            "bilibili": "Bilibili 彈幕"}.get(self.platform, "未連接")
             stats = dict(self.stats)
             stats.update(msgs_per_minute=per_min, queue_len=len(self.pending),
                          queue_cap=self.QUEUE_CAP)
@@ -4423,6 +5216,7 @@ class ChatPipeline:
                              "login_send_note": "登入發言本版未內建（Twitch 官方登入已可用於搜尋、"
                                                 "token 共用，但直接發言尚未接上）；"
                                                 "請用複製譯文貼到官方平台，或用瀏覽器插件發言。"},
+                    "refine": REFINE_CHAT.status(cfg),
                     "stats": stats, "next": self.rev}
     def messages_since(self, cursor):
         with self.lock:
@@ -4572,7 +5366,11 @@ def _bili_signed_json(base, params):
     return _bili_json(base + "?" + urllib.parse.urlencode(signed))
 
 def _bili_strip_em(text):
-    return re.sub(r"</?em[^>]*>", "", text or "").strip()
+    out = re.sub(r"</?em[^>]*>", "", text or "")
+    out = (out.replace("&amp;", "&").replace("&lt;", "<")
+           .replace("&gt;", ">").replace("&quot;", '"')
+           .replace("&#39;", "'"))
+    return out.strip()
 
 def _bili_int(v, default=0):
     try:
@@ -4928,6 +5726,9 @@ def parse_bilibili_search(resp, kind):
                         "kind": "live", "title": _bili_strip_em(
                             r.get("title") or r.get("uname") or ""),
                         "channel": _bili_strip_em(r.get("uname") or ""),
+                        "description": _bili_strip_em(
+                            r.get("description") or r.get("cate_name")
+                            or "")[:200],
                         "url": f"https://live.bilibili.com/{room}",
                         "thumbnail": _bili_thumb(r.get("cover")
                                                  or r.get("uface")),
@@ -4949,6 +5750,8 @@ def parse_bilibili_search(resp, kind):
             out.append({"platform": "bilibili", "id": bvid, "kind": "video",
                         "title": _bili_strip_em(r.get("title") or ""),
                         "channel": _bili_strip_em(r.get("author") or ""),
+                        "description": _bili_strip_em(
+                            r.get("description") or "")[:200],
                         "url": f"https://www.bilibili.com/video/{bvid}",
                         "thumbnail": _bili_thumb(r.get("pic")),
                         "live": False, "meta": meta,
@@ -4966,6 +5769,9 @@ def parse_bilibili_search(resp, kind):
                         "title": _bili_strip_em(r.get("title") or ""),
                         "channel": _bili_strip_em(
                             (r.get("staff") or "").split("\n")[0]),
+                        "description": _bili_strip_em(
+                            r.get("desc") or r.get("description")
+                            or r.get("evaluate") or "")[:200],
                         "url": ("https://www.bilibili.com/bangumi/play/ss%s"
                                 % season),
                         "thumbnail": _bili_thumb(r.get("cover")),
@@ -5211,6 +6017,230 @@ def bilibili_plan(text, cfg):
                       "按開始翻譯"]}
 
 
+# ---------- v1.6.7 Bilibili 直播彈幕（匿名 WebSocket，只讀公開彈幕） ----------
+# 邊界（2026-12-21 沙盒匿名實測）：getDanmuInfo 以自寫 WBI 簽名免登入
+# 取得 token＋host_list；WebSocket 認證 uid=0、buvid 為匿名裝置 id
+# （spi 介面取得、只存記憶體不寫檔）、不帶任何 Cookie、不冒充登入，
+# 伺服器回 auth code 0 並推送 DANMU_MSG。未登入時暱稱由官方遮罩
+# （LOG_IN_NOTICE：為保護用戶隐私，未登录无法查看他人昵称），彈幕文字
+# 可讀。protover=2（zlib，標準函式庫可解）；protover=3 為 brotli，
+# 標準函式庫無解碼器，故不用。接不到（未開播/風控/網路擋直連）照實
+# 降級明示，不偽造指紋、不繞風控。發言不經此通道（不自動送出）。
+_bili_buvid_cache = [""]
+
+def bilibili_buvid():
+    if _bili_buvid_cache[0]:
+        return _bili_buvid_cache[0]
+    try:
+        resp = _bili_json("https://api.bilibili.com/x/frontend/finger/spi")
+        buvid = ((resp.get("data") or {}).get("b_3") or "")
+    except Exception:
+        buvid = ""
+    _bili_buvid_cache[0] = buvid
+    return buvid
+
+def bilibili_danmaku_info(room_id):
+    """匿名取得彈幕 token 與主機清單。失敗拋 BilibiliError（白話）。"""
+    resp = _bili_signed_json(
+        "https://api.live.bilibili.com/xlive/web-room/v1/index/getDanmuInfo",
+        {"id": int(room_id), "type": 0})
+    err = _bili_api_error(resp, "彈幕連線資訊")
+    if err:
+        raise err
+    data = resp.get("data") or {}
+    token = data.get("token") or ""
+    hosts = []
+    for h in data.get("host_list") or []:
+        if h.get("host"):
+            hosts.append({"host": h["host"],
+                          "wss_port": _bili_int(h.get("wss_port"), 443),
+                          "ws_port": _bili_int(h.get("ws_port"), 2244)})
+    if not token or not hosts:
+        raise BilibiliError("彈幕連線資訊不完整（無 token/主機，介面可能已變更"
+                            "或房間未開播）", "parse")
+    return {"token": token, "hosts": hosts}
+
+def danmaku_packet(op, body, proto=1):
+    if isinstance(body, str):
+        body = body.encode("utf-8")
+    return struct.pack(">IHHII", 16 + len(body), 16, proto, op, 1) + body
+
+def parse_danmaku_packets(data):
+    """解析彈幕二進位封包串。回 (events, rest)；events 為
+    [{op, proto, body}]，zlib 批次（proto=2）展開為子封包；
+    brotli（proto=3）標準函式庫無法解，標記 skipped 不假裝讀到。"""
+    events = []
+    buf = bytes(data or b"")
+    while len(buf) >= 16:
+        total, hlen, proto, op, _seq = struct.unpack(">IHHII", buf[:16])
+        if total < 16 or hlen < 16 or total > len(buf):
+            break
+        body = buf[hlen:total]
+        buf = buf[total:]
+        if op == 5 and proto == 2:
+            try:
+                sub, _rest = parse_danmaku_packets(zlib.decompress(body))
+                events.extend(sub)
+            except Exception:
+                events.append({"op": op, "proto": proto, "body": b"",
+                               "skipped": "zlib 解壓失敗"})
+        elif op == 5 and proto == 3:
+            events.append({"op": op, "proto": proto, "body": b"",
+                           "skipped": "brotli 批次（本程式以 protover=2 連線，"
+                                      "正常不會收到）"})
+        else:
+            events.append({"op": op, "proto": proto, "body": body})
+    return events, buf
+
+def parse_danmaku_event(msg):
+    """把彈幕 JSON 事件轉成共用聊天訊息格式；不顯示的事件回 None。
+    DANMU_MSG: info[1]=文字、info[2]=[uid, 暱稱(未登入遮罩), ...]、
+    info[0] 含時間與彈幕雜湊。醒目留言/大航海為重要優先。"""
+    if not isinstance(msg, dict):
+        return None
+    cmd = str(msg.get("cmd") or "").split(":")[0]
+    if cmd == "DANMU_MSG":
+        info = msg.get("info") or []
+        text = str(info[1]).strip() if len(info) > 1 else ""
+        if not text:
+            return None
+        author = ""
+        if len(info) > 2 and isinstance(info[2], list) and len(info[2]) > 1:
+            author = str(info[2][1] or "")
+        meta = info[0] if info and isinstance(info[0], list) else []
+        ts_ms = meta[4] if len(meta) > 4 else 0
+        danmu_hash = str(meta[7]) if len(meta) > 7 else ""
+        return {"id": f"bili-{danmu_hash}-{ts_ms}" if danmu_hash else "",
+                "platform": "bilibili", "author": author, "text": text,
+                "kind": "normal", "priority": False,
+                "ts": (ts_ms / 1000) if ts_ms else time.time()}
+    if cmd == "SUPER_CHAT_MESSAGE":
+        data = msg.get("data") or {}
+        text = str(data.get("message") or "").strip()
+        if not text:
+            return None
+        user = data.get("user_info") or {}
+        return {"id": f"bili-sc-{data.get('id') or ''}",
+                "platform": "bilibili",
+                "author": str(user.get("uname") or ""), "text": text,
+                "kind": "superchat_bili", "priority": True,
+                "ts": time.time()}
+    if cmd == "GUARD_BUY":
+        data = msg.get("data") or {}
+        uname = str(data.get("username") or "")
+        if not uname:
+            return None
+        return {"id": f"bili-guard-{data.get('uid') or ''}-{int(time.time())}",
+                "platform": "bilibili", "author": uname,
+                "text": f"{uname} 開通了大航海", "kind": "guard",
+                "priority": True, "ts": time.time()}
+    return None
+
+def ws_encode_frame(payload, opcode=2, mask_key=None):
+    if isinstance(payload, str):
+        payload = payload.encode("utf-8")
+    mask_key = mask_key or secrets.token_bytes(4)
+    n = len(payload)
+    if n < 126:
+        hdr = bytes([0x80 | opcode, 0x80 | n])
+    elif n < 65536:
+        hdr = bytes([0x80 | opcode, 0xFE]) + struct.pack(">H", n)
+    else:
+        hdr = bytes([0x80 | opcode, 0xFF]) + struct.pack(">Q", n)
+    masked = bytes(b ^ mask_key[i % 4] for i, b in enumerate(payload))
+    return hdr + mask_key + masked
+
+class _WSFrameParser:
+    """最小 WebSocket frame 解析（server→client，含分片組裝）。"""
+    def __init__(self):
+        self.buf = b""
+        self._frag_op = None
+        self._frag = b""
+    def feed(self, data):
+        self.buf += data or b""
+        frames = []
+        while len(self.buf) >= 2:
+            b0, b1 = self.buf[0], self.buf[1]
+            fin, opcode = bool(b0 & 0x80), b0 & 0x0F
+            masked, ln, off = bool(b1 & 0x80), b1 & 0x7F, 2
+            if ln == 126:
+                if len(self.buf) < 4:
+                    break
+                ln = struct.unpack(">H", self.buf[2:4])[0]; off = 4
+            elif ln == 127:
+                if len(self.buf) < 10:
+                    break
+                ln = struct.unpack(">Q", self.buf[2:10])[0]; off = 10
+            mask = b""
+            if masked:
+                if len(self.buf) < off + 4:
+                    break
+                mask = self.buf[off:off + 4]; off += 4
+            if len(self.buf) < off + ln:
+                break
+            payload = self.buf[off:off + ln]
+            self.buf = self.buf[off + ln:]
+            if masked:
+                payload = bytes(b ^ mask[i % 4]
+                                for i, b in enumerate(payload))
+            if opcode == 0:  # continuation
+                self._frag += payload
+                if fin:
+                    frames.append((self._frag_op or 2, self._frag))
+                    self._frag_op, self._frag = None, b""
+            elif opcode in (1, 2):
+                if fin:
+                    frames.append((opcode, payload))
+                else:
+                    self._frag_op, self._frag = opcode, payload
+            else:  # ping/pong/close
+                frames.append((opcode, payload))
+        return frames
+
+def _danmaku_ws_connect(host_entry, room_id, token, buvid, use_tls=True):
+    """連一台彈幕主機並完成 WS 握手＋認證送出。回 (sock, parser, note)。"""
+    host = host_entry["host"]
+    port = host_entry["wss_port"] if use_tls else host_entry["ws_port"]
+    raw = socket.create_connection((host, port), timeout=15)
+    try:
+        sock = (ssl.create_default_context().wrap_socket(
+            raw, server_hostname=host) if use_tls else raw)
+        key = base64.b64encode(secrets.token_bytes(16)).decode()
+        sock.sendall((
+            f"GET /sub HTTP/1.1\r\nHost: {host}\r\n"
+            "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+            f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n"
+            f"User-Agent: AILiveTranslate/{VERSION} (Windows local)\r\n"
+            "Origin: https://live.bilibili.com\r\n\r\n").encode())
+        buf = b""
+        sock.settimeout(15)
+        while b"\r\n\r\n" not in buf:
+            chunk = sock.recv(4096)
+            if not chunk:
+                raise ConnectionError("彈幕主機在握手時關閉連線")
+            buf += chunk
+        head, rest = buf.split(b"\r\n\r\n", 1)
+        status_line = head.decode("utf-8", "ignore").splitlines()[0] \
+            if head else ""
+        if "101" not in status_line:
+            raise ConnectionError(f"彈幕 WebSocket 握手失敗：{status_line}")
+        auth = json.dumps({"uid": 0, "roomid": int(room_id), "protover": 2,
+                           "buvid": buvid, "platform": "web", "type": 2,
+                           "key": token})
+        sock.sendall(ws_encode_frame(danmaku_packet(7, auth)))
+        parser = _WSFrameParser()
+        parser.buf = rest
+        note = "" if use_tls else "（wss 連不上，已退回明文 ws 備援）"
+        return sock, parser, note
+    except Exception:
+        try:
+            raw.close()
+        except Exception:
+            pass
+        raise
+
+
+
 # ---------- Web UI ----------
 HTML = r"""<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -5334,6 +6364,12 @@ input,select,textarea{scroll-margin-bottom:45vh;font-size:16px}
    <div><label>目標語言</label><select id="targetLang"></select></div>
    <div><label>模式</label><select id="mode"><option value="fast">快速</option><option value="accurate">準確</option></select></div>
   </div>
+  <div class="row" style="margin-top:8px">
+   <div><label>雙軌精修（Index-Translate）</label><select id="refineEnabled" onchange="refineSettingsChanged()">
+    <option value="1">開：快速譯文先顯示，精修後替換對應句</option>
+    <option value="0">關：只顯示快速譯文</option></select></div>
+  </div>
+  <div id="refineStatus" class="mut">雙軌精修：快速軌即時顯示不等待；只有已啟用「Bilibili Index-Translate」範本時才批次精修（文字送 Bilibili），未啟用不送出。</div>
   <div id="pipeStatus" class="mut" style="margin-top:8px">狀態：閒置。貼連結後按開始翻譯。</div>
   <details><summary>診斷（延遲分段／實際後端／錯誤）</summary><div id="diag" class="mut"></div></details>
   <div id="embedNote" class="mut"></div>
@@ -5359,11 +6395,13 @@ input,select,textarea{scroll-margin-bottom:45vh;font-size:16px}
   </div>
  </div>
  <div class="card" id="chatCard">
-  <h3>聊天室翻譯（YouTube／Twitch 公開直播與直播存檔重播）</h3>
-  <p class="mut">貼上或搜尋點選連結後開啟：電腦直接讀公開聊天（免登入、免金鑰），
-  每則先偵測語系，已是目標語言只顯示原文、其他語系才翻。三種狀態會明示：
-  <b>直播中聊天</b>／<b>直播存檔・聊天重播</b>（跟隨播放進度）／<b>此影片沒有聊天室</b>。
-  會員限定／私人／聊天關閉讀不到，不繞限制。Twitch 置頂訊息不經匿名 IRC 傳送，無法顯示置頂標記。</p>
+  <h3>聊天室／彈幕翻譯（YouTube／Twitch 公開直播、存檔重播、Bilibili 直播彈幕）</h3>
+  <p class="mut">貼上或搜尋點選連結後開啟：電腦直接讀公開聊天/彈幕（免登入、免金鑰），
+  每則先偵測語系，已是目標語言只顯示原文、其他語系才翻；快速譯文先顯示，
+  已啟用 Index-Translate 範本時精修俚語後替換對應則。狀態會明示：
+  <b>直播中聊天</b>／<b>直播存檔・聊天重播</b>（跟隨播放進度）／<b>Bilibili 直播彈幕</b>／<b>此影片沒有聊天室</b>。
+  Bilibili 彈幕匿名只讀（不擷取 Cookie、不冒充登入；未登入暱稱由官方遮罩、彈幕文字可讀），
+  只有直播房間可接。會員限定／私人／聊天關閉讀不到，不繞限制。Twitch 置頂訊息不經匿名 IRC 傳送，無法顯示置頂標記。</p>
   <button id="chatToggleBtn" class="bigbtn" onclick="toggleChat()">開啟聊天室翻譯</button>
   <div id="chatStatus" class="mut" style="margin:8px 0">聊天室：未連接。貼 YouTube／Twitch 連結後開啟。</div>
   <div class="row">
@@ -5385,7 +6423,7 @@ input,select,textarea{scroll-margin-bottom:45vh;font-size:16px}
    </div>
   </div>
   <div id="chatList" onscroll="chatListScrolled()">
-   <div id="chatEmpty" class="mut">還沒有聊天訊息。下一步：貼上直播或直播存檔連結，按「開啟聊天室翻譯」；
+   <div id="chatEmpty" class="mut">還沒有聊天訊息。下一步：貼上直播、直播存檔或 Bilibili 直播房間連結，按「開啟聊天室翻譯」；
    若是一般影片會明講沒有聊天室，不會一直空白等待。</div>
   </div>
   <details><summary>聊天設定（翻譯範圍／字體／面板／疊加）</summary>
@@ -5418,8 +6456,12 @@ input,select,textarea{scroll-margin-bottom:45vh;font-size:16px}
    需要直接發言請用瀏覽器插件，或先用①②複製貼上。</p>
    <div class="row">
     <div><label>我寫的語言</label><select id="chatSendSource"></select></div>
-    <div><label>翻成</label><select id="chatSendLang" onchange="chatUiSettingsChanged()"></select></div>
+    <div><label>翻成（直播語言）</label><select id="chatSendLang" onchange="chatUiSettingsChanged()"></select></div>
+    <div><label>語氣</label><select id="chatSendTone" onchange="chatUiSettingsChanged()">
+     <option value="polite">禮貌</option><option value="casual">口語</option>
+     <option value="fan">粉絲聊天</option></select></div>
    </div>
+   <p class="mut">發言草稿先翻譯預覽、可編輯確認，再複製貼上；不會自動送出。</p>
    <label>要說的話</label>
    <textarea id="chatSendText" rows="2" placeholder="例如：大家好，今天的直播很精彩！"></textarea>
    <button class="ghost" style="width:100%" onclick="translateChatSend()">翻譯預覽</button>
@@ -5496,6 +6538,25 @@ input,select,textarea{scroll-margin-bottom:45vh;font-size:16px}
      <button style="width:100%" onclick="twitchLoginStart()">儲存並登入 Twitch</button>
      <div id="twitchLoginMsg" class="mut" style="margin-top:8px"></div>
     </div>
+   </div>
+   <div class="row">
+    <div><label>關鍵字先翻譯（預覽，可改，不偷改）</label><select id="kwTargetLang">
+     <option value="zh-CN">翻成簡體中文</option><option value="ja">翻成日文</option>
+     <option value="en">翻成英文</option></select></div>
+    <button class="ghost" onclick="translateKeyword()">翻譯關鍵字預覽</button>
+   </div>
+   <div id="kwPreviewRow" class="hidden">
+    <label>譯文預覽（可修改；原關鍵字保留在上方）</label>
+    <input id="kwPreview" placeholder="關鍵字譯文會出現在這裡">
+    <div class="row"><button onclick="searchWithKeywordPreview()">用譯文搜尋</button>
+    <button class="ghost" onclick="document.getElementById('kwPreviewRow').classList.add('hidden')">不用譯文</button></div>
+    <div id="kwMsg" class="mut"></div>
+   </div>
+   <div class="row">
+    <div><label>搜尋結果翻譯（標題/簡介/頻道）</label><select id="searchTranslateEnabled" onchange="searchTranslateChanged()">
+     <option value="1">開：翻成目標語言（可切原文）</option>
+     <option value="0">關：顯示原文</option></select></div>
+    <button class="ghost" id="searchOriginalBtn" onclick="toggleSearchOriginal()">顯示原文</button>
    </div>
    <button style="width:100%" onclick="doSearch()">搜尋（免金鑰優先）</button>
    <div id="searchMsg" class="mut"></div><div id="results"></div>
@@ -5738,7 +6799,7 @@ token 只存本機（Windows DPAPI 加密）、不進匯出，登出在搜尋卡
 <button class="ghost" onclick="saveStreamToggle()">儲存串流開關</button>
 <label>配對碼（預留，空間伺服器無公開 API，目前不使用）</label><input id="pairing_code" readonly>
 <button class="ghost" onclick="newPairing()">產生新配對碼</button>
-<p class="mut">聊天輪詢協定：POST /api/extension/chat/start {url,target_lang} 開始；
+<p class="mut">聊天輪詢協定（YouTube/Twitch/Bilibili 直播彈幕）：POST /api/extension/chat/start {url,target_lang} 開始；
 GET /api/extension/chat/messages?since=N（帶 X-Lan-Token）→ lines[{index,author,text,translated,lang,lang_label,kind,priority,repeat_count,status,note,ts}]、next、running、stats（同 index 會以更新後內容重送，客戶端以 index 覆寫）；POST /api/extension/chat/stop {session_id} 停止。</p>
 <p class="mut">手機看字幕也可直接開區網網址（含 token）。token 每次啟動更新，勿外傳。</p></div></section>
 </main>
@@ -5832,6 +6893,11 @@ async function init(){const s=await api('/api/status');cfg=s.config;
  sendLang.innerHTML=langOpts;sendLang.value=cfg.chat_send_lang||'ja';
  applyChatUiSettings();
  setSubtitleVisible(cfg.subtitle_visible!==false,false);
+ document.getElementById('refineEnabled').value=cfg.refine_enabled===false?'0':'1';
+ document.getElementById('searchTranslateEnabled').value=cfg.search_translate_enabled===false?'0':'1';
+ showSearchOriginal=!!cfg.search_translate_original;applySearchOriginalBtn();
+ document.getElementById('chatSendTone').value=cfg.chat_send_tone||'casual';
+ if(s.features&&s.features.refine)renderRefineStatus(s.features.refine.subtitle);
  biliDanmaku=cfg.bilibili_danmaku!==false;
  setSearchCollapsed(cfg.search_collapsed!==false,false);
  loadTwitchAuth();
@@ -5847,7 +6913,8 @@ async function saveDisplay(){await api('/api/settings',{method:'POST',body:JSON.
  font_size:+document.getElementById('fontSize').value,delay:+document.getElementById('delay').value,
  position:document.getElementById('position').value,bg_opacity:+document.getElementById('bgOpacity').value,target_lang:document.getElementById('targetLang').value,
  mode:document.getElementById('mode').value})});applyDisplay();alert('已儲存')}
-let searchState={continuation:'',apiKey:'',clientVersion:'',query:'',seen:new Set()};
+let searchState={continuation:'',apiKey:'',clientVersion:'',query:'',seen:new Set(),results:[]};
+let showSearchOriginal=false;
 function renderSearchHistory(history){
  const qs=[...new Set((history||[]).filter(x=>x.kind==='search').map(x=>x.query))].slice(0,8);
  document.getElementById('searchHist').innerHTML=qs.length
@@ -5857,7 +6924,31 @@ function searchFromHistory(q){document.getElementById('q').value=q;doSearch()}
 function searchParams(){return{query:document.getElementById('q').value.trim(),
  platform:document.getElementById('platform').value,sort:document.getElementById('sort').value,
  bili_kind:document.getElementById('biliKind').value,
+ translate_results:document.getElementById('searchTranslateEnabled').value==='1',
  live_only:document.getElementById('liveOnly').value==='1'}}
+async function searchTranslateChanged(){try{await api('/api/settings',{method:'POST',body:JSON.stringify(
+ {search_translate_enabled:document.getElementById('searchTranslateEnabled').value==='1'})})}catch(e){}}
+function applySearchOriginalBtn(){const b=document.getElementById('searchOriginalBtn');
+ if(b)b.textContent=showSearchOriginal?'顯示譯文':'顯示原文'}
+async function toggleSearchOriginal(){showSearchOriginal=!showSearchOriginal;applySearchOriginalBtn();
+ renderAllResults();
+ try{await api('/api/settings',{method:'POST',body:JSON.stringify(
+  {search_translate_original:showSearchOriginal})})}catch(e){}}
+function renderAllResults(){document.getElementById('results').innerHTML=
+ searchState.results.map(resultHtml).join('')}
+async function translateKeyword(){const q=document.getElementById('q').value.trim();
+ const msg=document.getElementById('kwMsg');
+ if(!q){alert('請先輸入關鍵字');return}
+ document.getElementById('kwPreviewRow').classList.remove('hidden');
+ msg.textContent='翻譯關鍵字中…（原關鍵字不會被修改）';
+ try{const d=await api('/api/search/keyword-translate',{method:'POST',body:JSON.stringify(
+   {query:q,target_lang:document.getElementById('kwTargetLang').value})});
+  document.getElementById('kwPreview').value=d.translated||'';
+  msg.textContent=`原關鍵字「${d.original}」→ 譯文預覽（${d.engine||'已是目標語言'}）。${d.note||''}${d.warning||''}`}
+ catch(e){msg.innerHTML='<span class="err">'+escapeHtml(e.message)+'</span>'}}
+function searchWithKeywordPreview(){const v=document.getElementById('kwPreview').value.trim();
+ if(!v){alert('譯文預覽是空的');return}
+ document.getElementById('q').value=v;doSearch()}
 function platformBoxSync(){twitchAuthBoxSync();
  const bili=document.getElementById('platform').value==='bilibili';
  document.getElementById('biliKindRow').classList.toggle('hidden',!bili);
@@ -5868,9 +6959,16 @@ function resultHtml(r){
  const badge=r.live?'<span class="badge">LIVE 直播中</span> '
   :(r.platform==='bilibili'?`<span class="badge" style="background:#fb7299">${biliBadge}</span> `
   :(r.platform==='youtube'?'<span class="badge" style="background:#446">影片／存檔</span> ':''));
+ const pickField=(orig,tr)=>showSearchOriginal?orig:(tr||orig);
+ const title=pickField(r.title,r.title_translated);
+ const channel=pickField(r.channel||'',r.channel_translated);
+ const desc=pickField(r.description||'',r.description_translated);
+ const origLine=(!showSearchOriginal&&r.title_translated&&r.title_translated!==r.title)
+  ?`<div class="mut">原文：${escapeHtml(r.title)}</div>`:'';
  return `<div class="result" onclick="pick('${r.url.replace(/'/g,"")}')">
-  ${r.thumbnail?`<img src="${escapeHtml(r.thumbnail)}">`:''}<div><div>${badge}${escapeHtml(r.title)}</div>
-  <div class="mut">${escapeHtml(r.channel||'')}${r.meta?' · '+escapeHtml(r.meta):(r.viewers?' · '+escapeHtml(r.viewers):'')}</div></div></div>`}
+  ${r.thumbnail?`<img src="${escapeHtml(r.thumbnail)}">`:''}<div><div>${badge}${escapeHtml(title)}</div>
+  ${origLine}<div class="mut">${escapeHtml(channel)}${r.meta?' · '+escapeHtml(r.meta):(r.viewers?' · '+escapeHtml(r.viewers):'')}</div>
+  ${desc?`<div class="mut">${escapeHtml(desc)}</div>`:''}</div></div>`}
 /* v1.6.3 Twitch 官方登入（裝置代碼，同步 Android v1.6.15）：搜尋頁未設定
    直接給逐步引導入口；token 只存本機後端，前端永遠拿不到 token。 */
 let twitchAuth=null,twitchPollTimer=null;
@@ -5922,16 +7020,17 @@ async function twitchLogout(){if(!confirm('登出 Twitch？本機 token 會清�
  }catch(e){alert(e.message)}}
 async function doSearch(){const q=document.getElementById('q').value.trim();if(!q)return;
  const msg=document.getElementById('searchMsg');msg.textContent='搜尋中…（免金鑰優先）';
- searchState={continuation:'',apiKey:'',clientVersion:'',query:q,seen:new Set()};
+ searchState={continuation:'',apiKey:'',clientVersion:'',query:q,seen:new Set(),results:[]};
  try{const d=await api('/api/search',{method:'POST',body:JSON.stringify(searchParams())});
   if(d.twitch_auth)renderTwitchAuth(d.twitch_auth);
   const guideBtn=(d.guide?' <button class="ghost" onclick="openTwitchGuide()">開啟 Twitch 官方登入設定（逐步引導）</button>':'')
    +(d.fallback_url?` <a href="${escapeHtml(d.fallback_url)}" target="_blank" rel="noopener">在 Bilibili 搜尋頁開啟備援</a>`:'');
   msg.innerHTML=d.results.length?`引擎：${escapeHtml(d.engine||'')}，${d.results.length} 筆。點結果直接播放並連聊天。`
+    +(d.search_translate&&d.search_translate.note?'<br>'+escapeHtml(d.search_translate.note):'')
     +(d.note?'<br>'+escapeHtml(d.note):'')+guideBtn
    :`<span class="err">${escapeHtml(d.error||'無結果')}</span><br>`+(d.attempts||[]).map(escapeHtml).join('<br>')+guideBtn;
   d.results.forEach(r=>searchState.seen.add(r.platform+':'+r.id));
-  document.getElementById('results').innerHTML=d.results.map(resultHtml).join('');
+  searchState.results=d.results;renderAllResults();
   searchState.continuation=d.continuation||'';searchState.apiKey=d.api_key||'';
   searchState.clientVersion=d.client_version||'';
   document.getElementById('searchNextBtn').classList.toggle('hidden',!searchState.continuation);
@@ -5949,11 +7048,12 @@ async function searchNextPage(){if(!searchState.continuation)return;
    document.getElementById('searchNextBtn').classList.add('hidden');return}
   const fresh=d.results.filter(r=>!searchState.seen.has(r.platform+':'+r.id));
   fresh.forEach(r=>searchState.seen.add(r.platform+':'+r.id));
-  document.getElementById('results').insertAdjacentHTML('beforeend',fresh.map(resultHtml).join(''));
+  searchState.results=searchState.results.concat(fresh);renderAllResults();
   searchState.continuation=d.continuation||'';searchState.apiKey=d.api_key||searchState.apiKey;
   searchState.clientVersion=d.client_version||searchState.clientVersion;
   document.getElementById('searchNextBtn').classList.toggle('hidden',!searchState.continuation);
-  msg.textContent=`已載入下一頁，新增 ${fresh.length} 筆。`;
+  msg.textContent=`已載入下一頁，新增 ${fresh.length} 筆。`
+   +(d.search_translate&&d.search_translate.note?' '+d.search_translate.note:'');
  }catch(e){msg.innerHTML='<span class="err">'+escapeHtml(e.message)+'</span>'}}
 function escapeHtml(s){return (s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function pick(url){currentUrl=url;document.getElementById('url').value=url;
@@ -5965,11 +7065,19 @@ function biliClockPos(){return biliClock.playing?biliClock.pos+(Date.now()-biliC
 function renderBiliClock(){const el=document.getElementById('biliClockMsg');if(!el)return;
  el.textContent=`計時：${biliClock.playing?'進行中':'已暫停'}（${biliClockPos().toFixed(1)} 秒）`+(biliCues.length?` · 官方字幕 ${biliCues.length} 句`:'');
  document.getElementById('biliClockBtn').textContent=biliClock.playing?'計時暫停':'計時開始'}
+let biliRefineWindowStart=-1;
 function biliClockTick(){renderBiliClock();if(!biliCues.length)return;
  const delay=+document.getElementById('delay').value||0;
  const t=biliClockPos()+delay;
- const cue=biliCues.find(c=>t>=c.start&&t<=Math.max(c.end,c.start+1.5));
- if(cue)showCue(cue)}
+ const idx=biliCues.findIndex(c=>t>=c.start&&t<=Math.max(c.end,c.start+1.5));
+ if(idx>=0){showCue(biliCues[idx]);
+  // 官方字幕雙軌精修：只送播放位置附近視窗（目前句起 20 句），不整部送出
+  if(document.getElementById('refineEnabled').value==='1'
+     &&Math.abs(idx-biliRefineWindowStart)>=10){
+   biliRefineWindowStart=idx;
+   const indexes=biliCues.slice(idx,idx+20).map(c=>c.index);
+   api('/api/refine/cues',{method:'POST',body:JSON.stringify({indexes})})
+    .then(d=>renderRefineStatus(d.refine)).catch(()=>{})}}}
 function setBiliClock(pos,playing){biliClock.pos=Math.max(0,pos);biliClock.ts=Date.now();
  biliClock.playing=!!playing;clearInterval(biliClock.timer);
  if(biliClock.playing)biliClock.timer=setInterval(biliClockTick,250);
@@ -6027,7 +7135,7 @@ async function loadBiliSubtitles(){if(!biliInfo)return;
  try{const d=await api('/api/bilibili/subtitles',{method:'POST',body:JSON.stringify(
    {url:biliInfo.canonical_url,p:biliInfo.p})});
   msg.textContent=d.note||'';
-  if(d.cues&&d.cues.length){biliCues=d.cues;
+  if(d.cues&&d.cues.length){biliCues=d.cues;biliRefineWindowStart=-1;
    document.getElementById('transcript').innerHTML='';d.cues.forEach(addCue);
    msg.textContent+=(d.engine?' 引擎：'+d.engine+'。':'')+' 播放後按「計時開始」同步；雙語/隱藏/延遲校正沿用字幕顯示設定。';
    renderBiliClock()}
@@ -6064,7 +7172,13 @@ async function uploadSubtitles(){const f=document.getElementById('subFile').file
  try{const text=await f.text();
   const d=await api('/api/subtitles/translate',{method:'POST',body:JSON.stringify({text})});
   document.getElementById('transcript').innerHTML='';d.cues.forEach(addCue);
-  msg.textContent='完成：已翻譯 '+d.count+' 句，逐字稿在下方可匯出。'}
+  msg.textContent='完成：已翻譯 '+d.count+' 句，逐字稿在下方可匯出。';
+  if(document.getElementById('refineEnabled').value==='1'){
+   const indexes=d.cues.slice(0,30).map(c=>c.index);
+   api('/api/refine/cues',{method:'POST',body:JSON.stringify({indexes})})
+    .then(r=>{renderRefineStatus(r.refine);
+     if(r.submitted)msg.textContent+=' 前 '+r.submitted+' 句已送精修，精修後逐字稿對應句會替換（快速譯文保留）。'})
+    .catch(()=>{})}}
  catch(e){msg.innerHTML='<span class="err">'+escapeHtml(e.message)+'</span>'}}
 async function downloadSherpa(id){
  if(!confirm('將從官方 sherpa-onnx asr-models 下載 SenseVoice int8（約 239 MB）到 models/sherpa/，確定？'))return;
@@ -6083,22 +7197,49 @@ async function startTranslate(){const url=document.getElementById('url').value.t
 async function saveDisplaySilent(){try{await api('/api/settings',{method:'POST',body:JSON.stringify({
  target_lang:document.getElementById('targetLang').value,mode:document.getElementById('mode').value})})}catch(e){}}
 async function stopTranslate(){await api('/api/session/stop',{method:'POST',body:'{}'})}
+async function refineSettingsChanged(){const on=document.getElementById('refineEnabled').value==='1';
+ try{const d=await api('/api/settings',{method:'POST',body:JSON.stringify({refine_enabled:on})});
+  if(d.features&&d.features.refine)renderRefineStatus(d.features.refine.subtitle)}catch(e){alert(e.message)}}
+function renderRefineStatus(r){if(!r)return;const el=document.getElementById('refineStatus');if(!el)return;
+ const st=r.stats||{};
+ el.textContent=`雙軌精修：${r.available?'開啟（'+(r.engine||'Index-Translate')+'，批次 '+r.batch_size+' 句/'+r.flush_seconds+' 秒）':'未送出'}。${r.reason||''}`
+  +` 已精修 ${st.refined||0} 句、保留快速 ${st.kept_fast||0} 句、佇列 ${r.pending||0}`
+  +(r.last_latency_ms?`、最近批次 ${r.last_latency_ms}ms`:'')
+  +(st.degraded?`、已降載 ${st.degraded} 次`:'')}
 function connectSSE(){const es=new EventSource('/api/events'+(token?'?token='+token:''));
  es.onmessage=e=>{const d=JSON.parse(e.data);
-  if(d.diagnostics)document.getElementById('diag').textContent=d.diagnostics.summary;
+  if(d.diagnostics){document.getElementById('diag').textContent=d.diagnostics.summary;
+   if(d.diagnostics.refine)renderRefineStatus(d.diagnostics.refine)}
   if(d.type==='status')document.getElementById('pipeStatus').textContent='狀態：'+d.status;
   if(d.type==='error')document.getElementById('pipeStatus').innerHTML='<span class="err">錯誤：'+escapeHtml(d.error)+'</span>';
   if(d.type==='partial')document.getElementById('subText').textContent=d.text;
   if(d.type==='cue'){document.getElementById('pipeStatus').textContent='狀態：翻譯中 · 延遲約 '+(d.cue.latency||'-')+' 秒';
    const delay=(+document.getElementById('delay').value||0)*1000;
-   setTimeout(()=>showCue(d.cue),Math.max(0,delay));addCue(d.cue)}}}
-function showCue(c){const bi=document.getElementById('bilingual').value==='1';
- document.getElementById('subText').innerHTML=escapeHtml(c.translated||c.source)+
+   setTimeout(()=>showCue(d.cue),Math.max(0,delay));addCue(d.cue)}
+  if(d.type==='cue_update'){updateCue(d.cue);
+   if(currentCueIndex===d.cue.index)showCue(d.cue)}}}
+let currentCueIndex=-1;
+function refineTag(c){return c.refine_status==='refined'
+ ?` <span class="langtag">精修</span>`:c.refine_status==='pending'
+ ?` <span class="langtag">精修中…</span>`:''}
+function showCue(c){currentCueIndex=c.index;
+ const bi=document.getElementById('bilingual').value==='1';
+ document.getElementById('subText').innerHTML=escapeHtml(c.translated||c.source)+refineTag(c)+
   (bi&&c.translated&&c.source!==c.translated?`<span class="src">${escapeHtml(c.source)}</span>`:'')}
-function addCue(c){const el=document.createElement('div');el.className='cue';
- el.innerHTML=`<div class="t">${c.start.toFixed(0)}s · 延遲約 ${c.latency||'-'}s</div>
- <div>${escapeHtml(c.translated||'')}</div><div class="mut">${escapeHtml(c.source||'')}</div>`;
- document.getElementById('transcript').appendChild(el)}
+function cueHtml(c){const fast=(c.refine_status==='refined'&&c.fast_translated&&c.fast_translated!==c.translated)
+  ?`<div class="mut">快速譯文：${escapeHtml(c.fast_translated)}</div>`:'';
+ const engine=c.refine_engine?` · ${escapeHtml(c.refine_engine)}`
+  :c.refine_status==='pending'?' · 精修中（快速譯文先顯示）'
+  :c.refine_status==='kept_fast'?' · 保留快速譯文':'';
+ return `<div class="t">${c.start.toFixed(0)}s · 延遲約 ${c.latency||'-'}s${engine}</div>
+ <div>${escapeHtml(c.translated||'')}${refineTag(c)}</div>${fast}<div class="mut">原文：${escapeHtml(c.source||'')}</div>`}
+function addCue(c){let el=document.getElementById('cue-'+c.index);
+ if(!el){el=document.createElement('div');el.className='cue';el.id='cue-'+c.index;
+  document.getElementById('transcript').appendChild(el)}
+ el.innerHTML=cueHtml(c)}
+function updateCue(c){addCue(c);
+ const bi=biliCues.findIndex(x=>x.index===c.index);
+ if(bi>=0)biliCues[bi]=c}
 async function exportSubs(fmt){const r=await fetch('/api/export?format='+fmt,{headers:H});
  const blob=await r.blob();const a=document.createElement('a');
  a.href=URL.createObjectURL(blob);a.download='subtitles.'+fmt;a.click()}
@@ -6431,22 +7572,23 @@ let chatEpoch=-1,chatKind='unknown',chatFollow=true,chatPendingNew=0,replayMode=
 let ytPlayer=null,ytApiReady=false,lastPositionSent=0,lastPositionMs=-1;
 function detectChatPlatform(url){url=(url||'').toLowerCase();
  if(url.includes('youtube.com')||url.includes('youtu.be'))return'YouTube';
- if(url.includes('twitch.tv'))return'Twitch';return''}
+ if(url.includes('twitch.tv'))return'Twitch';
+ if(url.includes('live.bilibili.com'))return'Bilibili';return''}
 function isBiliUrl(url){url=(url||'').toLowerCase();
  return url.includes('bilibili.com')||url.includes('b23.tv')}
 function updateChatHint(url){const plat=detectChatPlatform(url);
  const el=document.getElementById('chatStatus');
  if(!chatRunning)el.textContent=plat?`已辨識為 ${plat} 連結，按「開啟聊天室翻譯」開始讀公開聊天（免登入、免金鑰）。直播中連即時聊天、已結束存檔連聊天重播、一般影片會明講沒有聊天室。`
-  :isBiliUrl(url)?'Bilibili 彈幕不是聊天室翻譯支援範圍；彈幕可用播放器下方開關控制，翻譯字幕請載入官方字幕或按開始翻譯。'
-  :'聊天室翻譯支援 YouTube／Twitch 公開直播與直播存檔；目前連結辨識不到這兩個平台。'}
+  :isBiliUrl(url)?'Bilibili 影片/番劇沒有即時彈幕流可接；彈幕翻譯只支援直播房間連結。影片請載入官方字幕或按開始翻譯。'
+  :'聊天室翻譯支援 YouTube／Twitch 公開直播與存檔、Bilibili 直播彈幕；目前連結辨識不到這些平台。'}
 async function toggleChat(){if(chatRunning){await stopChat()}else{await startChat()}}
 function playerTimeMs(){try{
   if(ytPlayer&&ytPlayer.getCurrentTime)return Math.round(ytPlayer.getCurrentTime()*1000);
   const v=document.getElementById('hlsv');if(v)return Math.round(v.currentTime*1000);
  }catch(e){}return 0}
 async function startChat(){const url=document.getElementById('url').value.trim()||currentUrl;
- if(!url){alert('請先搜尋點選直播，或在「貼連結」貼上 YouTube／Twitch 連結');return}
- if(!detectChatPlatform(url)){alert('聊天室翻譯支援 YouTube／Twitch 公開直播與存檔，請確認連結');return}
+ if(!url){alert('請先搜尋點選直播，或在「貼連結」貼上 YouTube／Twitch／Bilibili 直播連結');return}
+ if(!detectChatPlatform(url)){alert('聊天室翻譯支援 YouTube／Twitch 公開直播與存檔、Bilibili 直播彈幕（直播房間連結），請確認連結');return}
  await saveDisplaySilent();await chatSettingsChanged(true);
  try{const d=await api('/api/chat/start',{method:'POST',body:JSON.stringify(
    {url,offset_ms:playerTimeMs(),replay_mode:replayMode})});
@@ -6478,7 +7620,8 @@ async function chatUiSettingsChanged(){applyChatUiSettings();
   chat_overlay_enabled:document.getElementById('chatOverlayEnabled').value==='1',
   chat_overlay_opacity:+document.getElementById('chatOverlayOpacity').value||0.85,
   chat_overlay_font_size:+document.getElementById('chatOverlayFontSize').value||14,
-  chat_send_lang:document.getElementById('chatSendLang').value})})}catch(e){}}
+  chat_send_lang:document.getElementById('chatSendLang').value,
+  chat_send_tone:document.getElementById('chatSendTone').value})})}catch(e){}}
 function applyChatUiSettings(){
  const list=document.getElementById('chatList');
  list.style.fontSize=(+document.getElementById('chatFontSize').value||15)+'px';
@@ -6515,6 +7658,8 @@ function renderChatStatus(c){if(!c)return;chatKind=c.chat_kind||'unknown';
  document.getElementById('chatStatus').innerHTML=
   `<b>${escapeHtml(c.chat_kind_label||'聊天狀態確認中')}</b>｜來源：${escapeHtml(c.source)}${c.channel?'（'+escapeHtml(c.channel)+'）':''}｜連線：${escapeHtml(c.status)}`+
   `｜每分鐘約 ${st.msgs_per_minute||0} 則｜抽樣丟棄 ${st.dropped||0} 則｜刷屏合併 ${st.merged||0} 則`+
+  (c.refine&&c.refine.available?`<br>雙軌精修：${escapeHtml(c.refine.engine)}批次精修俚語（已精修 ${(c.refine.stats||{}).refined||0} 則、佇列 ${c.refine.pending||0}），快速譯文先顯示。`
+   :c.refine?'<br>'+escapeHtml(c.refine.reason||''):'')+
   (c.provider_note?'<br><span class="err">'+escapeHtml(c.provider_note)+'</span>':'')+
   (c.error?'<br><span class="err">錯誤：'+escapeHtml(c.error)+'</span>':'')+
   '<br>下一步：'+escapeHtml(c.next_step||'');
@@ -6561,8 +7706,12 @@ function chatLineHtml(l){const only=document.getElementById('chatOnlyTranslated'
  const time=l.time_label||l.offset_label||'';
  let main='',orig='';
  if(l.status==='deleted'){main='<span class="mut">（已被版主刪除）</span>'}
- else if(l.translated){main=tag+escapeHtml(l.translated);
-  if(!only&&l.text!==l.translated)orig=`<div class="orig">${escapeHtml(l.text)}</div>`}
+ else if(l.translated){main=tag+escapeHtml(l.translated)
+   +(l.refine_status==='refined'?' <span class="langtag">精修</span>'
+     :l.refine_status==='pending'?' <span class="langtag">精修中…</span>':'');
+  if(!only&&l.text!==l.translated)orig=`<div class="orig">原文：${escapeHtml(l.text)}</div>`;
+  if(l.refine_status==='refined'&&l.fast_translated&&l.fast_translated!==l.translated)
+   orig+=`<div class="orig">快速譯文：${escapeHtml(l.fast_translated)}</div>`}
  else{main=escapeHtml(l.text);
   if(l.status==='pending')orig='<div class="pending">翻譯中…先看原文</div>';
   else if(l.note)orig=`<div class="orig">${escapeHtml(l.note)}</div>`}
@@ -6620,12 +7769,13 @@ function setupYtPlayer(){ytPlayer=null;
 async function translateChatSend(){const text=document.getElementById('chatSendText').value.trim();
  const msg=document.getElementById('chatSendMsg');
  if(!text){msg.textContent='請先輸入要說的話。';return}
- msg.textContent='翻譯中…';
- try{const d=await api('/api/text/translate',{method:'POST',body:JSON.stringify(
+ msg.textContent='翻譯草稿中…（只預覽，不會自動送出）';
+ try{const d=await api('/api/chat/draft',{method:'POST',body:JSON.stringify(
    {text,source_lang:document.getElementById('chatSendSource').value,
-    target_lang:document.getElementById('chatSendLang').value})});
+    target_lang:document.getElementById('chatSendLang').value,
+    tone:document.getElementById('chatSendTone').value})});
   document.getElementById('chatSendTranslated').value=d.translated||'';
-  msg.textContent='譯文完成，可編輯後按「複製譯文」或「複製並開啟官方平台」。'+(d.warning||'')}
+  msg.textContent=`草稿預覽完成（語氣：${d.tone_label||''}，引擎：${d.via||''}）。確認/編輯後按「複製譯文」或「複製並開啟官方平台」貼上送出；不會自動送出。`+(d.warning||'')}
  catch(e){msg.innerHTML='<span class="err">'+escapeHtml(e.message)+'</span>'}}
 async function copyChatSend(){const t=document.getElementById('chatSendTranslated').value.trim()
   ||document.getElementById('chatSendText').value.trim();
@@ -6935,7 +8085,11 @@ def make_handler(app):
             reset = since > len(cues)  # 新工作階段已開始，輪詢端應把 since 歸零重讀
             lines = [{"index": c.get("index", i), "start": c.get("start", 0),
                       "end": c.get("end", 0), "source": c.get("source", ""),
-                      "translated": c.get("translated", ""), "lang": c.get("lang", ""),
+                      "translated": c.get("translated", ""),
+                      "fast_translated": c.get("fast_translated", ""),
+                      "refine_status": c.get("refine_status", "fast"),
+                      "refine_engine": c.get("refine_engine", ""),
+                      "lang": c.get("lang", ""),
                       "latency": c.get("latency"),
                       "latency_ms": int((c.get("latency") or 0) * 1000)}
                      for i, c in enumerate(cues) if i >= since]
@@ -6982,13 +8136,8 @@ def make_handler(app):
                                "chat": snap})
         def _chat_start(self, body, cfg, extension=False):
             url = (body.get("url") or "").strip()
-            if extract_bilibili_input(url):
-                return self._json({"ok": False, "error":
-                    "Bilibili 彈幕不是聊天室翻譯的支援範圍（聊天翻譯支援 "
-                    "YouTube／Twitch 公開直播）。Bilibili 可用彈幕開關控制"
-                    "官方彈幕層，翻譯字幕在播放器下方開始。"}, 400)
-            if not valid_url(url):
-                return self._json({"ok": False, "error": "連結格式不正確：請貼 YouTube／Twitch 公開直播連結"}, 400)
+            if not valid_url(url) and not extract_bilibili_input(url):
+                return self._json({"ok": False, "error": "連結格式不正確：請貼 YouTube／Twitch 公開直播或 Bilibili 直播房間連結"}, 400)
             try: cfg = self._ext_cfg(body, cfg)
             except ValueError as e: return self._json({"ok": False, "error": str(e)}, 400)
             if extension and CHAT.running:
@@ -7325,18 +8474,60 @@ def make_handler(app):
                         return self._json({"ok": False, "error": str(e)}, 400)
                     return self._json({"ok": True, **result,
                                        "inventory": models_inventory(cfg)})
+                if u.path == "/api/search/keyword-translate":
+                    try:
+                        return self._json({"ok": True, **translate_search_keyword(
+                            body.get("query") or "",
+                            body.get("target_lang") or "zh-CN", cfg)})
+                    except ValueError as e:
+                        return self._json({"ok": False, "error": str(e)}, 400)
+                    except Exception as e:
+                        return self._json({"ok": False,
+                            "error": f"關鍵字翻譯失敗：{e}。原關鍵字未被修改，"
+                                     "可直接用原文搜尋"}, 502)
                 if u.path == "/api/search":
                     query = (body.get("query") or "").strip()
                     if not query: return self._json({"error": "請輸入關鍵字"}, 400)
                     platform = body.get("platform") if body.get("platform") in ("youtube", "twitch", "bilibili") else "youtube"
                     if not body.get("continuation"):
                         add_history("search", query=query)
-                    return self._json(do_search(query, platform, bool(body.get("live_only", True)),
+                    result = do_search(query, platform, bool(body.get("live_only", True)),
                                                 body.get("sort", "relevance"), cfg,
                                                 continuation=body.get("continuation") or None,
                                                 api_key=body.get("api_key") or "",
                                                 client_version=body.get("client_version") or "",
-                                                bili_kind=body.get("bili_kind") or "video"))
+                                                bili_kind=body.get("bili_kind") or "video")
+                    # v1.6.7 搜尋結果翻譯：失敗保留原文不擋搜尋播放
+                    search_cfg = dict(cfg)
+                    if body.get("translate_results") is not None:
+                        search_cfg["search_translate_enabled"] = \
+                            bool(body.get("translate_results"))
+                    translated_results, st_info = translate_search_results(
+                        result.get("results") or [], search_cfg)
+                    result["results"] = translated_results
+                    result["search_translate"] = st_info
+                    return self._json(result)
+                if u.path == "/api/chat/draft":
+                    try:
+                        source, target = self._lang_pair(
+                            body, cfg, default_target=cfg.get("chat_send_lang"))
+                        return self._json({"ok": True, **draft_translate(
+                            body.get("text") or "", source, target,
+                            body.get("tone") or cfg.get("chat_send_tone")
+                            or "casual", cfg),
+                            "source_lang": source, "target_lang": target})
+                    except ValueError as e:
+                        return self._json({"ok": False, "error": str(e)}, 400)
+                    except Exception as e:
+                        return self._json({"ok": False, "error": str(e)}, 502)
+                if u.path == "/api/refine/cues":
+                    indexes = body.get("indexes") or []
+                    if not isinstance(indexes, list):
+                        return self._json({"ok": False,
+                                           "error": "indexes 必須是陣列"}, 400)
+                    return self._json({"ok": True,
+                                       **PIPE.submit_refine_window(
+                                           indexes, cfg)})
                 if u.path == "/api/twitch/auth/start":
                     # 裝置代碼登入：可同時存入引導頁貼回的 Client ID（非密鑰）
                     cid = (body.get("client_id") or "").strip()
@@ -7404,6 +8595,7 @@ def make_handler(app):
                     result = bilibili_official_subtitles(info, cfg)
                     if result.get("cues"):
                         PIPE.cues = result["cues"]
+                        PIPE.cfg = dict(cfg)
                     return self._json({"ok": True, "bilibili": info,
                                        **result})
                 if u.path == "/api/session/start":
@@ -7491,7 +8683,9 @@ def make_handler(app):
                                              "upload")
                               for i, c in enumerate(cues)]
                     PIPE.cues = events
-                    return self._json({"ok": True, "cues": events, "count": len(events)})
+                    PIPE.cfg = dict(cfg)
+                    return self._json({"ok": True, "cues": events, "count": len(events),
+                                       "refine": REFINE_SUBTITLE.status(cfg)})
                 if u.path == "/api/models/sherpa/download":
                     try:
                         started = download_sherpa_model(body.get("id") or "")

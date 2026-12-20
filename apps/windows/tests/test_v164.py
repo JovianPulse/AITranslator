@@ -20,8 +20,8 @@ app.BILI_MIN_INTERVAL = 0
 
 class TestVersion(unittest.TestCase):
     def test_version(self):
-        self.assertEqual(app.VERSION, "1.6.6")
-        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.6")
+        self.assertEqual(app.VERSION, "1.6.7")
+        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.7")
         self.assertTrue(CFG["bilibili_danmaku"])
 
 
@@ -325,10 +325,18 @@ class TestHtmlAndEndpoints(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(d["results"][0]["platform"], "bilibili")
         self.assertEqual(d["continuation"], "2")
+        # v1.6.7：Bilibili 直播彈幕可接（匿名只讀）；影片連結仍拒絕
         code, d = self.call("/api/chat/start",
-                            {"url": "https://live.bilibili.com/6"})
+                            {"url": "https://www.bilibili.com/video/BV1xx411c7mD"})
         self.assertEqual(code, 400)
-        self.assertIn("彈幕不是聊天室", d["error"])
+        self.assertIn("只支援直播房間", d["error"])
+        with mock.patch.object(app.ChatPipeline, "_run_bilibili_danmaku",
+                               lambda self: None):
+            code, d = self.call("/api/chat/start",
+                                {"url": "https://live.bilibili.com/6"})
+        self.assertEqual(code, 200)
+        self.assertEqual(d["chat_kind"], "danmaku")
+        app.CHAT.stop()
 
 
 if __name__ == "__main__":

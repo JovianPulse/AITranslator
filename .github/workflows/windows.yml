@@ -79,13 +79,11 @@ jobs:
             - 解壓縮後雙擊 `AILiveTranslate/start.bat`，瀏覽器開啟 `http://127.0.0.1:8772`；黑色視窗不要關。
             - 手機連區網：`start.bat --lan`，用主控台顯示的含 token 網址開啟，勿外流 token。
 
-            ## 本版內容（v1.6.6 Index-Translate 一鍵範本正式化；含 v1.6.4 Bilibili）
-            - 連結解析：BV/av、b23.tv 短連結公開重定向、多 P（p/cid）、番劇/影視 ep/ss、直播房間、分享文字夾帶連結；官方外鏈播放器 player.bilibili.com/player.html（bvid/aid/cid/p/t/danmaku）與官方直播嵌入 live.bilibili.com/blanc 播放，彈幕可開關且翻譯字幕疊在 iframe 外層不被遮住；地區/大會員/付費/下架由官方播放器如實顯示，不繞過。
-            - 搜尋：影片/直播/番劇/影視關鍵字搜尋（自寫最小 WBI 簽名、免登入免金鑰、快取＋自我限流、排序、下一頁、歷史、點結果播放；關鍵字會送到 Bilibili 並標示；412/風控/介面變更明示並給 Bilibili 搜尋頁備援，不顯示假結果；未用 GPL bilibili-api-python）。
-            - 翻譯字幕：先查官方 CC/AI 字幕軌，匿名取得得到就解析時間軸翻譯（雙語/隱藏/延遲校正）；匿名查不到明示可能需登入主站，不要求貼 SESSDATA/Cookie，退回既有 yt-dlp/ffmpeg 公開音訊→STT→翻譯。官方播放器無可靠進度回報，官方字幕用可校正本地計時同步（開始/暫停/±5 秒/手動秒數），seek/暫停/切 P/切集重新對位。
-            - 登入邊界：不實作主站 Cookie 登入；官方 OAuth 不等於主站登入、不能解鎖大會員/付費/地區/字幕軌；不繞 DRM/地區/會員/付費/年齡/風控，不偽造指紋。
-            - 一鍵範本「Bilibili Index-Translate（免費公開 API，免申請）」：只設定翻譯端點 https://index-translate.bilibili.com/v1 與模型 Index-Translate-35B-A3B，OCR/圖文視覺同步套用並標用途，不改 STT；免金鑰、不要求假金鑰、不自動預設，文字/圖片送 Bilibili、額度/限流/可用性無保證，字幕/聊天彈幕/圖文分開 prompt，連線測試一鍵驗證文字翻譯；新增插件代理端點 POST /api/extension/index-translate（區網 token 保護，後端自訂 UA 呼叫，不移除 Origin、不繞風控），內建繁體中文（台灣用語）prompt、temperature 0、enable_thinking=false、自訂 UA（預設 UA 會 412）、併發 1/批次 15 句，官方無限流/條款/SLA，單句實測 1.3–2.2 秒，失敗退回既有引擎；只能翻譯文字，不能取得站內 AI 字幕或影片音訊。
-            - 沿用 v1.6.3 Twitch 兩層搜尋與官方登入、v1.6.2 字幕隱藏開關與頁面順序、v1.6.1 聊天三狀態/重播與免金鑰 YouTube 搜尋。
+            ## 本版內容（v1.6.7 三項精修；含 v1.6.6 Index-Translate 一鍵範本與 v1.6.4 Bilibili）
+            - 雙軌精修字幕：快速軌既有引擎即時顯示不等待；已啟用 Bilibili Index-Translate 範本時，精修軌批次（10 句或 6 秒）依前後文/角色名/術語表重譯，回來只替換對應句（逐字稿保留原文與快速譯文、標示實際引擎與精修狀態，不跳動錯位）。編號/行數對齊驗證，不一致逐句重試或保留快速譯文；限流（429/412）/逾時/離線自動降載停用精修 120 秒並明示；可開關，未啟用 Index 範本不送出。適用 ASR 原文字幕（YouTube/Twitch/Bilibili 音訊辨識）、聊天/彈幕與 Bilibili 官方字幕（播放位置附近 20 句視窗，不整部送出）。
+            - 搜尋結果翻譯：Bilibili/YouTube/Twitch 結果標題/簡介/頻道（UP主）批次翻譯成目標語言（快取去重、簡中轉繁本地處理），可切換原文/譯文，失敗保留原文不擋搜尋播放；關鍵字可先翻簡體中文/日文/英文預覽（可見可改，按下才用譯文搜尋，不偷改）。
+            - Bilibili 直播彈幕翻譯：匿名 WebSocket 接公開彈幕（getDanmuInfo 免登入 token、uid=0、不擷取 Cookie、不冒充登入；未登入暱稱由官方遮罩、彈幕文字可讀），沿用聊天預設（語系偵測/去重/忙碌抽樣/重要優先/原文+譯文），快速軌先顯示、Index 精修俚語後替換，接不到照實降級。發言草稿新增禮貌/口語/粉絲聊天語氣，先預覽確認、沿用複製貼上不自動送出。
+            - 沿用 v1.6.6 Index-Translate 一鍵範本與插件代理、v1.6.4 Bilibili 連結/搜尋/官方字幕、v1.6.3 Twitch 兩層搜尋與官方登入、v1.6.2 字幕隱藏開關與頁面順序、v1.6.1 聊天三狀態/重播與免金鑰 YouTube 搜尋。
 
             ## 未驗證
-            - Windows 真機雙擊/手感、Bilibili 官方播放器實際播放與彈幕開關、番劇 episodeId 嵌入與地區/大會員顯示、直播嵌入播放、官方字幕軌在台灣 IP 匿名可得性與本地計時同步手感、yt-dlp 抓 Bilibili 公開音訊辨識、Index-Translate 長期可用性/限流、Twitch 真帳號登入與 DPAPI 保存，皆待使用者真機實測；不宣稱真機已確認。沙盒匿名真連線已驗：搜尋影片/直播/影視 code 0（番劇分類此 IP 回 0 筆、已明示備援）、view/season/live get_info/b23 重定向 code 0、player/wbi/v2 匿名 subtitles=[]（明示退回音訊辨識）、Index-Translate /models 與 chat/completions 免金鑰 200（繁中台灣用語品質可用、單句 1.3–2.2 秒、批次 15 句約 6.5 秒）。
+            - Windows 真機雙擊/手感、雙軌精修替換不跳動與官方字幕視窗精修、搜尋結果翻譯切換與關鍵字預覽、Bilibili 直播彈幕直連（防火牆/防毒是否擋 443/2244、熱門房抽樣與精修延遲）、發言草稿三語氣複製貼上、Bilibili 官方播放器實際播放與彈幕開關、Index-Translate 長期可用性/限流、Twitch 真帳號登入與 DPAPI 保存，皆待使用者真機實測；不宣稱真機已確認。沙盒匿名真連線已驗：彈幕 getDanmuInfo code 0、WebSocket 認證 uid=0 code 0 並實收 DANMU_MSG（暱稱遮罩、LOG_IN_NOTICE）、精修批次 3 句約 2.8 秒編號對齊替換、搜尋結果簡轉繁 13 欄位約 4ms 與日文批次翻譯、關鍵字 zh-CN/ja/en 與發言三語氣翻譯可用、230 項測試通過。

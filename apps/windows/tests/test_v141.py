@@ -370,7 +370,7 @@ class TestV141Server(unittest.TestCase):
         self.assertIn("stt_engines", d["features"])
         code, body = self.req("/api/features/status")
         f = json.loads(body)
-        self.assertEqual(f["version"], "1.6.6")
+        self.assertEqual(f["version"], "1.6.7")
         self.assertEqual(f["cloud"]["translate_model"], "qwen2.5:7b")
         self.assertTrue(f["translate"]["configured"])
 
