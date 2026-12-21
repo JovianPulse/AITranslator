@@ -6,7 +6,7 @@ $("targetLang").value="zh-TW";$("langA").value="zh-TW";$("langB").value="ja";
 function show(tab){document.querySelectorAll(".tabs button").forEach((b)=>b.classList.toggle("on",b.dataset.tab===tab));$("tab-text").classList.toggle("hidden",tab!=="text");$("tab-voice").classList.toggle("hidden",tab!=="voice");}
 document.querySelectorAll(".tabs button").forEach((b)=>b.addEventListener("click",()=>show(b.dataset.tab)));
 show(location.hash==="#voice"?"voice":"text");
-function send(msg){return new Promise((res)=>{const p=api.runtime.sendMessage(msg,res);if(p&&p.catch)p.catch((e)=>res({ok:false,error:String(e)}));});}
+function send(msg){return new Promise((res)=>{let done=false;const fin=(r)=>{if(!done){done=true;res(r||{ok:false,error:"插件背景無回應"});}};const timer=setTimeout(()=>fin({ok:false,error:"插件背景逾時無回應（65 秒）。下一步：重新整理此頁；仍不行請重新載入插件。"}),65000);const wrap=(r)=>{clearTimeout(timer);fin(r);};try{const p=api.runtime.sendMessage(msg,wrap);if(p&&p.then)p.then(wrap,(e)=>wrap({ok:false,error:String(e)}));}catch(e){wrap({ok:false,error:String(e)});}});}
 $("translateBtn").addEventListener("click",async()=>{const text=$("textInput").value.trim();if(!text){$("textOut").textContent="請先貼上文字。";return;}$("textOut").textContent="翻譯中…";
 const r=await send({type:"translate",text,targetLang:$("targetLang").value});
 $("textOut").textContent=r&&r.ok?r.translated:"翻譯失敗："+((r&&r.error)||"無回應")+"\n下一步：到插件設定檢查後端與連線測試。";});

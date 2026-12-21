@@ -4,7 +4,7 @@ const LANGS=[["zh-TW","繁體中文"],["zh-CN","簡體中文"],["en","English"],
 for(const[v,t]of LANGS){const o=document.createElement("option");o.value=v;o.textContent=t;$("targetLang").appendChild(o);}
 let settings={};
 async function load(){const got=await api.storage.local.get("settings");settings=Object.assign({enabled:true,bilingual:true,targetLang:"zh-TW",backend:"none",refineEnabled:true,searchTranslateEnabled:true},got.settings||{});render();
-const r=await new Promise((res)=>{const p=api.runtime.sendMessage({type:"recommend"},res);if(p&&p.catch)p.catch(()=>res(null));});
+const r=await sendMsg({type:"recommend"});
 const rec=r&&r.recommend;const st=r&&r.status;const confList=st?[st.local.configured?"本地版":null,st.openai.configured?"雲端/本機相容":null].filter(Boolean):[];const conf=st?("\n已設定："+(confList.length?confList.join("＋"):"無")):"";$("status").textContent=rec?"推薦路徑："+rec.label+"\n"+rec.reason+conf+"\n下一步：開啟 YouTube／Twitch／Bilibili 影片，有字幕軌請開 CC（Bilibili 官方 CC/AI 字幕優先，無字幕擷取播放音訊）。":"尚未設定後端：點下方設定，選本地版或雲端。插件不能連 Muse。";}
 function render(){$("enabledBtn").textContent=settings.enabled?"字幕翻譯：開啟中（點按關閉）":"字幕翻譯：已關閉（點按開啟）";$("enabledBtn").classList.toggle("off",!settings.enabled);$("bilingual").checked=!!settings.bilingual;$("refineEnabled").checked=settings.refineEnabled!==false;$("biliTranslateResults").checked=settings.searchTranslateEnabled!==false;$("targetLang").value=settings.targetLang;}
 async function save(patch){const got=await api.storage.local.get("settings");settings=Object.assign({},got.settings||{},patch);await api.storage.local.set({settings});render();}
@@ -14,7 +14,7 @@ $("bilingual").addEventListener("change",(e)=>save({bilingual:e.target.checked})
 $("refineEnabled").addEventListener("change",(e)=>save({refineEnabled:e.target.checked}));
 $("targetLang").addEventListener("change",(e)=>save({targetLang:e.target.value}));
 $("textTranslate").addEventListener("click",async()=>{const text=$("textInput").value.trim();if(!text){$("textResult").textContent="請先貼上文字。";return;}$("textResult").textContent="翻譯中…";
-const r=await new Promise((res)=>{const p=api.runtime.sendMessage({type:"translate",text},res);if(p&&p.catch)p.catch((e)=>res({ok:false,error:String(e)}));});
+const r=await sendMsg({type:"translate",text});
 $("textResult").textContent=r&&r.ok?r.translated+(r.fallbackUsed?"\n（主後端失敗，已用備援後端）":""):"翻譯失敗："+((r&&r.error)||"無回應")+"\n下一步：檢查後端設定與連線測試。";});
 $("copyText").addEventListener("click",()=>navigator.clipboard&&navigator.clipboard.writeText($("textResult").textContent));
 function openApp(hash){window.open(api.runtime.getURL("app.html"+hash));}
@@ -38,7 +38,7 @@ window.open(buildSearchUrl($("searchPlatform").value,q,liveOnly),"_blank");});
 // v0.6.0 Twitch 搜尋：未登入走免金鑰公開目錄備援（非全站），官方登入後走 Helix 完整搜尋。
 // 未設定時搜尋入口直接給引導（guidance），不假裝有完整搜尋。
 let twitchCursor="";
-function sendMsg(msg){return new Promise((res)=>{const p=api.runtime.sendMessage(msg,res);if(p&&p.catch)p.catch((e)=>res({ok:false,error:String(e)}));});}
+function sendMsg(msg){return new Promise((res)=>{let done=false;const fin=(r)=>{if(!done){done=true;res(r||{ok:false,error:"插件背景無回應"});}};const timer=setTimeout(()=>fin({ok:false,error:"插件背景逾時無回應（65 秒）。下一步：重新開啟 popup；仍不行請重新載入插件。"}),65000);const wrap=(r)=>{clearTimeout(timer);fin(r);};try{const p=api.runtime.sendMessage(msg,wrap);if(p&&p.then)p.then(wrap,(e)=>wrap({ok:false,error:String(e)}));}catch(e){wrap({ok:false,error:String(e)});}});}
 async function refreshTwitchGuidance(){
   const r=await sendMsg({type:"twitchAuthStatus"});
   const g=$("searchGuidance");
@@ -88,6 +88,7 @@ async function runTwitchSearch(forceDirectory,useCursor){
   twitchCursor=(r&&r.nextCursor)||"";
   renderTwitchResults(r);
 }
+$("twitchLoginSettings").addEventListener("click",()=>{window.open(api.runtime.getURL("options.html")+"#twitch","_blank");});
 $("searchTwitch").addEventListener("click",()=>runTwitchSearch(false,false));
 $("searchNext").addEventListener("click",()=>runTwitchSearch(false,true));
 $("searchDirectory").addEventListener("click",()=>runTwitchSearch(true,false));

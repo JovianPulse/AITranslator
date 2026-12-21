@@ -42,3 +42,15 @@ button:disabled{opacity:.45;cursor:not-allowed}
 #ailt-history-btn{position:fixed;right:14px;bottom:calc(22% + 124px);z-index:2147483647;width:52px;height:52px;border-radius:50%;border:2px solid #fff;background:#2e7d32;color:#fff;font-size:22px;font-weight:700;box-shadow:0 2px 8px rgba(0,0,0,.4);touch-action:manipulation}
 #ailt-history{max-height:34vh;overflow-y:auto;text-align:left;font-size:13px;margin-top:6px;border-top:1px solid rgba(255,255,255,.3);padding-top:6px}
 .ailt-hist-row{padding:4px 2px;border-bottom:1px solid rgba(255,255,255,.15);cursor:pointer;word-break:break-word}
+#ailt-comments-btn{position:fixed;right:14px;bottom:calc(22% + 186px);z-index:2147483647;width:52px;height:52px;border-radius:50%;border:2px solid #fff;background:#555;color:#fff;font-size:22px;font-weight:700;box-shadow:0 2px 8px rgba(0,0,0,.4);touch-action:manipulation}
+#ailt-comments-btn.ailt-on{background:#00838f}
+#ailt-comments-panel{position:fixed;right:10px;top:64px;z-index:2147483646;width:min(360px,88vw);max-height:76vh;display:flex;flex-direction:column;background:rgba(18,18,18,.92);color:#fff;border-radius:12px;padding:8px 10px;font-family:system-ui,sans-serif;font-size:14px;line-height:1.45;box-shadow:0 4px 16px rgba(0,0,0,.45)}
+#ailt-comments-head{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:4px}
+#ailt-comments-head strong{flex:1}
+#ailt-comments-head button{background:#333;color:#fff;border:1px solid #666;border-radius:8px;padding:4px 8px;cursor:pointer;font-size:13px;touch-action:manipulation}
+#ailt-comments-sort{background:#00838f;color:#fff;border-radius:999px;padding:2px 8px;font-size:12px;white-space:nowrap}
+#ailt-comments-status{font-size:12px;color:#ffd166;margin-bottom:6px;word-break:break-word}
+#ailt-comments-list{overflow-y:auto;min-height:40px}
+.ailt-comment-row{border-top:1px solid rgba(255,255,255,.15);padding:5px 0}
+.ailt-comment-row.ailt-priority{background:rgba(255,193,7,.16);border-left:3px solid #ffc107;padding-left:6px}
+#ailt-comments-panel.ailt-only-translated .ailt-chat-orig{display:none}

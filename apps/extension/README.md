@@ -1,11 +1,20 @@
 # 愛翻譯（AI 翻譯） — 瀏覽器插件版
 
-在 YouTube（youtube.com／m.youtube.com）、Twitch 與 Bilibili（www／m／live／player.bilibili.com）播放頁疊加即時翻譯字幕，YouTube／Twitch 另有公開直播聊天室翻譯，預設繁體中文、雙語可切、字體／背景可調，頁面上有浮動「譯」（字幕）與「聊」（聊天室）按鈕開關。
+在 YouTube（youtube.com／m.youtube.com）、Twitch 與 Bilibili（www／m／live／player.bilibili.com）播放頁疊加即時翻譯字幕，YouTube／Twitch 另有公開直播聊天室翻譯，預設繁體中文、雙語可切、字體／背景可調，頁面上有浮動「譯」（字幕）、「聊」（聊天室）與「評」（影片留言）按鈕開關。
 
 字幕來源優先序：
 
 1. 頁面既有字幕軌（讀取播放器字幕文字）→ 翻譯顯示。請先在播放器開啟 CC。
 2. 無字幕軌且模式為「自動」→ 用 `video.captureStream()` 擷取播放音訊，以停頓切塊（最短約 2 秒、靜音約 0.8 秒切、最大約 7 秒）送後端辨識再翻譯，碎片合併定稿。擷取失敗（DRM／瀏覽器限制）會顯示原因，不產生假字幕。
+
+## 影片留言讀取＋翻譯（v0.7.6）
+
+- **留言 DOM 主路徑**：YouTube／Bilibili 影片頁按「評」開啟留言面板，讀官方頁面留言 DOM（作者、時間、按讚數、置頂、回覆數），原文＋繁中譯文列表顯示，「只看譯文」可切換原文顯示；已是繁中的留言不送翻譯，簡中留言轉繁中台灣用語。
+- **捲動自動補翻**：MutationObserver 節流掃描，捲動載入的新留言去重（作者＋時間＋內文）＋譯文快取後自動批次補翻，不重複送翻譯。
+- **排序跟隨頁面**：熱門／最新在頁面留言區切換，面板明示目前偵測到的排序，插件不改頁面排序。
+- **備援抓取**：DOM 抓不到（未捲到留言區、平台改版、B站 shadow DOM 未載入）時，YouTube 改自寫最小 Innertube 續載抓取（不碰 GPL、不讀 Cookie）；Bilibili 改公開評論介面經 Windows 本地版代理（`POST /api/extension/comments`，比照 Index 412 處理，插件不直連繞風控，需本地版開啟且支援留言代理）。備援失敗白話明示下一步，不假造留言。
+- **邊界**：翻譯走既有後端（Windows 本地版／雲端設定），無後端只顯示原文並明示；留言關閉明示；Twitch 無影片留言區，明示不適用（直播聊天用「聊」面板）；不讀 Cookie、不自動發言。fixture 測試全過（新增 test_comments）；真頁面留言 DOM／Innertube／B站代理待真瀏覽器實測。XPI 未簽章。
+- **登入死按鈕修正（同版）**：Firefox `browser.*` 的 sendMessage 回 promise 不觸發 callback，舊 send 包裝只靠 callback 會永遠等待、按鈕看似沒反應；全部 send 包裝改 callback＋promise 雙路並加 65 秒逾時白話說明。Twitch 裝置碼登入未填 Client ID 先引導並聚焦欄位、授權頁連結可點（自動開頁被擋有備援）、登出按鈕未登入也可按並明示；YouTube／Bilibili 登入未實作明示，設定頁新增按鈕開官方登入頁＋填框/複製備援；聊天發言三按鈕不 disabled，無預覽點擊給說明；popup 新增直達 Twitch 登入設定按鈕。test_login 覆蓋。
 
 ## 全螢幕字幕疊加與登入提示明示（v0.7.5）
 

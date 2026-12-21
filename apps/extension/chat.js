@@ -539,8 +539,12 @@
   function send(msg) {
     return new Promise((resolve) => {
       try {
-        const p = api.runtime.sendMessage(msg, (r) => resolve(r || { ok: false, error: "插件背景無回應" }));
-        if (p && p.catch) p.catch((e) => resolve({ ok: false, error: String(e) }));
+        let done = false;
+        const fin = (r) => { if (!done) { done = true; resolve(r || { ok: false, error: "插件背景無回應" }); } };
+        const timer = setTimeout(() => fin({ ok: false, error: "插件背景逾時無回應（65 秒）。下一步：重新整理頁面；仍不行請重新載入插件。" }), 65000);
+        const wrap = (r) => { clearTimeout(timer); fin(r); };
+        const p = api.runtime.sendMessage(msg, wrap);
+        if (p && p.then) p.then(wrap, (e) => wrap({ ok: false, error: String(e) }));
       } catch (e) { resolve({ ok: false, error: String(e) }); }
     });
   }
@@ -651,9 +655,9 @@
       '<label>語氣 <select id="ailt-compose-tone"><option value="polite">禮貌</option><option value="casual" selected>口語</option><option value="fan">粉絲語氣</option></select></label>' +
       '<button type="button" id="ailt-preview-btn">翻譯預覽</button></div>' +
       '<div id="ailt-preview"></div>' +
-      '<div class="ailt-row"><button type="button" id="ailt-send-btn" disabled>確認送出</button>' +
-      '<button type="button" id="ailt-fill-btn" disabled>只填入不送</button>' +
-      '<button type="button" id="ailt-copy-btn" disabled>複製譯文</button></div>' +
+      '<div class="ailt-row"><button type="button" id="ailt-send-btn">確認送出</button>' +
+      '<button type="button" id="ailt-fill-btn">只填入不送</button>' +
+      '<button type="button" id="ailt-copy-btn">複製譯文</button></div>' +
       '<div class="ailt-note">借你已登入的頁面聊天輸入框送出，不需 OAuth、不內建共用 Client ID；Client ID 登入發言是 App／本地／空間版的進階路，插件不需要。未經你預覽確認不會送出；重播／無聊天室不能發言。</div>' +
       '<div id="ailt-compose-note"></div></details>' +
       '</div>';
@@ -747,7 +751,7 @@
     // 發言
     const invalidatePreview = () => {
       previewText = ""; previewEl.textContent = "";
-      sendBtn.disabled = fillBtn.disabled = $("#ailt-copy-btn").disabled = true;
+      /* 不 disabled：無預覽時點擊由 doSend/複製處理給白話說明，避免死按鈕 */
     };
     composeEl.addEventListener("input", invalidatePreview);
     panel.querySelector("#ailt-compose-tone").addEventListener("change", (e) => {
@@ -777,14 +781,14 @@
         previewText = r.translated.trim();
         previewEl.textContent = "預覽（" + ({ polite: "禮貌", casual: "口語", fan: "粉絲語氣" }[tone] || tone) +
           "・" + (r.backend || "既有後端") + "，確認無誤再填入）：" + previewText;
-        sendBtn.disabled = fillBtn.disabled = $("#ailt-copy-btn").disabled = !previewText;
+        /* 預覽狀態由 previewText 判定，按鈕保持可按並給說明 */
         composeNote.textContent = "";
       } else {
         composeNote.textContent = "翻譯失敗：" + (r.error || "後端無回應") + "；下一步：檢查後端設定與連線測試。";
       }
     });
     $("#ailt-copy-btn").addEventListener("click", async () => {
-      if (!previewText) return;
+      if (!previewText) { composeNote.textContent = "請先輸入中文並按「翻譯預覽」，確認譯文後再複製。"; return; }
       try { await navigator.clipboard.writeText(previewText); composeNote.textContent = "已複製譯文，可手動貼到聊天框。"; }
       catch (e) { composeNote.textContent = "複製失敗，請手動選取預覽文字複製。"; }
     });
@@ -829,7 +833,7 @@
     }
     if (r && r.ok) {
       composeNote.textContent = r.stage === "sent" ? "已送出到頁面聊天室。" : "已填入頁面聊天輸入框，請自行確認後按送出。";
-      if (r.stage === "sent") { composeEl.value = ""; previewText = ""; previewEl.textContent = ""; sendBtn.disabled = fillBtn.disabled = true; }
+      if (r.stage === "sent") { composeEl.value = ""; previewText = ""; previewEl.textContent = ""; }
     } else {
       composeNote.textContent = (r && r.error) || "找不到聊天輸入框：請確認已登入且聊天欄已開啟，或用「複製譯文」手動貼上。";
     }

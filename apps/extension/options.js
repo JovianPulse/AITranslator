@@ -14,7 +14,7 @@ const DEFAULTS = {mode:"auto",backend:"none",fallbackOrder:"primary-first",provi
   indexTranslateEnabled:false,indexVisionEnabled:false,refineEnabled:true,refineGlossary:"",searchTranslateEnabled:true,composeTone:"casual",
   translateTimeoutSec:10,sttTimeoutSec:30,retryCount:0,temperature:0.2,streamEnabled:false,twitchClientId:""};
 let presets = {};
-function send(msg){return new Promise((res)=>{const p=api.runtime.sendMessage(msg,res);if(p&&p.catch)p.catch((e)=>res({ok:false,error:String(e)}));});}
+function send(msg){return new Promise((res)=>{let done=false;const fin=(r)=>{if(!done){done=true;res(r||{ok:false,error:"插件背景無回應"});}};const timer=setTimeout(()=>fin({ok:false,error:"插件背景逾時無回應（65 秒）。下一步：重新整理此頁；仍不行請到擴充功能頁重新載入插件。"}),65000);const wrap=(r)=>{clearTimeout(timer);fin(r);};try{const p=api.runtime.sendMessage(msg,wrap);if(p&&p.then)p.then(wrap,(e)=>wrap({ok:false,error:String(e)}));}catch(e){wrap({ok:false,error:String(e)});}});}
 function readForm(){
   const s={};
   for(const f of FIELDS)s[f]=$(f).value.trim();
@@ -228,7 +228,7 @@ async function refreshTwitchStatus(){
                     :"尚未設定 Client ID；搜尋走免金鑰公開目錄備援（非全站），照上方 5 步登入可走 Helix 完整搜尋。"))
     +"\n"+r.guidance;
   $("twitchLogin").textContent=st.loggedIn?"重新官方登入（device code）":"官方登入（device code）";
-  $("twitchLogout").disabled=!st.loggedIn;
+  $("twitchLogout").disabled=false; // 未登入也可按，按下會明示目前未登入（disabled 看似死按鈕）
 }
 function stopTwitchPoll(){if(twitchPollTimer){clearTimeout(twitchPollTimer);twitchPollTimer=null;}}
 async function pollTwitchLogin(){
@@ -246,21 +246,58 @@ async function pollTwitchLogin(){
 }
 $("twitchLogin").addEventListener("click",async()=>{
   stopTwitchPoll();
-  await saveNow("儲存");
-  const box=$("twitchLoginBox");box.style.display="block";box.textContent="取得登入代碼中…";
-  const r=await send({type:"twitchDeviceStart",clientId:$("twitchClientId").value.trim()});
-  if(!r||!r.ok){box.textContent="登入啟動失敗："+((r&&r.error)||"無回應");refreshTwitchStatus();return;}
-  box.dataset.head="請開 "+r.verificationUri+" 輸入代碼："+r.userCode+"\n"+r.note;
-  box.textContent=box.dataset.head+"\n等待授權中…不要關閉設定頁。";
-  window.open(r.verificationUri,"_blank");
-  twitchPollTimer=setTimeout(pollTwitchLogin,Math.max(1,r.interval||5)*1000);
+  const box=$("twitchLoginBox");box.style.display="block";
+  const clientId=$("twitchClientId").value.trim();
+  if(!/^[A-Za-z0-9]{20,40}$/.test(clientId)){
+    box.textContent="還不能登入：Client ID 未填或格式不對（應為 20–40 碼英數字）。\n下一步：照上方 5 步到 dev.twitch.tv/console/apps 建立應用程式，複製 Client ID 貼到上方欄位（不要填 Client Secret），再按「官方登入」。未登入仍可用免金鑰公開目錄備援搜尋。";
+    $("twitchClientId").focus();
+    return;
+  }
+  box.textContent="取得登入代碼中…";
+  try{
+    await saveNow("儲存");
+    const r=await send({type:"twitchDeviceStart",clientId});
+    if(!r||!r.ok){box.textContent="登入啟動失敗："+((r&&r.error)||"無回應")+"\n下一步：確認 Client ID 正確、網路正常後重新按「官方登入」；未登入仍可用免金鑰公開目錄備援搜尋。";refreshTwitchStatus();return;}
+    box.dataset.head="請開 "+r.verificationUri+" 輸入代碼："+r.userCode+"\n"+r.note;
+    box.innerHTML="";
+    const head=document.createElement("div");head.textContent=box.dataset.head;box.appendChild(head);
+    const link=document.createElement("a");link.href=r.verificationUri;link.target="_blank";link.rel="noopener";
+    link.textContent="點此開啟 Twitch 授權頁（輸入代碼 "+r.userCode+"）";box.appendChild(link);
+    const wait=document.createElement("div");wait.textContent="等待授權中…不要關閉設定頁。";box.appendChild(wait);
+    const win=window.open(r.verificationUri,"_blank");
+    if(!win)wait.textContent="瀏覽器擋下自動開頁，請點上方連結手動開啟授權頁。等待授權中…不要關閉設定頁。";
+    twitchPollTimer=setTimeout(pollTwitchLogin,Math.max(1,r.interval||5)*1000);
+  }catch(e){
+    box.textContent="登入啟動失敗："+String(e&&e.message||e)+"\n下一步：重新整理設定頁後再按「官方登入」；仍不行請重新載入插件。";
+  }
 });
 $("twitchLogout").addEventListener("click",async()=>{
   stopTwitchPoll();
-  const r=await send({type:"twitchLogout"});
-  const box=$("twitchLoginBox");box.style.display="block";
-  box.textContent=(r&&r.note)||"登出失敗："+((r&&r.error)||"無回應");
+  const box=$("twitchLoginBox");box.style.display="block";box.textContent="登出中…";
+  try{
+    const st=await send({type:"twitchAuthStatus"});
+    if(st&&st.ok&&st.status&&!st.status.loggedIn){
+      box.textContent="目前尚未官方登入 Twitch，沒有可登出的 token。下一步：填 Client ID 後按「官方登入（device code）」；未登入搜尋走免金鑰公開目錄備援。";
+      refreshTwitchStatus();return;
+    }
+    const r=await send({type:"twitchLogout"});
+    box.textContent=(r&&r.note)||"登出失敗："+((r&&r.error)||"無回應")+"\n下一步：重新整理設定頁確認狀態。";
+  }catch(e){
+    box.textContent="登出失敗："+String(e&&e.message||e)+"\n下一步：重新整理設定頁確認狀態。";
+  }
   refreshTwitchStatus();
 });
+// YouTube／Bilibili 登入：插件未實作 OAuth/代登入，按鈕開官方頁並明示備援，不做死按鈕。
+function loginGuide(text,url){
+  const box=$("loginGuideBox");box.style.display="block";box.textContent=text;
+  const win=window.open(url,"_blank");
+  if(!win)box.textContent=text+"\n瀏覽器擋下自動開頁，請手動開："+url;
+}
+$("ytLoginBtn").addEventListener("click",()=>loginGuide(
+  "YouTube／Google 登入：插件未實作 Google OAuth 登入（不內建共用 Client ID）。已為你開啟 YouTube 官方頁，請在右上角自行登入 Google 帳號；登入後回直播頁，發言可用「聊」面板翻譯預覽後填入頁面聊天框送出，或複製譯文手動貼上。搜尋/聊天讀取/字幕翻譯不需登入。",
+  "https://www.youtube.com/"));
+$("biliLoginBtn").addEventListener("click",()=>loginGuide(
+  "Bilibili 登入：插件不代登入、不讀取/外傳 SESSDATA Cookie、不要求貼 Cookie。已為你開啟 Bilibili 官方登入頁，請自行登入；登入後回影片頁，插件只用頁面顯示內容（字幕 DOM／播放音訊／留言 DOM）。未登入也可匿名觀看與搜尋（畫質/官方字幕可能受限，跳出登入提示可關閉繼續看）。",
+  "https://passport.bilibili.com/login"));
 load();
 refreshTwitchStatus();

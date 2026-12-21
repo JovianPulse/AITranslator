@@ -5,7 +5,7 @@ const fs = require("fs");
 const path = require("path");
 const read = (f) => fs.readFileSync(path.join(__dirname, "..", f), "utf8");
 const manifest = JSON.parse(read("manifest.json"));
-assert.strictEqual(manifest.version, "0.7.5");
+assert.strictEqual(manifest.version, "0.7.6");
 
 const content = read("content.js");
 // 字幕疊加+浮動按鈕進全螢幕元素（先前只有聊天面板有，字幕全螢幕消失）

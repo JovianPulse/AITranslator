@@ -118,6 +118,9 @@ function indexPrompt(purpose, targetLang) {
   if (purpose === "danmaku")
     return "你是 Bilibili 直播彈幕翻譯。把每則彈幕翻成" + target +
       "，只輸出譯文，不要解釋；保留行數、順序與專有名詞，俚語、梗與社群表達照原意自然翻譯，⟦數字⟧ 佔位符原樣保留。";
+  if (purpose === "comment")
+    return "你是影片留言翻譯。把每則留言翻成" + target +
+      "，只輸出譯文，不要解釋；保留行數、順序與專有名詞，口語、網路用語與梗照原意自然翻譯，⟦數字⟧ 佔位符原樣保留。";
   if (purpose === "search")
     return "你是搜尋結果翻譯。把標題、簡介與作者名逐則翻成" + target +
       "，只輸出譯文，不要解釋；保留行數、順序、專有名詞與數字。";
@@ -1667,6 +1670,192 @@ async function bilibiliResolve(msg) {
 }
 
 
+
+// ---------- 影片留言備援抓取（v0.7.6） ----------
+// 主路徑是 content script 讀頁面留言 DOM；DOM 抓不到才走這裡：
+// YouTube 自寫最小 Innertube（不碰 GPL、credentials omit、不讀 Cookie）；
+// Bilibili 公開評論介面經 Windows 本地版代理（比照 Index 412 處理，
+// 插件不直連繞風控）。失敗白話明示，不假造留言。
+function ytRunsText(runs) {
+  if (!runs) return "";
+  if (typeof runs === "string") return runs;
+  if (Array.isArray(runs.runs)) return runs.runs.map((r) => r.text || "").join("");
+  if (runs.simpleText) return runs.simpleText;
+  if (runs.content) return String(runs.content);
+  return "";
+}
+function parseInnertubeComments(data) {
+  const out = [];
+  const seen = new Set();
+  const push = (c) => {
+    if (!c || !c.text) return;
+    const k = c.author + "|" + c.text.slice(0, 120);
+    if (seen.has(k)) return;
+    seen.add(k); out.push(c);
+  };
+  const walk = (node, depth) => {
+    if (!node || depth > 14 || out.length >= 60) return;
+    if (Array.isArray(node)) { node.forEach((n) => walk(n, depth + 1)); return; }
+    if (typeof node !== "object") return;
+    // 新版 entity payload
+    const p = node.commentEntityPayload;
+    if (p && p.properties) {
+      const props = p.properties;
+      const author = (p.author && (p.author.displayName || "")) || "";
+      const toolbar = p.toolbar || {};
+      push({ id: props.commentId || "", platform: "youtube",
+        author: author || "（未知作者）",
+        text: ytRunsText(props.content).trim(),
+        timeLabel: props.publishedTime || "",
+        likeLabel: toolbar.likeCountNotliked || toolbar.likeCountLiked || "",
+        replyLabel: toolbar.replyCount ? toolbar.replyCount + " 則回覆" : "",
+        pinned: !!props.isPinned || /pinned/i.test(String(props.pinnedText || "")) });
+    }
+    // 舊版 commentRenderer
+    const cr = node.commentRenderer;
+    if (cr) {
+      const replyCount = cr.replyCount || 0;
+      push({ id: cr.commentId || "", platform: "youtube",
+        author: ytRunsText(cr.authorText) || "（未知作者）",
+        text: ytRunsText(cr.contentText).trim(),
+        timeLabel: ytRunsText(cr.publishedTimeText),
+        likeLabel: ytRunsText(cr.voteCount),
+        replyLabel: replyCount ? replyCount + " 則回覆" : "",
+        pinned: !!cr.pinnedCommentBadge });
+    }
+    for (const k of Object.keys(node)) walk(node[k], depth + 1);
+  };
+  walk(data, 0);
+  return out;
+}
+function extractYtInitialData(html) {
+  const m = String(html || "").match(/var ytInitialData\s*=\s*/);
+  if (!m) return null;
+  let i = m.index + m[0].length;
+  if (html[i] !== "{") return null;
+  let depth = 0, inStr = false, esc = false;
+  for (let j = i; j < html.length; j++) {
+    const ch = html[j];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (ch === "\\") esc = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') inStr = true;
+    else if (ch === "{") depth++;
+    else if (ch === "}") { depth--; if (!depth) {
+      try { return JSON.parse(html.slice(i, j + 1)); } catch (e) { return null; }
+    } }
+  }
+  return null;
+}
+function findCommentsContinuation(data) {
+  let found = "";
+  const walk = (node, depth) => {
+    if (!node || depth > 14 || found) return;
+    if (Array.isArray(node)) { node.forEach((n) => walk(n, depth + 1)); return; }
+    if (typeof node !== "object") return;
+    if (node.targetId === "comments-section" || node.sectionIdentifier === "comment-item-section") {
+      const inner = JSON.stringify(node);
+      const m = inner.match(/"continuationCommand":\{"token":"([^"]+)"/);
+      if (m) { found = m[1]; return; }
+    }
+    for (const k of Object.keys(node)) walk(node[k], depth + 1);
+  };
+  walk(data, 0);
+  return found;
+}
+async function fetchYouTubeComments(url) {
+  const u = new URL(url);
+  const videoId = u.searchParams.get("v") ||
+    (u.pathname.match(/^\/(?:shorts|live)\/([\w-]{6,})/) || [])[1] || "";
+  if (!videoId) return { ok: false, error: "無法從連結辨識 YouTube 影片 ID。" };
+  const page = await fetch("https://www.youtube.com/watch?v=" + videoId,
+    { credentials: "omit" });
+  const html = await page.text();
+  if (!page.ok) return { ok: false, error: "YouTube 影片頁抓取失敗（HTTP " + page.status + "）。" };
+  if (/Comments are turned off|留言已關閉|留言功能已關閉/.test(html))
+    return { ok: true, closed: true, comments: [] };
+  const keyMatch = html.match(/"INNERTUBE_API_KEY":"([^"]+)"/);
+  const initial = extractYtInitialData(html);
+  const token = initial && findCommentsContinuation(initial);
+  if (!keyMatch || !token)
+    return { ok: false, error: "Innertube 留言續載參數抓不到（平台可能改版或留言未開放）。" };
+  const d = await fetchJson(
+    "https://www.youtube.com/youtubei/v1/next?key=" + encodeURIComponent(keyMatch[1]),
+    { method: "POST", credentials: "omit",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        context: { client: { clientName: "WEB", clientVersion: "2.20250101.00.00", hl: "zh-TW" } },
+        continuation: token }) },
+    20000, "YouTube 留言");
+  const comments = parseInnertubeComments(d);
+  if (!comments.length) {
+    const raw = JSON.stringify(d || {});
+    if (/Comments are turned off|留言已關閉/.test(raw))
+      return { ok: true, closed: true, comments: [] };
+    return { ok: false, error: "Innertube 回傳沒有可解析的留言（可能無留言或平台改版）。" };
+  }
+  return { ok: true, comments, source: "Innertube 備援抓取",
+           sortLabel: "熱門（Innertube 預設；頁面排序以留言區為準）" };
+}
+function parseBiliReplyApi(data) {
+  const replies = (data && data.data && (data.data.replies || data.data.top_replies)) || [];
+  const top = (data && data.data && data.data.top && data.data.top.upper) || null;
+  const list = top ? [Object.assign({}, top, { _pinned: true })].concat(replies) : replies;
+  const fmtTime = (ts) => {
+    if (!ts) return "";
+    const d = new Date(Number(ts) * 1000);
+    return isNaN(d) ? "" : d.toLocaleDateString("zh-TW");
+  };
+  return list.filter((r) => r && r.content && r.content.message).map((r) => ({
+    id: String(r.rpid || ""), platform: "bilibili",
+    author: (r.member && (r.member.uname || r.member.name)) || "（未知作者）",
+    text: String(r.content.message).trim(),
+    timeLabel: fmtTime(r.ctime),
+    likeLabel: r.like ? String(r.like) : "",
+    replyLabel: r.rcount ? r.rcount + " 則回覆" : "",
+    pinned: !!r._pinned
+  }));
+}
+async function fetchBilibiliComments(s, url) {
+  if (!s.localUrl)
+    return { ok: false, error: "B站留言備援需 Windows 本地版代理（插件直連公開評論介面會被 WAF 回 412，不繞風控）。下一步：開啟 Windows 本地版並在插件設定填區網位址/token，或捲動頁面到評論區讀 DOM。" };
+  const parsed = typeof AiltBilibili !== "undefined" ? AiltBilibili.parseBilibiliUrl(url) : null;
+  let aid = "", bvid = "";
+  if (parsed && parsed.kind === "video") {
+    if (/^BV/.test(parsed.id)) bvid = parsed.id; else aid = parsed.id.replace(/^av/, "");
+  }
+  const headers = { "Content-Type": "application/json" };
+  if (s.localToken) headers["X-Lan-Token"] = s.localToken;
+  let d;
+  try {
+    d = await fetchJson(s.localUrl.replace(/\/$/, "") + "/api/extension/comments", {
+      method: "POST", headers,
+      body: JSON.stringify({ platform: "bilibili", url, bvid, aid, sort: "hot" })
+    }, 20000, "Bilibili 留言代理");
+  } catch (e) {
+    return { ok: false, error: "Windows 本地版留言代理失敗：" + String(e && e.message || e) +
+      "。下一步：確認本地版已開啟且為支援留言代理的版本，或捲動頁面到評論區讀 DOM。" };
+  }
+  if (d && d.closed) return { ok: true, closed: true, comments: [] };
+  const comments = d && Array.isArray(d.comments) ? d.comments : parseBiliReplyApi(d);
+  if (!comments.length)
+    return { ok: false, error: "本地版代理回傳沒有可解析的留言（可能無留言、評論關閉或介面改版）。" };
+  return { ok: true, comments, source: "B站公開評論經 Windows 本地版代理",
+           sortLabel: "熱門（公開評論介面預設；頁面排序以評論區為準）" };
+}
+async function commentsFetch(s, msg) {
+  try {
+    if (msg.platform === "youtube") return await fetchYouTubeComments(String(msg.url || ""));
+    if (msg.platform === "bilibili") return await fetchBilibiliComments(s, String(msg.url || ""));
+    return { ok: false, error: "Twitch 沒有影片留言區，不適用留言翻譯；直播聊天請用「聊」面板。" };
+  } catch (e) {
+    return { ok: false, error: String(e && e.message || e) };
+  }
+}
+
 api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   (async () => {
     try {
@@ -1809,6 +1998,8 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           translated_display: stripTerminalPeriod(translated),
           segment: segDiag, segment_reason: segReason,
           ms: Date.now() - t0, backend: usedBackend, diagnostics: diagSnapshot() });
+      } else if (msg.type === "commentsFetch") {
+        sendResponse(await commentsFetch(s, msg));
       } else if (msg.type === "bilibiliSearch") {
         sendResponse(await bilibiliSearch(msg));
       } else if (msg.type === "bilibiliResolve") {
@@ -1840,5 +2031,5 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { INDEX_TRANSLATE, isIndexEndpoint, indexPrompt, parseNumberedBatch, translate, translateOpenAI, translateBatchOpenAI, ocrViaLocalProxy, toTraditional, maybeTraditional, finalizeTraditional, simplifiedResidual, stripTerminalPeriod, SentenceSegmenter, extSegmenter, S2T_DIAG, DIAG, diagSnapshot, fetchJson, TRANSLATE_TIMEOUT_MS, STT_TIMEOUT_MS, recommendPath, backendOrder, backendReadyFor, DEFAULTS, PROVIDER_PRESETS, normalizeSettings, sanitizeExport, mergeImport, backendStatus, parseStreamText, listModels, testConnection, parseBatchJson, translateBatch, TWITCH_PUBLIC_CLIENT_ID, TWITCH_SCOPE, TWITCH_LOGIN_STEPS, maskSecret, twitchGqlBlocked, parseTwitchDirectory, parseTwitchUser, parseTwitchHelix, mergeTwitchResults, twitchDeviceBody, twitchDeviceTokenBody, twitchRefreshBody, classifyTwitchError, twitchSearchGuidance, twitchDirectorySearch, twitchSearch, bilibiliSearch, bilibiliResolve, bilibiliStatus, refineStatus, refineBatch, translateSearchTexts, composeDraft, refineState, twitchAuthStatus, twitchDeviceStart, twitchDevicePoll, twitchLogout };
+  module.exports = { INDEX_TRANSLATE, isIndexEndpoint, indexPrompt, parseNumberedBatch, translate, translateOpenAI, translateBatchOpenAI, ocrViaLocalProxy, toTraditional, maybeTraditional, finalizeTraditional, simplifiedResidual, stripTerminalPeriod, SentenceSegmenter, extSegmenter, S2T_DIAG, DIAG, diagSnapshot, fetchJson, TRANSLATE_TIMEOUT_MS, STT_TIMEOUT_MS, recommendPath, backendOrder, backendReadyFor, DEFAULTS, PROVIDER_PRESETS, normalizeSettings, sanitizeExport, mergeImport, backendStatus, parseStreamText, listModels, testConnection, parseBatchJson, translateBatch, TWITCH_PUBLIC_CLIENT_ID, TWITCH_SCOPE, TWITCH_LOGIN_STEPS, maskSecret, twitchGqlBlocked, parseTwitchDirectory, parseTwitchUser, parseTwitchHelix, mergeTwitchResults, twitchDeviceBody, twitchDeviceTokenBody, twitchRefreshBody, classifyTwitchError, twitchSearchGuidance, twitchDirectorySearch, twitchSearch, bilibiliSearch, bilibiliResolve, bilibiliStatus, refineStatus, refineBatch, translateSearchTexts, composeDraft, refineState, commentsFetch, parseInnertubeComments, parseBiliReplyApi, extractYtInitialData, findCommentsContinuation, twitchAuthStatus, twitchDeviceStart, twitchDevicePoll, twitchLogout };
 }

@@ -92,6 +92,12 @@
 <div id="twitchLoginBox" class="warn" style="display:none;margin-top:10px;white-space:pre-wrap"></div>
 <p class="note">token 只存這台裝置的插件儲存空間、遮罩顯示、<b>不含在設定匯出</b>；登出會向 Twitch 撤銷並清除本機 token（Client ID 保留）。發言仍借你已登入頁面的聊天框填入送出（預覽確認後），此登入主要供 Helix 搜尋。</p>
 </fieldset>
+<fieldset id="otherLogin"><legend>其他平台登入（YouTube／Bilibili）</legend>
+<p class="note">插件<b>未實作</b> Google OAuth 與 Bilibili 代登入（不內建共用 Client ID、不讀 Cookie）。需要登入時按下方按鈕開官方頁自行登入；登入後發言走頁面聊天框填入（預覽確認）或複製譯文備援。搜尋、聊天/彈幕/留言讀取與字幕翻譯不需登入。</p>
+<button id="ytLoginBtn" type="button">開啟 YouTube 官方頁登入（Google）</button>
+<button id="biliLoginBtn" type="button">開啟 Bilibili 官方登入頁</button>
+<div id="loginGuideBox" class="warn" style="display:none;margin-top:10px;white-space:pre-wrap"></div>
+</fieldset>
 <details><summary>設定匯出／匯入／恢復預設</summary>
 <p class="note">匯出不含金鑰、區網 token 與 Twitch token；匯入不會覆寫目前金鑰與 Twitch token。恢復預設保留金鑰與 Twitch 登入（要登出請用上方登出按鈕）。</p>
 <button id="exportBtn" type="button">匯出設定（不含金鑰）</button>

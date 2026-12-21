@@ -78,8 +78,12 @@
   function send(msg) {
     return new Promise((resolve) => {
       try {
-        const p = api.runtime.sendMessage(msg, (r) => resolve(r || { ok: false, error: "插件背景無回應" }));
-        if (p && p.catch) p.catch((e) => resolve({ ok: false, error: String(e) }));
+        let done = false;
+        const fin = (r) => { if (!done) { done = true; resolve(r || { ok: false, error: "插件背景無回應" }); } };
+        const timer = setTimeout(() => fin({ ok: false, error: "插件背景逾時無回應（65 秒）。下一步：重新整理頁面；仍不行請重新載入插件。" }), 65000);
+        const wrap = (r) => { clearTimeout(timer); fin(r); };
+        const p = api.runtime.sendMessage(msg, wrap);
+        if (p && p.then) p.then(wrap, (e) => wrap({ ok: false, error: String(e) }));
       } catch (e) { resolve({ ok: false, error: String(e) }); }
     });
   }
