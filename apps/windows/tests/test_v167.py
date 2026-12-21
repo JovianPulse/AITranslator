@@ -25,8 +25,8 @@ INDEX_CFG["fallback_order"] = "cloud_only"
 
 class TestVersionAndSettings(unittest.TestCase):
     def test_version(self):
-        self.assertEqual(app.VERSION, "1.6.10")
-        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.10")
+        self.assertEqual(app.VERSION, "1.6.11")
+        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.11")
         self.assertTrue(CFG["refine_enabled"])
         self.assertTrue(CFG["search_translate_enabled"])
         self.assertEqual(CFG["chat_send_tone"], "casual")
