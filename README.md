@@ -13,15 +13,15 @@
 
 | 版本 | 目錄 | 目前已發佈 | 本版重點 |
 |---|---|---|---|
-| Android App | `apps/android/` | [v1.6.23 prerelease](https://github.com/JovianPulse/AITranslator/releases/tag/android-v1.6.23)（debug 簽章、split ABI，arm64-v8a 29,849,689 bytes） | 本地模型自我測試、全螢幕翻面、影片留言翻譯、Google/Twitch 登入死按鈕修復、Bilibili QR 登入 |
-| Windows 本地版 | `apps/windows/` | [v1.6.17 preview](https://github.com/JovianPulse/AITranslator/releases/tag/windows-v1.6.17)（ZIP 694,826 bytes） | 自我測試、翻面、留言＋插件代理、Bilibili QR 登入、登入盤點 |
-| 瀏覽器插件 | `apps/extension/` | [v0.7.6](https://github.com/JovianPulse/AITranslator/releases/tag/extension-v0.7.6)（XPI 未簽章，zip／xpi 各 152,201 bytes） | — |
-| iOS 原型 | `apps/ios/` | [v0.4.5 unsigned](https://github.com/JovianPulse/AITranslator/releases/tag/ios-v0.4.5)（IPA 857,008 bytes，不能裝真 iPhone） | 雲端設定修復、自我測試、翻面、留言、登入盤點、Bilibili QR 登入 |
-| macOS 版 | `apps/macos/` | [v0.1.6 universal 未公證](https://github.com/JovianPulse/AITranslator/releases/tag/macos-v0.1.6)（DMG 1,972,558 bytes、app.zip 1,502,605 bytes） | 自我測試、翻面、留言、登入入口補齊、Bilibili QR 登入 |
-| Muse 空間版 | 原始碼不在 repo | space-2026.12.21.20（雲端翻譯前端根因修復、翻面、自我測試、留言、登入盤點、Bilibili QR 登入；.19 閃退防護） | — |
+| Android App | `apps/android/` | [v1.6.24 prerelease](https://github.com/JovianPulse/AITranslator/releases/tag/android-v1.6.24)（debug 簽章、arm64-v8a 29,858,381 bytes；解除安裝重裝、設定／模型重置） | 疊加按鈕移出播放器四角、直播聊天可捲動看歷史、播放設定面板、介面減雜（已修待真機複測） |
+| Windows 本地版 | `apps/windows/` | [v1.6.18 preview](https://github.com/JovianPulse/AITranslator/releases/tag/windows-v1.6.18)（ZIP 703,765 bytes） | 疊加按鈕移出播放器四角、直播聊天可捲動看歷史、播放設定面板、介面減雜（已修待真機複測） |
+| 瀏覽器插件 | `apps/extension/` | [v0.7.7](https://github.com/JovianPulse/AITranslator/releases/tag/extension-v0.7.7)（ZIP／XPI 各 155,611 bytes，XPI 未簽章） | 疊加按鈕移出播放器四角、直播聊天可捲動看歷史、播放設定面板、介面減雜（已修待真機複測） |
+| iOS 原型 | `apps/ios/` | [v0.4.6 unsigned](https://github.com/JovianPulse/AITranslator/releases/tag/ios-v0.4.6)（IPA 874,569 bytes，不能裝真 iPhone；無真機、僅 CI） | 疊加按鈕移出播放器四角、直播聊天可捲動看歷史、播放設定面板、介面減雜（已修待真機複測） |
+| macOS 版 | `apps/macos/` | [v0.1.7 universal 未公證](https://github.com/JovianPulse/AITranslator/releases/tag/macos-v0.1.7)（DMG 2,019,228 bytes；無真機、僅 CI） | 疊加按鈕移出播放器四角、直播聊天可捲動看歷史、播放設定面板、介面減雜（已修待真機複測） |
+| Muse 空間版 | 原始碼不在 repo | space-2026.12.21.21 | 疊加按鈕移出播放器四角、直播聊天可捲動看歷史、播放設定面板、介面減雜（已修待真機複測） |
 
 repo 已於 2026-12-21 改公開（切換前全歷史敏感資料掃描乾淨），
-GitHub Actions 標準 runner 不限量；四版 prerelease 已發，待真機／真帳號實測。
+GitHub Actions 標準 runner 不限量；本輪四件修復六版已發，已修待真機複測（iOS／macOS 無真機、僅 CI）。
 
 ## 功能總覽
 
@@ -38,13 +38,14 @@ GitHub Actions 標準 runner 不限量；四版 prerelease 已發，待真機／
   本人）、免登入複製貼上發言、Bilibili QR 掃碼登入（passport 非官方文件
   端點，可能因改版／風控失效；session 加密存使用者裝置、只送 bilibili.com、
   登出清除、不匯出）。
+- 本輪四件（六版已發、已修待真機複測）：1) 我方疊加按鈕移出播放器四角：全螢幕／翻面／字幕開關集中播放器下方控制列或側邊中段，齒輪／CC／標題不再被壓；2) 直播聊天可捲動看歷史，捲離底部不強制跳底＋「回到底部」新訊息提示、回底部恢復跟隨，重播相容；3) 新增播放設定面板：速度／音量／靜音依能力、翻譯字幕開關、官方 CC 引導、畫質白話（自動畫質依網速降檔／齒輪手動選／程式鎖定 API 已棄用／穩定高畫質開官方 App，目前畫質讀得到才顯示）；4) 介面減雜：首屏播放器＋字幕＋主要控制、引擎一行摘要、聊天統計收合，功能不刪只收合。
 - 設定：①語音轉文字與②文字翻譯分開，雲端翻譯不需下載模型；金鑰遮罩保存、
   不進匯出；一鍵本地模型自我測試（已知答案測試音逐步判定）。
 
 ## 安裝／使用
 
 - **Android**：debug 簽章 prerelease，安裝新版前需先解除安裝舊版，
-  設定與已下載模型會重置。正式 keystore 待 v1.6.23 真機複測通過後才產生，
+  設定與已下載模型會重置。正式 keystore 待 v1.6.24 真機複測通過後才產生，
   之後同簽章可覆蓋安裝。
 - **Windows**：需 Python 3.10+，解壓 zip 後雙擊 `start.bat`，瀏覽器開啟
   `http://127.0.0.1:8772`；覆蓋舊資料夾保留設定。yt-dlp／ffmpeg（LGPL 建置）
@@ -422,3 +423,5 @@ tag 以前綴分版（如 `android-v1.5.9`）。
 - B站嵌入判定：.14 實測出現綠字可嵌入但播放器錯誤頁，根因與 .15 修復規格見 docs/ISSUES.md「2026-12-21 空間版 B站嵌入判定不一致」；判定改保守、參數改官方分享格式＋danmakuClosed=true，未複測前不宣稱已修好。
 
 - 空間版 space-2026.12.21.20（2026-12-21）：雲端翻譯前端修復（成功通知不再誤報錯誤、引擎競態、cloud 快取、佇列背壓、繁體把關、最近一次雲端呼叫診斷）、放大翻面、一鍵本地模型自我測試、YouTube/Bilibili 影片留言讀取＋翻譯、登入入口盤點、Bilibili QR 掃碼登入（憑證只存瀏覽器、伺服器不持久化）。真機待使用者確認。
+
+- 本輪四件修復六版已發（2026-12-21）：空間 space-2026.12.21.21、Android v1.6.24 prerelease（debug 簽章、arm64-v8a 29,858,381 bytes，解除安裝重裝、設定／模型重置）、Windows v1.6.18（ZIP 703,765 bytes）、插件 v0.7.7（ZIP／XPI 各 155,611 bytes，XPI 未簽章）、iOS v0.4.6 unsigned（IPA 874,569 bytes）、macOS v0.1.7 未公證（DMG 2,019,228 bytes）。1) 我方疊加按鈕移出播放器四角：全螢幕／翻面／字幕開關集中播放器下方控制列或側邊中段，齒輪／CC／標題不再被壓；2) 直播聊天可捲動看歷史，捲離底部不強制跳底＋「回到底部」新訊息提示、回底部恢復跟隨，重播相容；3) 新增播放設定面板：速度／音量／靜音依能力、翻譯字幕開關、官方 CC 引導、畫質白話（自動畫質依網速降檔／齒輪手動選／程式鎖定 API 已棄用／穩定高畫質開官方 App，目前畫質讀得到才顯示）；4) 介面減雜：首屏播放器＋字幕＋主要控制、引擎一行摘要、聊天統計收合，功能不刪只收合。已修待真機複測：Android 截圖情境、空間／Windows／插件真機；iOS／macOS 無真機、僅 CI。
