@@ -1,10 +1,10 @@
 # 愛翻譯（AI 翻譯）六版 Feature 矩陣
 
-更新：2026-12-21（空間版 space-2026.12.21.9 本次變更：B站 AI 翻譯（Index-Translate）卡片常駐設定頁②文字翻譯區與影片頁播放器下方、雲端設定移出進階折疊、範本讀回驗證／分項測試／測試一句、Bilibili 禁止轉載明示＋官方頁面播放（實驗）＋搜尋標記、空間版無法改 iframe UA 與伺服器代理不做（需偽造身分）之限制、待真機複測；space-2026.12.21.8 修雲端翻譯整合、Windows v1.6.11 preview 同步修 B站 AI 翻譯與雲端翻譯設定，皆已修待使用者複測；其餘四版維持本輪三實測問題修正版號，待裝置複測；前輪五項修正亦已修）。目前六版皆為 prerelease／preview／unsigned／未公證／XPI 未簽章，非正式版；正式版待使用者確認（門檻見文末「正式版門檻」）。
+更新：2026-12-21（空間版 space-2026.12.21.10 本次變更：B站 AI 翻譯（Index-Translate）卡片常駐設定頁②文字翻譯區與影片頁播放器下方、雲端設定移出進階折疊、範本讀回驗證／分項測試／測試一句、Bilibili 禁止轉載明示＋官方頁面播放（實驗）＋搜尋標記、空間版無法改 iframe UA 與伺服器代理不做（需偽造身分）之限制、待真機複測；space-2026.12.21.8 修雲端翻譯整合、Windows v1.6.11 preview 同步修 B站 AI 翻譯與雲端翻譯設定，皆已修待使用者複測；其餘四版維持本輪三實測問題修正版號，待裝置複測；前輪五項修正亦已修）。目前六版皆為 prerelease／preview／unsigned／未公證／XPI 未簽章，非正式版；正式版待使用者確認（門檻見文末「正式版門檻」）。
 圖例：✅ 已完成（建置／沙盒驗證）｜◐ 部分支援（見註）｜❌ 不支援（見原因）｜
 待實測 = 尚未經使用者裝置／真實帳號確認，不等於已確認可用。
 
-| 功能 | Android v1.6.22 prerelease（debug 簽章、split ABI、versionCode 421–424） | Space space-2026.12.21.9 | Windows v1.6.11 preview | Extension v0.7.5（XPI 未簽章） | iOS v0.4.4 unsigned | macOS v0.1.5 universal 未公證 |
+| 功能 | Android v1.6.22 prerelease（debug 簽章、split ABI、versionCode 421–424） | Space space-2026.12.21.10 | Windows v1.6.11 preview | Extension v0.7.5（XPI 未簽章） | iOS v0.4.4 unsigned | macOS v0.1.5 universal 未公證 |
 |---|---|---|---|---|---|---|
 | 四入口（影片→對話→語音→畫面/截圖/文字） | ✅ | ✅ | ✅ | ◐ popup 三入口＋頁面疊加 | ✅ | ✅ 側邊欄＋選單列 |
 | YouTube 播放（官方嵌入） | ✅ | ✅ | ✅ | ✅ 頁面內 | ✅ | ✅ |
@@ -38,7 +38,7 @@
 | Bilibili 登入提示處理 | ◐ 官方頁登入提示自動關閉（記住偏好／可切顯示手動登入；不讀傳 Cookie、不代登入）＋嵌入／官方頁播放方式切換，待真機複測；嵌入內提示跨來源無法自動關閉（已知限制，後路切官方頁） | ◐ 登入提示說明（探針實走），待裝置複測；嵌入內無法自動關閉 | ◐ 登入提示說明，待真機；嵌入內無法自動關閉 | ◐ 登入提示說明，待真瀏覽器；嵌入內無法自動關閉 | ◐ 登入導向攔截提示卡（CI 模擬器） | ◐ 登入攔截提示卡，待 Mac 實測 |
 | 翻譯延遲優化／診斷 | ✅ 斷句停頓不重複計時、partial 先行快速譯文、快取、精修 6 句／3 秒、管線各段耗時診斷（61 單元測試＋assembleRelease＋分 ABI CI 通過，待真機複測延遲） | ✅ 延遲診斷補齊（探針實走診斷數字），待裝置複測 | ✅ 延遲診斷誠實標示（263 測試 CI 通過），待真機 | ✅ 延遲標示（fixture 測試 CI 通過），待真瀏覽器 | ✅ 延遲診斷＋舊譯文不覆蓋新句（CI 模擬器通過） | ✅ 延遲診斷（CI 通過），待 Mac 實測 |
 | 簽章狀態 | debug 簽章 prerelease（解除安裝舊版、設定與模型重置） | 空間內部署 | preview zip 未簽章 | XPI 未簽章 | unsigned IPA（不能裝真 iPhone） | universal、ad-hoc 簽章、未公證 |
-| 成品位置 | GitHub Release [`android-v1.6.22`](https://github.com/JovianPulse/AITranslator/releases/tag/android-v1.6.22) 分 ABI prerelease（debug 簽章，解除安裝舊版、設定與模型重置） | Muse 空間（space-2026.12.21.9，原始碼不在 repo） | Release [`windows-v1.6.11`](https://github.com/JovianPulse/AITranslator/releases/tag/windows-v1.6.11) preview zip 282,715 bytes（B站 AI 翻譯卡片入口/範本讀回驗證/WAF 瀏覽器標頭/412 白話/粵語把關/雲端設定修正；275 測試＋沙盒真連線實打各路徑，Windows 真機待實測） | Release [`extension-v0.7.5`](https://github.com/JovianPulse/AITranslator/releases/tag/extension-v0.7.5) zip／xpi 各 129,848 bytes | Release [`ios-v0.4.4`](https://github.com/JovianPulse/AITranslator/releases/tag/ios-v0.4.4) unsigned IPA 666,213 bytes | Release [`macos-v0.1.5`](https://github.com/JovianPulse/AITranslator/releases/tag/macos-v0.1.5) universal DMG 1,541,258 bytes＋app.zip 1,110,128 bytes（雲端翻譯設定一致性修正，CI 通過、待 Mac 實測） |
+| 成品位置 | GitHub Release [`android-v1.6.22`](https://github.com/JovianPulse/AITranslator/releases/tag/android-v1.6.22) 分 ABI prerelease（debug 簽章，解除安裝舊版、設定與模型重置） | Muse 空間（space-2026.12.21.10，原始碼不在 repo） | Release [`windows-v1.6.11`](https://github.com/JovianPulse/AITranslator/releases/tag/windows-v1.6.11) preview zip 282,715 bytes（B站 AI 翻譯卡片入口/範本讀回驗證/WAF 瀏覽器標頭/412 白話/粵語把關/雲端設定修正；275 測試＋沙盒真連線實打各路徑，Windows 真機待實測） | Release [`extension-v0.7.5`](https://github.com/JovianPulse/AITranslator/releases/tag/extension-v0.7.5) zip／xpi 各 129,848 bytes | Release [`ios-v0.4.4`](https://github.com/JovianPulse/AITranslator/releases/tag/ios-v0.4.4) unsigned IPA 666,213 bytes | Release [`macos-v0.1.5`](https://github.com/JovianPulse/AITranslator/releases/tag/macos-v0.1.5) universal DMG 1,541,258 bytes＋app.zip 1,110,128 bytes（雲端翻譯設定一致性修正，CI 通過、待 Mac 實測） |
 
 ## 共同邊界
 
@@ -53,7 +53,7 @@
   412 不重試、白話明示退回 Muse（正式伺服器出口 IP 是否仍被 412 待複測）。
 - Bilibili 嵌入：部分影片 `no_reprint=1` 禁止轉載，主站可播但官方嵌入會拒絕（例：`BV19AngzXEaF`；熱門抽樣 8 支有 3 支 `no_reprint=1`），須明示狀態而非誤判為一般播放失敗；嵌入參數需完整（`isOutside`／`aid`／`cid`／`p` 等官方格式），Mobile UA 載桌面播放器可能回錯誤片，字幕需幻覺把關。iOS 行動 UA mbplayer 路徑與桌面 UA 取捨待真機／使用者決定。
 - Space 程式不在 repo（Muse artifact），本表依其空間內版號與已知
-  邊界記錄；改 Space 本體需另行處理。space-2026.12.21.9：B站 AI
+  邊界記錄；改 Space 本體需另行處理。space-2026.12.21.10：B站 AI
   翻譯（Index-Translate）卡片常駐設定頁②文字翻譯區與影片頁播放器
   下方、雲端設定移出進階折疊、範本讀回驗證／分項測試／測試一句、
   Bilibili 禁止轉載明示＋官方頁面播放（實驗）＋搜尋標記；空間版無法
@@ -68,7 +68,7 @@
   client type 說明與登入錯誤／裝置代碼顯示修正（CI 通過，待 Mac 實測）。
 - Extension v0.7.5 另加 workflow 版號把關；Space space-2026.12.21.7 修
   設定邊界文案；space-2026.12.21.8 修雲端翻譯整合（見上表），已修待複測；
-  space-2026.12.21.9 B站 AI 翻譯卡片常駐／雲端設定移出進階折疊／
+  space-2026.12.21.10 B站 AI 翻譯卡片常駐／雲端設定移出進階折疊／
   範本讀回驗證・分項測試・測試一句／Bilibili 禁止轉載明示＋官方頁面
   播放（實驗）＋搜尋標記，無法改 iframe UA、伺服器代理不做（需偽造
   身分），待真機複測。
