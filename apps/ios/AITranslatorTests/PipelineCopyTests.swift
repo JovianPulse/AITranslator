@@ -62,7 +62,7 @@ final class IssueFixTests: XCTestCase {
         XCTAssertFalse(BilibiliCore.isBilibiliLoginURL(
             "https://passport.example.com/login"))
         XCTAssertTrue(BilibiliCore.loginRedirectPrompt
-            .contains("已攔下不在 App 內登入"))
+            .contains("已攔下不在播放器裡登入"))
         XCTAssertTrue(BilibiliCore.loginRedirectPrompt
             .contains(BilibiliCore.systemAudioName))
     }
