@@ -7,8 +7,8 @@ import app  # noqa: E402
 
 class TestV1610(unittest.TestCase):
     def test_version_changelog(self):
-        self.assertEqual(app.VERSION, "1.6.16")
-        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.16")
+        self.assertEqual(app.VERSION, "1.6.17")
+        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.17")
         joined = " ".join(next(c for c in app.CHANGELOG if c["version"]=="1.6.10")["items"])
         for k in ("全螢幕", "登入提示", "延遲"):
             self.assertIn(k, joined)
@@ -21,8 +21,8 @@ class TestV1610(unittest.TestCase):
     def test_bili_login_prompt_note(self):
         self.assertIn("登入提示", app.BILI_LOGIN_NOTE)
         self.assertIn("關閉提示繼續匿名播放", app.BILI_LOGIN_NOTE)
-        self.assertIn("不代登入", app.BILI_LOGIN_NOTE)
-        self.assertIn("OAuth 不等於主站登入", app.BILI_LOGIN_NOTE)
+        self.assertIn("不讀瀏覽器 Cookie", app.BILI_LOGIN_NOTE)
+        self.assertIn("QR 掃碼", app.BILI_LOGIN_NOTE)
     def test_diag_latency_honest(self):
         d = app.Diagnostics()
         d.update(last_latency_s=3.2, capture_latency_ms=2000,

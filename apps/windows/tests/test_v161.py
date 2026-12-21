@@ -32,8 +32,8 @@ def replay_action(offset, mid, text, author="@a", kind_renderer="liveChatTextMes
 
 class TestVersionSettings(unittest.TestCase):
     def test_version_and_defaults(self):
-        self.assertEqual(app.VERSION, "1.6.16")
-        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.16")
+        self.assertEqual(app.VERSION, "1.6.17")
+        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.17")
         cfg = app.normalize_config({})
         self.assertEqual(cfg["chat_replay_mode"], "follow")
         self.assertEqual(cfg["chat_font_size"], 15)
@@ -294,7 +294,7 @@ class TestEndpointsAndUi(unittest.TestCase):
     def test_ui_markers(self):
         for marker in ("直播存檔・聊天重播", "此影片沒有聊天室", "回最新",
                        "跟隨播放進度", "全部載入瀏覽", "複製譯文",
-                       "複製並開啟官方平台", "登入發言：本版未內建",
+                       "複製並開啟官方平台", "登入發言：YouTube/Google 與 Twitch 直接發言本版未內建",
                        "全螢幕＋聊天疊加", "聊天疊加", "載入下一頁",
                        "聊天字體大小", "面板高度", "翻譯中…先看原文",
                        "點結果會直接播放並自動連聊天", "v1.6.1"):

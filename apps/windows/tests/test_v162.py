@@ -9,8 +9,8 @@ import app  # noqa: E402
 
 class TestV162VersionSettings(unittest.TestCase):
     def test_version_and_defaults(self):
-        self.assertEqual(app.VERSION, "1.6.16")
-        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.16")
+        self.assertEqual(app.VERSION, "1.6.17")
+        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.17")
         self.assertTrue(app.DEFAULTS["subtitle_visible"])
         self.assertTrue(app.DEFAULTS["search_collapsed"])
 

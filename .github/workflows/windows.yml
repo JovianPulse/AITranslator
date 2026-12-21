@@ -48,8 +48,9 @@ jobs:
           fi
           echo "ZIP_NAME=${ZIP_NAME}" >> "$GITHUB_ENV"
           rm -rf dist
-          mkdir -p dist/AILiveTranslate/tests dist/AILiveTranslate/tools
-          cp apps/windows/app.py apps/windows/README.md apps/windows/THIRD_PARTY_NOTICES.md apps/windows/start.bat apps/windows/start.sh dist/AILiveTranslate/
+          mkdir -p dist/AILiveTranslate/tests dist/AILiveTranslate/tools dist/AILiveTranslate/selftest
+          cp apps/windows/app.py apps/windows/qrcodegen.py apps/windows/README.md apps/windows/THIRD_PARTY_NOTICES.md apps/windows/start.bat apps/windows/start.sh dist/AILiveTranslate/
+          cp apps/windows/selftest/selftest_ja.wav apps/windows/selftest/selftest_zh.wav dist/AILiveTranslate/selftest/
           cp apps/windows/tools/README.txt dist/AILiveTranslate/tools/
           cp apps/windows/tests/test_*.py dist/AILiveTranslate/tests/
           (cd dist && zip -r "../${ZIP_NAME}" AILiveTranslate)
@@ -79,28 +80,15 @@ jobs:
             - 解壓縮後雙擊 `AILiveTranslate/start.bat`，瀏覽器開啟 `http://127.0.0.1:8772`；黑色視窗不要關。
             - 手機連區網：`start.bat --lan`，用主控台顯示的含 token 網址開啟，勿外流 token。
 
-            ## 本版內容（v1.6.16 對話對方語音同型查證與修正；含 v1.6.15 全螢幕有感＋嵌入同頁 AI 語音翻譯、v1.6.14 官方開啟＋麥克風字幕、v1.6.13 Bilibili 嵌入覆寫修正、v1.6.12 全螢幕防卡住、v1.6.11 B站 AI 翻譯與雲端設定修正）
-            - 查證結論（有實測證據）：本地版 SenseVoice 走原生 sherpa-onnx（from_sense_voice 語言字串＋accept_waveform 浮點取樣），不手組 ONNX tensor，空間版 tensor(int64)/int32 型別錯誤在本地版不成立。沙盒以官方 SenseVoice int8 模型＋已知答案測試音實跑我方繁中、對方日文、英文、韓文、粵語皆辨識成功；faster-whisper tiny 實跑中/日/英/韓成功；雲端 STT 以本機 mock 驗語言欄位（ja/zh/yue/auto）。Breeze（1.5GB）與 whisper.cpp 執行檔沙盒未真跑，以單元測試覆蓋參數組裝，未證明部分明示於未驗證。
-            - 同家族語言參數缺口修正：SenseVoice 標籤寫中/英/日/韓/粵但目錄漏粵語（yue）與 zh、選了被擋——補齊對照，對話/語音選單新增粵語；whisper.cpp 補漏傳的 -l 語言參數（對方日文不再只靠自動偵測）；SenseVoice/faster-whisper/Breeze/雲端 STT 語言代碼統一（zh-TW→zh、ja/ko/en/yue 原碼）。
-            - 辨識失敗自動退路：Breeze 只適用台灣華語＋英文，對方說日文不再直接失敗——自動退到其他已就緒引擎（已下載 SenseVoice/Breeze、已設定 whisper.cpp/雲端 STT、已快取 faster-whisper；不偷偷下載大模型，雲端最後因音訊會送出），畫面明示實際辨識引擎與退路原因；每引擎只試一次、失敗引擎冷卻 60 秒，麥克風字幕連續塊不重打失敗引擎。沙盒實跑 Breeze+日文→自動退 SenseVoice 真模型辨識成功。對話雙方、語音翻譯、影片同頁麥克風字幕共用管線一併修正。
-            - 錯誤白話化：對話/語音/麥克風字幕失敗只顯示原因＋下一步，原始錯誤訊息收進「診斷詳情」收合區，不直接丟堆疊式訊息給一般使用者。
-            - 全螢幕有感修正：按鈕移入播放器正下方控制列「⛶ 全螢幕（字幕＋聊天）」，旁加「頁內放大（含字幕）」直接按鈕（立刻鋪滿、不經系統全螢幕）與即時狀態列（系統全螢幕/頁內放大/一般大小與退出方式）；按鈕旁講清 iframe 刻意不給全螢幕權限（播放器內全螢幕字幕聊天留在跨來源 iframe 外，用我們的全螢幕/放大才有字幕）。桌面保留系統全螢幕，2.5 秒逾時/拒絕自動降級頁內放大不重載、字幕聊天保留、Esc/右上角退出。
-            - 嵌入同頁 AI 語音翻譯：YouTube/Twitch/Bilibili 可嵌入/HLS 載入後播放器下方直接出現「AI 語音翻譯（同頁麥克風字幕）」，本頁播放開喇叭（不要戴耳機）→按開始允許麥克風→麥克風聽喇叭即時辨識翻譯，字幕同時疊播放器（全螢幕/放大可見）與面板大字幕＋歷史。實際來源瀏覽器麥克風聽喇叭聲（無 WASAPI 系統音訊，不假裝有）；①STT②翻譯實際引擎與下載標示（雲端翻譯不需下載、本地辨識需下載）、未設定明示缺什麼不假裝聆聽；無聲不送辨識、斷句/繁體/句尾規則沿用。官方字幕優先；開始翻譯失敗就地明示並導向同頁麥克風。
-            - 新增「官方開啟＋麥克風字幕」模式（禁止轉載/不可嵌入替代路）：Bilibili 禁止轉載（rights.no_reprint=1）、地區/會員付費、番劇無集數或嵌入參數不完整時，第一眼顯示三步——①在 Bilibili 官方頁播放（開喇叭）②切回本頁按「開始聆聽」③麥克風聽喇叭聲音即時辨識翻譯大字幕（原文＋譯文、歷史保留）。只開官方頁，不代理、不抽串流、不繞過禁止轉載/地區/會員/付費；禁止轉載仍不載嵌入播放器、不啟動公開音訊字幕管線。
-            - 系統音訊盤點（誠實標示）：本地版沒有 WASAPI loopback/系統音訊擷取路徑，實際來源是瀏覽器麥克風聽喇叭聲，畫面明示不要戴耳機（耳機聲音麥克風聽不到）、喇叭開大並靠近麥克風，不假裝有系統音訊。
-            - 辨識沿用設定頁①語音轉文字（faster-whisper/Breeze/SenseVoice/whisper.cpp/雲端 STT，顯示實際引擎）、翻譯沿用②文字翻譯（含已啟用的 B站 AI 翻譯 Index-Translate，未啟用不送出）；前端音量停頓約 0.8 秒/最長約 7 秒切段、後端斷句合併短碎片與上下文、繁體後處理與句尾不強制句點沿用。無聲音不送辨識（前端音量門檻＋後端語音秒數約 0.35 秒把關）不產生幻覺字幕；音量條與狀態分清有無收到聲音與辨識有無回字；麥克風權限拒絕/找不到裝置/被占用/非 localhost 被封鎖白話明示下一步；STT/翻譯未設定明示缺什麼不假裝聆聽。
-            - v1.6.13 根因：影片頁 loadPlayer 把 Bilibili 官方嵌入 iframe（或禁止轉載白話說明＋「在 Bilibili 開啟」）放進播放器區後，後段平台分支對 Bilibili 也落入最後 else，覆寫成「此平台無法嵌入播放」——可嵌入影片看不到播放器、禁止轉載也看不到原因與替代路。改為 Bilibili 分支完整處理不再被覆寫（YouTube/Twitch/HLS/其他平台不變）。
-            - 搜尋結果標示轉載狀態：結果顯示後分批查證 rights.no_reprint（快取＋自我限流，不擋搜尋點選），標「禁止轉載 · 嵌入不能播」或「可嵌入播放」，查不到標未知不假裝。
-            - view 查詢失敗缺 aid/cid 時 pagelist 補 cid/分P；仍缺明示嵌入參數不完整與重試/官方頁下一步，不假裝正常。官方參數 aid/bvid/cid/p/isOutside、多P、番劇 episodeId/seasonId、直播 blanc、登入提示/地區/付費/刪除偵測、不可播停字幕管線維持。
-            - 查證空間版全螢幕卡住同型問題：有同型，但不在 iframe 權限——YouTube/Twitch/Bilibili iframe 維持刻意不給 fullscreen/allowfullscreen（播放器內全螢幕會把字幕與聊天疊加留在跨來源 iframe 外；我方全螢幕對本頁播放器容器呼叫，不需要 iframe 權限，補上反而讓疊加消失）。
-            - 我方「全螢幕＋聊天疊加」按鈕修正：2.5 秒逾時、防連按、進入/退出驗證（以實際全螢幕狀態為準）、全螢幕內右上角退出按鈕、Esc 退出還原聊天疊加開關、webkit/moz 前綴備援（Edge/Chrome/Firefox 標準 API 為主），可反覆進出。
-            - 瀏覽器拒絕或逾時不進系統全螢幕時自動降級頁內放大：不移動/重載播放器、播放不中斷，翻譯字幕與聊天疊加保留，畫面明示不是系統全螢幕，按「退出放大」或 Esc 還原，不會卡住沒反應。
-            - 入口直觀化：設定頁「② 文字翻譯」最上方「B站 AI 翻譯（Index-Translate，免費免金鑰）」卡片（啟用/停用＋目前引擎）；影片頁播放器附近顯示目前翻譯引擎與切換入口；版號可見。
-            - 範本原子套用＋讀回驗證：六種供應商範本（Ollama/LM Studio/OpenAI 相容/OpenRouter/B站 AI 翻譯/自訂）套用失敗明示還原，不再假裝已設定；啟用 B站設為主要引擎、停用退回既有引擎；標籤/端點不一致不冒充。
-            - Index 請求統一瀏覽器 UA＋Referer/Origin（全路徑含插件代理）；HTTP 412 白話明示流量管制/限流、不無限重試、退回既有引擎不卡管線。
-            - 繁體把關：全中文 prompt 明示繁體中文（台灣）不用粵語書面語；簡體＋粵語殘留偵測重試/退回備援；實時→即時等台灣詞彙後處理。
-            - 雲端設定檢查：端點完整路徑/漏 scheme 自動校正、切換範本舊模型不殘留、連線測試模型未確認明示、有效設定與實際引擎一致。Index 非預設、明示送 Bilibili、免金鑰不填假金鑰、不改 STT。
-            - 沿用 v1.6.10 全螢幕整合/Bilibili 登入提示/延遲診斷、v1.6.9 狀態查證與幻覺把關、v1.6.8 四項修正、v1.6.7 精修、v1.6.6 範本與插件代理。
+            ## 本版內容（v1.6.17 自我測試＋雲端檢查＋翻面＋留言＋登入盤點＋Bilibili QR；含 v1.6.16 對話對方語音修正、v1.6.15 全螢幕有感＋嵌入同頁 AI 語音翻譯、v1.6.14 官方開啟＋麥克風字幕、v1.6.11 B站 AI 翻譯與雲端設定修正）
+            - 一鍵本地模型自我測試（設定頁①「一鍵測試本地模型」）：內建已知答案測試音（SenseVoice 官方範例日文＋中文，Apache-2.0）走完整管線——引擎就緒檢查（缺套件/模型未下載明示大小與下一步、不自動下載）→辨識原文與預期對照判定（關鍵字命中＋相似度）→目前翻譯引擎翻繁體中文並把關。每步即時狀態與耗時、失敗停在該步白話說明＋下一步、原始錯誤收診斷詳情；判定分全部通過／辨識通過翻譯失敗／辨識通過翻譯未設定（引導啟用 B站 AI 翻譯免金鑰，不判成模型故障）／辨識失敗／未就緒。不需麥克風、不改設定、可取消；管線/麥克風進行中拒絕明示。Breeze 只測中文案例並明示。沙盒實跑 faster-whisper tiny＋Index 全部通過（日文相似度 0.873、中文 0.815、譯文繁體把關通過）。
+            - 雲端 AI 翻譯檢查：設定存入讀回驗證、目前引擎顯示與實際呼叫一致、B站 Index-Translate 免金鑰真連線（瀏覽器標頭、412 白話退回）、zh-TW 台灣繁體把關（簡體/粵語殘留重試或退回）、失敗退回明示實際路線。沙盒實測 Index 日文→台灣繁體約 1.0 秒、無殘留。
+            - 全螢幕翻面：放大/全螢幕內「⇋ 翻面」兩方向切換（直式視窗轉橫向 +90°/-90°，橫式 180°），字幕/聊天疊加/控制鈕跟著翻、不重載播放器、記住方向、退出還原；桌面系統全螢幕路徑不變。
+            - 影片留言讀取＋翻譯（影片頁留言區）：YouTube（自寫最小 Innertube，不碰 GPL）與 Bilibili（公開評論 WBI）作者/時間/按讚/置頂/回覆數，原文＋繁中譯文切換、熱門/最新排序、載入更多、回覆串展開；翻譯批次快取去重、繁中不重翻、簡中簡轉繁、未設定顯示原文明示。留言關閉/無留言明示不假造、不讀 Cookie；412 白話退路；Twitch 明示不適用。沙盒真連線 YouTube 留言 20 串（約 1.9 秒）、Bilibili 熱門/最新成功。
+            - 插件留言代理端點 POST /api/extension/comments（對齊插件 v0.7.6 請求 {platform,url,bvid,aid,sort}＋X-Lan-Token）：伺服器端匿名抓 B站公開評論回傳插件形狀（作者/時間/按讚/置頂/回覆數/原文）＋分頁 next_cursor/all_count，沿用 extension token/CORS/PNA 驗證（無 token 401、preflight 204），412/失敗白話 error＋error_code，不讀 Cookie、不假造。沙盒 HTTP 實測 200、11 則、約 2.3 秒。
+            - Bilibili QR 掃碼登入（影片頁 Bilibili 列）：產生 QR（180 秒倒數/重新產生）→手機 App 掃碼→狀態白話（未掃/已掃待確認/成功/過期）→session DPAPI 加密存本機（不進匯出/log/聊天，登出清除，只送 bilibili.com）。用途：官方 CC/AI 字幕軌、留言/彈幕發言（預覽確認才送）、帳號顯示/登出/過期重新登入。passport 非官方文件端點可能失效，介面明示；會員/地區/付費只用帳號權限不繞過；不貼 SESSDATA、不讀瀏覽器 Cookie。QR 產生用 Nayuki qrcodegen（MIT，隨包）。沙盒實測 generate＋poll 未掃碼（86101）。
+            - 登入入口盤點（不允許死按鈕）：Twitch 引導自動展開搜尋區、狀態讀取失敗明示、授權頁被擋提示點連結；Google/YouTube 與 Twitch 直接發言未內建改可按按鈕明示原因與備援（複製開官方/插件）；Bilibili 官方開啟未載入影片明示先貼連結；聊天③按鈕說明各平台狀態。
+            - 沿用 v1.6.16 辨識退路/白話錯誤、v1.6.15 全螢幕/同頁麥克風、v1.6.14 官方開啟＋麥克風、v1.6.11 Index 範本/412/繁體把關。ffmpeg 維持 LGPL 外部下載、無 WASAPI 假裝、不繞禁止轉載。
 
             ## 未驗證
-            - Bilibili 可嵌入影片真瀏覽器實際播放、禁止轉載第一眼說明與官方頁替代、搜尋轉載標示、番劇/直播嵌入、Edge/Chrome/Firefox 全螢幕進出、Windows 真機雙擊/手感、真直播停頓斷句與 partial 替換、本地 STT 模型（Breeze/faster-whisper/SenseVoice）與雲端 STT、官方字幕/聊天彈幕/搜尋/圖文/對話語音各路徑繁體與句點、Index-Translate 長期可用性/限流，皆待使用者真機實測；不宣稱真機已確認。沙盒驗證：314 單元測試（新增 11 項 v1.6.16：語言對照、whisper.cpp -l 組裝、退路/冷卻、白話錯誤、對話端點實際引擎）＋官方 SenseVoice int8 真模型已知答案音中/日/英/韓/粵實跑＋faster-whisper tiny 中/日/英/韓實跑＋Breeze 日文退 SenseVoice 真模型實跑＋雲端 STT mock 語言欄位（CI 見 Actions run），不宣稱真機已確認。Breeze 真模型與 whisper.cpp 執行檔沙盒未真跑。真機待測：下載解壓雙擊 start.bat；對話翻譯我方繁中→日文、對方日文→繁中各錄一句（看實際辨識引擎標示）；若 STT 選 Breeze，對方說日文應自動退其他已就緒引擎或白話提示；語音翻譯日文一句；嵌入影片同頁麥克風字幕；全螢幕/頁內放大與禁止轉載官方開啟麥克風沿用複測。
+            - 待使用者真機實測：Windows 雙擊啟動；設定頁①按「一鍵測試本地模型」（下載 SenseVoice 後看判定與每步耗時；未下載看未就緒引導；未設翻譯看翻譯未設定引導）；啟用 B站 AI 翻譯後影片/留言翻譯繁體品質；手機區網連入放大＋翻面兩邊手感與桌面全螢幕翻面；YouTube/Bilibili 留言載入/排序/載入更多/回覆串/譯文切換；Bilibili QR 真帳號掃碼登入、官方字幕軌、留言/彈幕發言、登出/過期；插件 v0.7.6 B站留言備援經本端點；Twitch 登入引導與聊天③按鈕反應。沙盒驗證：343 單元測試（新增 29 項 v1.6.17）＋Index/留言/QR 真連線＋自我測試 faster-whisper tiny＋Index 全部通過＋插件代理 HTTP 實測（CI 見 Actions run），不宣稱使用者電腦已確認正常。

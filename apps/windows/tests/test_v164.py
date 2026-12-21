@@ -20,8 +20,8 @@ app.BILI_MIN_INTERVAL = 0
 
 class TestVersion(unittest.TestCase):
     def test_version(self):
-        self.assertEqual(app.VERSION, "1.6.16")
-        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.16")
+        self.assertEqual(app.VERSION, "1.6.17")
+        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.17")
         self.assertTrue(CFG["bilibili_danmaku"])
 
 
@@ -317,7 +317,7 @@ class TestHtmlAndEndpoints(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(d["platform"], "bilibili")
         self.assertIn("danmaku=0", d["embed"])
-        self.assertIn("OAuth 不等於主站登入", d["login_note"])
+        self.assertIn("QR 掃碼", d["login_note"])
         app._bili_cache.clear()
         with mock.patch.object(app, "_bili_signed_json",
                                return_value=video_search_resp()):

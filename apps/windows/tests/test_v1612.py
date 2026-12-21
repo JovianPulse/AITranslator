@@ -19,9 +19,9 @@ import app  # noqa: E402
 
 class TestV1612(unittest.TestCase):
     def test_version_changelog(self):
-        self.assertEqual(app.VERSION, "1.6.16")
-        self.assertEqual(app.CHANGELOG[4]["version"], "1.6.12")
-        joined = " ".join(app.CHANGELOG[4]["items"])
+        self.assertEqual(app.VERSION, "1.6.17")
+        self.assertEqual(app.CHANGELOG[5]["version"], "1.6.12")
+        joined = " ".join(app.CHANGELOG[5]["items"])
         for k in ("全螢幕", "逾時", "防連按", "頁內放大", "不是系統全螢幕",
                   "不給 fullscreen", "webkit"):
             self.assertIn(k, joined)

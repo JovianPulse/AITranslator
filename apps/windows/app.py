@@ -14,9 +14,16 @@ from pathlib import Path
 BASE = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("AILT_DATA_DIR", BASE / "data"))
 TOOLS = BASE / "tools"
-VERSION = "1.6.16"
+VERSION = "1.6.17"
 SETTINGS_VERSION = 6
 CHANGELOG = [
+    {"version": "1.6.17", "date": "2026-12-21",
+     "items": ["一鍵本地模型自我測試（設定頁①語音轉文字區「一鍵測試本地模型」）：用內建已知答案測試音（SenseVoice 官方範例日文＋中文，Apache-2.0）走完整管線——檢查目前辨識引擎是否就緒（缺套件/模型未下載明示大小與下一步、不自動下載）→載入辨識原文與預期對照判定（關鍵字命中＋相似度）→目前翻譯引擎翻繁體中文並把關。每步即時狀態與耗時、失敗停在該步白話說明＋下一步、原始錯誤收診斷詳情；明確判定全部通過／辨識通過翻譯失敗／辨識通過翻譯未設定（引導啟用 B站 AI 翻譯免金鑰範本，不把未設定判成模型故障）／辨識失敗／未就緒。不需麥克風、不改設定資料、可取消；影片管線或麥克風聆聽進行中會拒絕並明示，避免兩個辨識搶模型。Breeze 只適用台灣華語，自動只測中文案例並明示",
+               "雲端 AI 翻譯檢查（比照空間版排查）：設定存入後讀回驗證、目前引擎顯示與實際呼叫一致、B站 Index-Translate 免金鑰真連線（瀏覽器標頭、412 白話退回不卡管線）、zh-TW 台灣繁體把關（簡體/粵語殘留重試或退回備援）、失敗退回既有引擎並明示實際路線。沙盒實測 Index 日文/簡中→台灣繁體成功（約 1.0–1.5 秒、無簡體/粵語殘留）；使用者電腦無 Ollama/雲端金鑰時，啟用 B站 AI 翻譯即可免金鑰翻譯，自我測試翻譯步未設定會明示引導",
+               "全螢幕翻面：頁內放大/系統全螢幕內新增「⇋ 翻面」按鈕（播放器下方控制列也有），兩個方向切換——直式視窗（手機區網連入）放大自動轉橫向、翻面換另一邊（+90°/-90°），橫式翻面為 180°；字幕/聊天疊加/字幕開關/退出鈕跟著翻不重疊、不重載播放器、播放不中斷，記住上次方向，退出還原。桌面系統全螢幕路徑（逾時降級頁內放大、Esc 退出）不變",
+               "影片留言讀取＋翻譯（影片頁下方留言區）：YouTube（自寫最小 Innertube，不碰 GPL）與 Bilibili（公開評論 WBI 介面）留言作者/時間/按讚數/置頂/回覆數，原文＋繁中譯文可切換，熱門/最新排序、載入更多、回覆串展開；翻譯走目前引擎批次快取去重，已是繁中不重翻、簡中本地簡轉繁，翻譯未設定顯示原文並明示。留言關閉/無留言明示不假造、不讀 Cookie；B站 412/風控白話退路；Twitch 明示不適用（請用聊天室翻譯）。插件 B站留言備援代理端點 POST /api/extension/comments（對齊插件 v0.7.6 請求與 X-Lan-Token，匿名抓取、412 白話 error_code）。沙盒真連線：YouTube 公開影片留言 20 串、Bilibili 留言熱門/最新與插件代理皆成功",
+               "Bilibili QR 掃碼登入（影片頁 Bilibili 列與留言區入口）：產生 QR（180 秒倒數/重新產生）→手機 B站 App 掃碼→狀態白話顯示（未掃碼/已掃待確認/成功/過期）→session 以 Windows DPAPI 加密存本機（不進設定匯出/log/聊天，登出清除，只送 bilibili.com）。用途：官方 CC/AI 字幕軌（登入後查軌帶 session）、留言/彈幕發言（先預覽確認才送出，不自動送）、帳號顯示/登出/過期偵測重新登入。passport 為非官方文件端點、可能失效，介面明示；會員/地區/付費只用帳號本身權限不繞過；不要求貼 SESSDATA、不讀瀏覽器 Cookie。真帳號掃碼待使用者實測",
+               "登入入口盤點修正（不允許死按鈕）：Twitch 官方登入引導開啟時自動展開搜尋區、狀態讀取失敗明示、授權頁被瀏覽器擋下時提示點連結；Google/YouTube 登入發言未內建改為可按按鈕，按下明示原因與備援（複製開官方/插件）；Bilibili 官方開啟在未載入影片時明示先貼連結；聊天發言③登入發言按鈕按下說明 Twitch/Google/B站各自狀態與下一步"]},
     {"version": "1.6.16", "date": "2026-12-21",
      "items": ["對話翻譯對方語音同型問題查證與修正：本地版 SenseVoice 走原生 sherpa-onnx（from_sense_voice＋accept_waveform 浮點取樣），不手組 ONNX tensor，空間版的 tensor(int64)/int32 型別錯誤在本地版不成立——沙盒以官方 SenseVoice int8 模型＋已知答案測試音實跑我方繁中、對方日文、英文、韓文皆辨識成功（日文對方路徑正常）。但查到同家族語言參數缺口：SenseVoice 標籤寫中/英/日/韓/粵，目錄語言清單卻漏粵語（yue）與 zh，選粵語會被擋下；本版補齊 yue/zh 語言對照，對話/語音語言選單新增粵語",
                "各辨識引擎語言參數統一：SenseVoice（zh-TW/zh-CN/zh→zh、en/ja/ko/yue 原碼、其他 auto）、faster-whisper/Breeze/雲端 STT（zh-TW→zh、日文 ja、粵語 yue）、whisper.cpp 補上原本漏傳的 -l 語言參數（對方日文不再只靠自動偵測）。Breeze 只適用台灣華語＋英文，對方說日文時不再直接失敗卡住：辨識失敗會自動退到其他已就緒的引擎（已下載的 SenseVoice/Breeze、已設定的 whisper.cpp/雲端 STT、已快取的 faster-whisper，不會偷偷下載大模型），畫面明示實際使用的辨識引擎與退路原因；每個引擎只試一次、失敗引擎 60 秒內不重試，避免麥克風字幕每塊重打失敗引擎的迴圈",
@@ -4750,6 +4757,331 @@ def mic_subtitle_chunk(audio, mime, cfg, source_lang="auto",
                     + (_r["warning"] or ""),
             **labels, "session": session.snapshot()}
 
+
+# ---------- v1.6.17 一鍵本地模型自我測試 ----------
+# 用內建已知答案測試音（SenseVoice 官方範例音，Apache-2.0，見
+# THIRD_PARTY_NOTICES）走完整管線：引擎就緒檢查→載入/辨識原文與預期
+# 對照判定→目前翻譯引擎翻繁中。不需麥克風、不改設定、不自動下載模型；
+# 翻譯未設定明示「翻譯未設定」並引導 Index-Translate 免金鑰範本，
+# 不把未設定判成模型故障；辨識步獨立判定。
+SELFTEST_CASES = [
+    {"id": "ja", "lang": "ja", "label": "日文",
+     "file": "selftest_ja.wav",
+     "expected": "うちの中学は弁当制で持っていけない場合は50円ぐらいの"
+                 "学校販売のパンを買う",
+     "keywords": ["学校販売", "パン", "50円", "中学"]},
+    {"id": "zh", "lang": "zh-TW", "label": "中文",
+     "file": "selftest_zh.wav",
+     "expected": "開放時間早上9點至下午5點",
+     "keywords": ["開放時間", "下午5點", "早上", "9點"]},
+]
+SELFTEST_DIR = BASE / "selftest"
+
+def _selftest_norm(text):
+    t = to_traditional(text or "")
+    return re.sub(r"[\s，。、！？!?.,・…「」『』（）()]+", "", t)
+
+def selftest_score(text, case):
+    """辨識原文與預期對照判定（純函式）：關鍵字命中＋相似度。
+    通過門檻：關鍵字命中>=2 或相似度>=0.55（小模型容錯，但不假裝）。"""
+    import difflib
+    got = _selftest_norm(text)
+    exp = _selftest_norm(case["expected"])
+    hits = [k for k in case["keywords"]
+            if _selftest_norm(k) in got]
+    sim = difflib.SequenceMatcher(None, got, exp).ratio() if got else 0.0
+    return {"ok": bool(got) and (len(hits) >= 2 or sim >= 0.55),
+            "keyword_hits": hits, "similarity": round(sim, 3)}
+
+def stt_readiness(cfg):
+    """目前選定辨識引擎是否就緒（不觸發下載）：回
+    {ready, engine, missing[], next_step, size_label}。"""
+    cfg = effective_stt_cfg(cfg or {})
+    provider = cfg.get("stt_provider") or "none"
+    model = cfg.get("stt_model") or ""
+    engine = stt_engine_label(cfg)
+    sizes = {"breeze-asr": "約 1.5 GB", "sherpa-onnx": "SenseVoice int8 約 239 MB",
+             "faster-whisper": "small 約 500 MB／base 約 150 MB／tiny 約 75 MB",
+             "whisper-cpp": "使用者自備 ggml 模型檔", "openai": "免下載"}
+    out = {"ready": False, "engine": engine, "provider": provider,
+           "model": model, "missing": [], "next_step": "",
+           "size_label": sizes.get(provider, "")}
+    import importlib.util
+    if provider in (None, "none", ""):
+        out["missing"] = ["尚未選辨識引擎（①語音轉文字）"]
+        out["next_step"] = ("到設定頁①選一個引擎：中/英/日/韓/粵推薦 "
+                            "SenseVoice（約 239 MB，模型目錄一鍵下載）；"
+                            "多語用 faster-whisper small（約 500 MB）；"
+                            "台灣華語用 Breeze-ASR-25（約 1.5 GB，元件頁下載）；"
+                            "或設定雲端 STT（免下載，音訊會送到該服務）。")
+    elif provider == "sherpa-onnx":
+        mid = model if catalog_entry(model) else "sensevoice-int8"
+        st = sherpa_model_status(mid)
+        if not st["runtime_installed"]:
+            out["missing"].append("sherpa-onnx 套件未安裝")
+        if not st["downloaded"]:
+            out["missing"].append(f"辨識模型 {mid} 未下載（約 239 MB）")
+        out["ready"] = not out["missing"]
+        out["next_step"] = ("" if out["ready"] else
+                            "到設定頁①模型目錄：先 pip install sherpa-onnx，"
+                            "再按下載 SenseVoice（約 239 MB）後重測。")
+    elif provider == "breeze-asr":
+        if importlib.util.find_spec("faster_whisper") is None:
+            out["missing"].append("faster-whisper 套件未安裝")
+        if not breeze_status()["downloaded"]:
+            out["missing"].append("Breeze-ASR-25 模型未下載（約 1.5 GB）")
+        out["ready"] = not out["missing"]
+        out["next_step"] = ("" if out["ready"] else
+                            "到元件頁下載 Breeze-ASR-25（約 1.5 GB）並 "
+                            "pip install faster-whisper 後重測；"
+                            "只測台灣華語可用 SenseVoice（約 239 MB）。")
+    elif provider == "faster-whisper":
+        if importlib.util.find_spec("faster_whisper") is None:
+            out["missing"].append("faster-whisper 套件未安裝")
+        elif not _fw_model_cached(model or "small"):
+            out["missing"].append(
+                f"faster-whisper 模型 {model or 'small'} 尚未下載快取"
+                f"（{out['size_label']}；自我測試不自動下載）")
+        out["ready"] = not out["missing"]
+        out["next_step"] = ("" if out["ready"] else
+                            "先 pip install faster-whisper，並在影片翻譯"
+                            "或元件流程觸發一次模型下載（small 約 500 MB）"
+                            "後重測；或改選 SenseVoice（約 239 MB）。")
+    elif provider == "whisper-cpp":
+        exe = cfg.get("whisper_cpp_path") or ""
+        mdl = cfg.get("whisper_model_path") or ""
+        if not exe or not Path(exe).exists():
+            out["missing"].append("whisper.cpp 執行檔路徑不存在")
+        if not mdl or not Path(mdl).exists():
+            out["missing"].append("whisper.cpp 模型檔路徑不存在")
+        out["ready"] = not out["missing"]
+        out["next_step"] = ("" if out["ready"] else
+                            "到設定頁進階區填正確的 whisper.cpp 執行檔與"
+                            "模型檔路徑。")
+    elif provider == "openai":
+        if not (cfg.get("stt_endpoint") or "").strip():
+            out["missing"].append("STT 端點未填")
+        if not model:
+            out["missing"].append("STT 模型未填")
+        out["ready"] = not out["missing"]
+        out["next_step"] = ("" if out["ready"] else
+                            "到設定頁填 OpenAI 相容音訊端點與辨識模型"
+                            "（免下載，測試音會送到該服務）。")
+    else:
+        out["missing"] = [f"未知辨識引擎：{provider}"]
+        out["next_step"] = "到設定頁①重新選一個辨識引擎。"
+    return out
+
+_selftest_state = {"running": False, "cancel": False, "steps": [],
+                   "verdict": "", "verdict_label": "", "started": 0,
+                   "engine": "", "translate_engine": ""}
+_selftest_lock = threading.Lock()
+
+def _selftest_step(name, status, detail="", ms=None, extra=None):
+    step = {"name": name, "status": status, "detail": detail, "ms": ms}
+    if extra:
+        step.update(extra)
+    with _selftest_lock:
+        for i, s in enumerate(_selftest_state["steps"]):
+            if s["name"] == name:
+                _selftest_state["steps"][i] = step
+                return step
+        _selftest_state["steps"].append(step)
+    return step
+
+def selftest_snapshot():
+    with _selftest_lock:
+        return {"running": _selftest_state["running"],
+                "steps": [dict(s) for s in _selftest_state["steps"]],
+                "verdict": _selftest_state["verdict"],
+                "verdict_label": _selftest_state["verdict_label"],
+                "engine": _selftest_state["engine"],
+                "translate_engine": _selftest_state["translate_engine"]}
+
+def run_selftest(cfg):
+    """同步跑自我測試（背景執行緒呼叫；步驟即時寫入 _selftest_state）。
+    回 verdict：all_pass/stt_pass_translate_fail/stt_pass_translate_unset/
+    stt_fail/not_ready/cancelled。"""
+    cfg = dict(cfg or {})
+    t_all = time.time()
+    readiness = stt_readiness(cfg)
+    with _selftest_lock:
+        _selftest_state.update(steps=[], verdict="", verdict_label="",
+                               engine=readiness["engine"],
+                               translate_engine=engine_overview(cfg)
+                               ["translate"]["engine"])
+    _selftest_step("檢查辨識引擎就緒",
+                   "ok" if readiness["ready"] else "fail",
+                   (f"{readiness['engine']} 已就緒"
+                    if readiness["ready"] else
+                    "未就緒：" + "；".join(readiness["missing"])
+                    + "。下一步：" + readiness["next_step"]),
+                   ms=int((time.time() - t_all) * 1000),
+                   extra={"size_label": readiness["size_label"]})
+    if not readiness["ready"]:
+        verdict, label = "not_ready", "未就緒：辨識引擎還沒準備好（見第一步下一步）"
+        with _selftest_lock:
+            _selftest_state.update(verdict=verdict, verdict_label=label)
+        return verdict
+    cases = SELFTEST_CASES
+    if readiness["provider"] == "breeze-asr":
+        cases = [c for c in SELFTEST_CASES if c["id"] == "zh"]
+        _selftest_step("案例選擇", "ok",
+                       "Breeze-ASR-25 只適用台灣華語＋英文，本次只測中文案例"
+                       "（日文請改 SenseVoice/faster-whisper 再測）")
+    stt_ok = True
+    ja_text = ""
+    for case in cases:
+        if _selftest_state["cancel"]:
+            _selftest_step(f"辨識{case['label']}測試音", "fail", "已取消")
+            with _selftest_lock:
+                _selftest_state.update(verdict="cancelled",
+                                       verdict_label="已取消自我測試")
+            return "cancelled"
+        wav = SELFTEST_DIR / case["file"]
+        name = f"辨識{case['label']}測試音"
+        if not wav.exists():
+            _selftest_step(name, "fail",
+                           f"內建測試音檔不存在（{case['file']}），"
+                           "安裝包可能不完整，請重新下載解壓。")
+            stt_ok = False
+            continue
+        _selftest_step(name, "running",
+                       f"載入 {readiness['engine']} 辨識中…"
+                       "（首次載入模型較久，請稍候）")
+        case_cfg = dict(cfg)
+        case_cfg["source_lang"] = case["lang"]
+        t0 = time.time()
+        try:
+            result = stt_transcribe_with_fallback(str(wav), case_cfg)
+        except Exception as e:
+            info = stt_error_info(e, case_cfg)
+            _selftest_step(name, "fail",
+                           info["error"] + " 下一步：" + info["next_step"],
+                           ms=int((time.time() - t0) * 1000),
+                           extra={"error_detail": info["error_detail"]})
+            stt_ok = False
+            continue
+        text = (result.get("text") or "").strip()
+        score = selftest_score(text, case)
+        if case["id"] == "ja":
+            ja_text = text
+        _selftest_step(
+            name, "ok" if score["ok"] else "fail",
+            (f"原文：{text or '（無辨識結果）'}｜預期：{case['expected']}｜"
+             f"關鍵字命中 {len(score['keyword_hits'])}/{len(case['keywords'])}"
+             f"（{'、'.join(score['keyword_hits']) or '無'}）｜"
+             f"相似度 {score['similarity']}｜實際引擎 {result.get('engine')}"
+             + (f"｜{result['warning']}" if result.get("warning") else "")),
+            ms=int((time.time() - t0) * 1000),
+            extra={"text": text, "expected": case["expected"],
+                   "score": score, "actual_engine": result.get("engine")})
+        if not score["ok"]:
+            stt_ok = False
+    if not stt_ok:
+        verdict = "stt_fail"
+        label = ("辨識失敗：本地模型沒有正確辨識測試音（見各步原文與預期對照）。"
+                 "下一步：確認模型下載完整，或改選其他辨識引擎再測。")
+        with _selftest_lock:
+            _selftest_state.update(verdict=verdict, verdict_label=label)
+        return verdict
+    src_text = ja_text or SELFTEST_CASES[0]["expected"]
+    name = "翻譯成繁體中文"
+    if _selftest_state["cancel"]:
+        _selftest_step(name, "fail", "已取消")
+        with _selftest_lock:
+            _selftest_state.update(verdict="cancelled",
+                                   verdict_label="已取消自我測試")
+        return "cancelled"
+    if not translate_available(cfg):
+        _selftest_step(name, "fail",
+                       "翻譯未設定：辨識已通過，但②文字翻譯還沒設定，"
+                       "這不是本地模型故障。下一步：到設定頁②按「啟用 "
+                       "B站 AI 翻譯」（Index-Translate 免費免金鑰、"
+                       "不需下載），或設定 Ollama/雲端供應商後再測一次。")
+        verdict = "stt_pass_translate_unset"
+        label = ("辨識通過、翻譯未設定：本地模型正常，"
+                 "啟用 B站 AI 翻譯（免金鑰）或設定翻譯供應商即可完整使用。")
+        with _selftest_lock:
+            _selftest_state.update(verdict=verdict, verdict_label=label)
+        return verdict
+    _selftest_step(name, "running",
+                   f"用目前翻譯引擎（{engine_overview(cfg)['translate']['engine']}）"
+                   "翻譯中…")
+    t0 = time.time()
+    try:
+        out, via, warning = translate_with_fallback(
+            src_text, "ja", "zh-TW", cfg, prompt_kind="text")
+    except Exception as e:
+        _selftest_step(name, "fail",
+                       f"翻譯失敗：{e}。下一步：到設定頁②連線測試檢查"
+                       "端點/模型/金鑰，或啟用 B站 AI 翻譯（免金鑰）備援。",
+                       ms=int((time.time() - t0) * 1000),
+                       extra={"error_detail": str(e)[:300]})
+        verdict = "stt_pass_translate_fail"
+        label = "辨識通過、翻譯失敗：本地模型正常，問題在翻譯引擎（見翻譯步）。"
+        with _selftest_lock:
+            _selftest_state.update(verdict=verdict, verdict_label=label)
+        return verdict
+    issues = traditional_quality_issues(out)
+    ok = bool(out.strip()) and not issues
+    _selftest_step(name, "ok" if ok else "fail",
+                   f"譯文：{out}｜實際路線 {via}"
+                   + (f"｜{warning}" if warning else "")
+                   + (f"｜繁體把關未通過：{'、'.join(issues)}" if issues else
+                      "｜繁體中文（台灣）把關通過"),
+                   ms=int((time.time() - t0) * 1000),
+                   extra={"translated": out, "via": via})
+    if ok:
+        verdict, label = "all_pass", "全部通過：本地模型辨識＋翻譯管線正常。"
+    else:
+        verdict = "stt_pass_translate_fail"
+        label = "辨識通過、翻譯未達標：譯文為空或含簡體/粵語殘留（見翻譯步）。"
+    with _selftest_lock:
+        _selftest_state.update(verdict=verdict, verdict_label=label)
+    return verdict
+
+def start_selftest(cfg):
+    """啟動背景自我測試；進行中辨識（管線/麥克風）衝突時拒絕並明示。"""
+    with _selftest_lock:
+        if _selftest_state["running"]:
+            return False, "自我測試已在進行中，請等它跑完或按取消。"
+    pipe = globals().get("PIPE")
+    if pipe is not None and getattr(pipe, "running", False):
+        return False, ("影片翻譯管線進行中，先按「停止」再跑自我測試，"
+                       "避免兩個辨識同時搶模型。")
+    if MIC_SESSION.state == "listening":
+        return False, ("麥克風字幕聆聽中，先停止聆聽再跑自我測試，"
+                       "避免兩個辨識同時搶模型。")
+    with _selftest_lock:
+        _selftest_state.update(running=True, cancel=False, steps=[],
+                               verdict="", verdict_label="",
+                               started=time.time())
+    def run():
+        try:
+            run_selftest(cfg)
+        except Exception as e:
+            _selftest_step("自我測試", "fail",
+                           f"自我測試中斷：{e}。下一步：重新按一次，"
+                           "仍失敗把診斷詳情回報。",
+                           extra={"error_detail": str(e)[:300]})
+            with _selftest_lock:
+                _selftest_state.update(verdict="stt_fail",
+                                       verdict_label="自我測試中斷（見步驟說明）")
+        finally:
+            with _selftest_lock:
+                _selftest_state["running"] = False
+    threading.Thread(target=run, daemon=True).start()
+    return True, "自我測試已開始（不需麥克風、不會自動下載模型）"
+
+def cancel_selftest():
+    with _selftest_lock:
+        if not _selftest_state["running"]:
+            return False
+        _selftest_state["cancel"] = True
+    return True
+
+
 def feature_status(cfg):
     eff = effective_stt_cfg(cfg)
     stt_ok = eff.get("stt_provider") not in (None, "none", "")
@@ -4822,6 +5154,8 @@ def feature_status(cfg):
                          "Twitch 置頂訊息不經匿名 IRC 傳送，無法顯示置頂標記；"
                          "YouTube 置頂/Super Chat/會員/版主與 Bilibili 醒目留言/大航海優先翻譯。"},
         "twitch_auth": twitch_auth_status(cfg),
+        "selftest": selftest_snapshot(),
+        "bilibili_auth": bilibili_auth_status(),
         "changelog": CHANGELOG,
         "ocr": ocr_status(cfg),
         "mic_subtitle": {**mic_engine_labels(cfg), "session": MIC_SESSION.snapshot()},
@@ -6464,12 +6798,14 @@ BILI_MIN_INTERVAL = 0.8  # 自我限流：對 Bilibili 的請求至少間隔秒�
 _bili_cache = {}
 _bili_lock = threading.Lock()
 _bili_last_req = [0.0]
-BILI_LOGIN_NOTE = ("Bilibili 不提供主站 Cookie 登入：官方開放平台 OAuth 不等於"
-                   "主站登入，不能解鎖大會員／付費／地區內容或官方字幕軌；"
-                   "本程式不要求你貼 SESSDATA/Cookie，也不會讀取或外傳 Cookie。"
-                   "官方嵌入播放器若跳出登入提示，可關閉提示繼續匿名播放"
-                   "（畫質與官方字幕軌可能受限）；要登入請按「在 Bilibili 開啟」"
-                   "到官方頁自行登入，本程式不代登入。")
+BILI_LOGIN_NOTE = ("Bilibili 登入用 QR 掃碼（手機 B站 App 掃描確認）："
+                   "登入後可用官方 CC/AI 字幕軌與留言/彈幕發言（預覽確認"
+                   "才送出）；session 以 DPAPI 加密只存這台電腦、只送 "
+                   "bilibili.com，不要求貼 SESSDATA、不讀瀏覽器 Cookie。"
+                   "passport 為非官方文件端點、可能失效；會員/地區/付費"
+                   "只用帳號本身權限，不繞過。官方嵌入播放器若跳出登入"
+                   "提示，可關閉提示繼續匿名播放（畫質與官方字幕軌可能"
+                   "受限）。")
 
 class BilibiliError(RuntimeError):
     def __init__(self, message, kind="error", code=None):
@@ -6500,25 +6836,39 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
 
-def _bili_http(url, timeout=20, follow=True):
+def _bili_http(url, timeout=20, follow=True, cookie="", data=None):
     """回 (status, headers, body_bytes)。只送誠實 UA 與 Referer，
-    不帶任何 Cookie、不偽造指紋。"""
+    不偽造指紋。cookie 只在掃碼登入後、且目標主機為 bilibili.com
+    網域時才帶（session 不送往其他網域）；headers 另含 _set_cookie
+    清單供登入流程取 session（不得寫入 log/回應）。"""
     _bili_throttle()
-    req = urllib.request.Request(url, headers={
+    headers = {
         "User-Agent": "AILiveTranslate/" + VERSION + " (Windows local)",
         "Referer": "https://www.bilibili.com/",
-        "Accept": "application/json,text/plain,*/*"})
+        "Accept": "application/json,text/plain,*/*"}
+    host = (urllib.parse.urlparse(url).hostname or "").lower()
+    if cookie and (host == "bilibili.com" or host.endswith(".bilibili.com")):
+        headers["Cookie"] = cookie
+    if data is not None:
+        headers["Content-Type"] = "application/x-www-form-urlencoded"
+    req = urllib.request.Request(url, data=data, headers=headers)
     opener = urllib.request.build_opener() if follow else \
         urllib.request.build_opener(_NoRedirect())
     try:
         with opener.open(req, timeout=timeout) as r:
-            return r.status, dict(r.headers), r.read()
+            hdrs = dict(r.headers)
+            hdrs["_set_cookie"] = r.headers.get_all("Set-Cookie") or []
+            return r.status, hdrs, r.read()
     except urllib.error.HTTPError as e:
-        return e.code, dict(e.headers or {}), e.read()
+        hdrs = dict(e.headers or {})
+        hdrs["_set_cookie"] = (e.headers.get_all("Set-Cookie")
+                               if e.headers else []) or []
+        return e.code, hdrs, e.read()
 
-def _bili_json(url, timeout=20):
+def _bili_json(url, timeout=20, cookie=""):
     try:
-        status, _headers, body = _bili_http(url, timeout=timeout)
+        status, _headers, body = _bili_http(url, timeout=timeout,
+                                            cookie=cookie)
     except Exception as e:
         raise BilibiliError(f"連不上 Bilibili：{e}", "http")
     if status == 412:
@@ -6573,9 +6923,10 @@ def _bili_wbi_mixin_cached():
                             "parse")
     return _bili_cache_put("wbi_mixin", mixin)
 
-def _bili_signed_json(base, params):
+def _bili_signed_json(base, params, cookie=""):
     signed = bili_wbi_sign(params, _bili_wbi_mixin_cached())
-    return _bili_json(base + "?" + urllib.parse.urlencode(signed))
+    return _bili_json(base + "?" + urllib.parse.urlencode(signed),
+                      cookie=cookie)
 
 def _bili_strip_em(text):
     out = re.sub(r"</?em[^>]*>", "", text or "")
@@ -7260,7 +7611,7 @@ def bilibili_subtitle_tracks(bvid, cid, aid=None):
     elif aid:
         params["aid"] = aid
     resp = _bili_signed_json("https://api.bilibili.com/x/player/wbi/v2",
-                             params)
+                             params, cookie=bilibili_cookie_header())
     err = _bili_api_error(resp, "字幕軌查詢")
     if err:
         raise err
@@ -7455,6 +7806,753 @@ def bilibili_plan(text, cfg):
                 {"kind": "upload", "label": "上傳字幕檔"}],
             "steps": ["貼連結或搜尋", "自動檢查並只推薦一個來源",
                       "按開始翻譯"]}
+
+
+
+# ---------- v1.6.17 Bilibili QR 掃碼登入 ----------
+# 流程：passport generate 取 url+qrcode_key（180 秒）→頁面顯示 QR，
+# 手機 B站 App 掃碼→poll 狀態（86101 未掃/86090 已掃待確認/0 成功/
+# 86038 過期）→成功 session（SESSDATA 等）以 DPAPI 加密存本機
+# data/bilibili_auth.json（非 Windows 權限限制檔案並明示），不進設定
+# 匯出/log/聊天，登出清除，只送 bilibili.com 網域。
+# 用途：官方 CC/AI 字幕軌、留言/彈幕發言（預覽確認後才送）、帳號顯示。
+# passport 端點為非官方文件介面，可能失效，介面明示；會員/地區/付費
+# 只用帳號本身權限，不繞過。不要求貼 SESSDATA、不讀瀏覽器 Cookie。
+BILI_QR_TTL_S = 180
+_bili_qr_pending = {"key": "", "expires_at": 0}
+_bili_auth_cache = {"at": 0, "status": None}
+
+def bili_auth_path():
+    return DATA / "bilibili_auth.json"
+
+def _bili_session_save(session):
+    DATA.mkdir(parents=True, exist_ok=True)
+    raw = json.dumps(session).encode()
+    enc = _dpapi(raw, True)
+    if enc is not None:
+        payload = {"storage": "dpapi", "data": base64.b64encode(enc).decode()}
+    else:
+        payload = {"storage": "file", "data": session}
+    p = bili_auth_path()
+    p.write_text(json.dumps(payload), encoding="utf-8")
+    try:
+        os.chmod(p, 0o600)
+    except Exception:
+        pass
+    _bili_auth_cache.update(at=0, status=None)
+    return payload["storage"]
+
+def _bili_session_load():
+    p = bili_auth_path()
+    if not p.exists():
+        return None
+    try:
+        payload = json.loads(p.read_text(encoding="utf-8"))
+        if payload.get("storage") == "dpapi":
+            raw = _dpapi(base64.b64decode(payload["data"]), False)
+            session = json.loads(raw.decode()) if raw else None
+        else:
+            session = payload.get("data")
+        if isinstance(session, dict) and \
+                (session.get("cookies") or {}).get("SESSDATA"):
+            return session
+    except Exception:
+        pass
+    return None
+
+def _bili_session_clear():
+    try:
+        bili_auth_path().unlink()
+    except Exception:
+        pass
+    _bili_auth_cache.update(at=0, status=None)
+
+def bilibili_cookie_header():
+    """登入 session 的 Cookie 標頭（只供 bilibili.com 請求使用；
+    未登入回空字串，呼叫端不得把回傳值寫入 log/回應）。"""
+    session = _bili_session_load()
+    if not session:
+        return ""
+    cookies = session.get("cookies") or {}
+    return "; ".join(f"{k}={v}" for k, v in cookies.items() if v)
+
+def _bili_qr_svg(url):
+    """QR SVG（Nayuki qrcodegen，MIT，隨包附授權標頭）。"""
+    try:
+        from qrcodegen import QrCode
+    except Exception:
+        return ""
+    qr = QrCode.encode_text(url, QrCode.Ecc.MEDIUM)
+    size = qr.get_size()
+    border = 2
+    parts = []
+    for y in range(size):
+        x = 0
+        while x < size:
+            if qr.get_module(x, y):
+                x0 = x
+                while x < size and qr.get_module(x, y):
+                    x += 1
+                parts.append(f"M{x0 + border} {y + border}h{x - x0}v1h{-(x - x0)}z")
+            else:
+                x += 1
+    dim = size + border * 2
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {dim} {dim}" '
+            f'width="220" height="220" role="img" aria-label="Bilibili 登入 QR">'
+            f'<rect width="{dim}" height="{dim}" fill="#fff"/>'
+            f'<path d="{"".join(parts)}" fill="#000"/></svg>')
+
+def bilibili_qr_generate():
+    resp = _bili_json(
+        "https://passport.bilibili.com/x/passport-login/web/qrcode/generate")
+    data = resp.get("data") or {}
+    url, key = data.get("url") or "", data.get("qrcode_key") or ""
+    if resp.get("code") != 0 or not url or not key:
+        raise BilibiliError(
+            f"Bilibili 登入 QR 產生失敗（code {resp.get('code')}："
+            f"{resp.get('message') or ''}）。passport 為非官方文件端點，"
+            "可能已變更；下一步：稍後再試，或到 Bilibili 官方頁登入觀看。",
+            "parse", code=resp.get("code"))
+    _bili_qr_pending.update(key=key, expires_at=time.time() + BILI_QR_TTL_S)
+    return {"qr_svg": _bili_qr_svg(url), "expires_in": BILI_QR_TTL_S,
+            "note": "用手機 Bilibili App 掃描 QR 並在手機上確認登入；"
+                    "QR 180 秒後過期，可按重新產生。passport 為非官方"
+                    "文件端點，可能失效；session 只存這台電腦"
+                    "（Windows DPAPI 加密），只送 bilibili.com。"}
+
+_BILI_QR_MESSAGES = {
+    86101: ("waiting_scan", "尚未掃碼：用手機 Bilibili App 掃描 QR。"),
+    86090: ("waiting_confirm", "已掃碼，請在手機 Bilibili App 上確認登入。"),
+    86038: ("expired", "QR 已過期，請按「重新產生 QR」再掃一次。"),
+}
+
+def _bili_parse_login_cookies(headers, data):
+    cookies = {}
+    for raw in (headers or {}).get("_set_cookie") or []:
+        first = raw.split(";", 1)[0].strip()
+        if "=" in first:
+            k, v = first.split("=", 1)
+            if k.strip() and v.strip():
+                cookies[k.strip()] = v.strip()
+    url = (data or {}).get("url") or ""
+    for k, v in urllib.parse.parse_qsl(urllib.parse.urlparse(url).query):
+        if k in ("SESSDATA", "bili_jct", "DedeUserID", "DedeUserID__ckMd5",
+                 "sid") and v:
+            cookies.setdefault(k, v)
+    return {k: v for k, v in cookies.items()
+            if k in ("SESSDATA", "bili_jct", "DedeUserID",
+                     "DedeUserID__ckMd5", "sid", "buvid3", "buvid4")}
+
+def bilibili_qr_poll():
+    key = _bili_qr_pending.get("key") or ""
+    if not key:
+        return {"status": "idle",
+                "message": "沒有進行中的掃碼登入：請先按「產生登入 QR」。"}
+    if time.time() > _bili_qr_pending.get("expires_at", 0):
+        _bili_qr_pending.update(key="", expires_at=0)
+        return {"status": "expired",
+                "message": "QR 已過期（180 秒），請按「重新產生 QR」再掃一次。"}
+    status_http, headers, body = _bili_http(
+        "https://passport.bilibili.com/x/passport-login/web/qrcode/poll"
+        f"?qrcode_key={urllib.parse.quote(key)}")
+    if status_http == 412:
+        raise BilibiliError("Bilibili 回 412（風控攔截）：登入輪詢被擋，"
+                            "本程式不偽造指紋或繞風控。下一步：稍後再試。",
+                            "risk")
+    try:
+        resp = json.loads(body.decode("utf-8", "replace"))
+    except Exception:
+        raise BilibiliError("Bilibili 登入輪詢回應不是 JSON"
+                            "（passport 非官方端點可能已變更）", "parse")
+    data = resp.get("data") or {}
+    code = data.get("code")
+    if code in _BILI_QR_MESSAGES:
+        status, message = _BILI_QR_MESSAGES[code]
+        if status == "expired":
+            _bili_qr_pending.update(key="", expires_at=0)
+        return {"status": status, "message": message, "code": code}
+    if code != 0:
+        return {"status": "error", "code": code,
+                "message": f"Bilibili 登入未完成（code {code}："
+                           f"{data.get('message') or resp.get('message') or ''}）。"
+                           "下一步：重新產生 QR 再掃一次。"}
+    cookies = _bili_parse_login_cookies(headers, data)
+    if not cookies.get("SESSDATA"):
+        return {"status": "error", "code": code,
+                "message": "掃碼成功但取不到登入 session（passport "
+                           "非官方端點可能已變更）。下一步：重新產生 QR "
+                           "再試，或到 Bilibili 官方頁登入觀看。"}
+    session = {"cookies": cookies,
+               "refresh_token": data.get("refresh_token") or "",
+               "saved_at": time.time(), "uname": "", "mid": ""}
+    storage = _bili_session_save(session)
+    _bili_qr_pending.update(key="", expires_at=0)
+    account = bilibili_account(force=True)
+    if account.get("uname"):
+        session["uname"] = account["uname"]
+        session["mid"] = account.get("mid") or ""
+        _bili_session_save(session)
+    return {"status": "done", "code": 0,
+            "message": "Bilibili 登入成功"
+                       + (f"（{account['uname']}）" if account.get("uname")
+                          else "")
+                       + "：官方字幕軌、留言/彈幕發言可用；session "
+                         "只存這台電腦，只送 bilibili.com。",
+            "storage": storage, "auth": bilibili_auth_status()}
+
+def bilibili_account(force=False):
+    cookie = bilibili_cookie_header()
+    if not cookie:
+        return {"logged_in": False, "uname": "", "mid": ""}
+    try:
+        resp = _bili_json("https://api.bilibili.com/x/web-interface/nav",
+                          cookie=cookie)
+    except Exception:
+        return {"logged_in": None, "uname": "", "mid": "",
+                "error": "查不到帳號狀態（網路/風控），session 保留未清除"}
+    data = resp.get("data") or {}
+    if data.get("isLogin"):
+        return {"logged_in": True, "uname": data.get("uname") or "",
+                "mid": str(data.get("mid") or "")}
+    return {"logged_in": False, "uname": "", "mid": ""}
+
+def bilibili_auth_status(verify=False):
+    session = _bili_session_load()
+    if not session:
+        return {"logged_in": False, "uname": "", "mid": "",
+                "storage": "", "expired": False,
+                "note": "尚未登入 Bilibili：掃碼登入後可用官方 CC/AI "
+                        "字幕軌與留言/彈幕發言；不登入也能匿名播放、"
+                        "搜尋、讀留言與彈幕。"}
+    storage = ""
+    try:
+        storage = json.loads(bili_auth_path().read_text(
+            encoding="utf-8")).get("storage", "")
+    except Exception:
+        pass
+    status = {"logged_in": True, "uname": session.get("uname") or "",
+              "mid": session.get("mid") or "", "expired": False,
+              "storage": ("Windows DPAPI 加密" if storage == "dpapi"
+                          else "本機檔案（權限限制，非 Windows 無 DPAPI）"),
+              "note": "session 只存這台電腦、不進設定匯出、只送 "
+                      "bilibili.com；會員/地區/付費只用帳號本身權限，"
+                      "不繞過。"}
+    if verify:
+        account = bilibili_account(force=True)
+        if account.get("logged_in") is False:
+            _bili_session_clear()
+            return {"logged_in": False, "uname": "", "mid": "",
+                    "storage": "", "expired": True,
+                    "note": "Bilibili 登入已過期，session 已清除。"
+                            "下一步：重新掃碼登入。"}
+        if account.get("uname"):
+            status["uname"] = account["uname"]
+            status["mid"] = account["mid"]
+        if account.get("error"):
+            status["note"] += "（" + account["error"] + "）"
+    return status
+
+def bilibili_logout():
+    session = _bili_session_load()
+    server_note = ""
+    if session:
+        csrf = (session.get("cookies") or {}).get("bili_jct") or ""
+        if csrf:
+            try:
+                _bili_http("https://passport.bilibili.com/login/exit/v2",
+                           cookie=bilibili_cookie_header(),
+                           data=urllib.parse.urlencode(
+                               {"biliCSRF": csrf}).encode())
+                server_note = "已通知 Bilibili 登出；"
+            except Exception:
+                server_note = ("通知 Bilibili 登出失敗（可到 Bilibili App "
+                               "帳號安全頁手動移除登入裝置）；")
+    _bili_session_clear()
+    _bili_qr_pending.update(key="", expires_at=0)
+    return {"ok": True,
+            "note": server_note + "本機 session 已清除，回到匿名模式"
+                    "（播放/搜尋/留言/彈幕照常，官方字幕軌可能查不到）。"}
+
+def _bili_post_form(url, fields):
+    session = _bili_session_load()
+    if not session:
+        raise BilibiliError("尚未登入 Bilibili：先掃碼登入才能發言。",
+                            "forbidden")
+    csrf = (session.get("cookies") or {}).get("bili_jct") or ""
+    if not csrf:
+        raise BilibiliError("登入 session 缺少 csrf（bili_jct），"
+                            "請登出後重新掃碼登入。", "forbidden")
+    fields = dict(fields or {})
+    fields["csrf"] = csrf
+    status, _headers, body = _bili_http(
+        url, cookie=bilibili_cookie_header(),
+        data=urllib.parse.urlencode(fields).encode())
+    if status == 412:
+        raise BilibiliError("Bilibili 回 412（風控攔截）：發言被擋，"
+                            "本程式不繞風控。下一步：稍後再試，或到"
+                            "官方頁發言。", "risk")
+    try:
+        return json.loads(body.decode("utf-8", "replace"))
+    except Exception:
+        raise BilibiliError("Bilibili 發言回應不是 JSON（介面可能已變更）",
+                            "parse")
+
+def bilibili_post_comment(aid, message, root_id=""):
+    message = (message or "").strip()
+    if not aid or not message:
+        raise ValueError("缺少影片或留言內容")
+    fields = {"oid": int(aid), "type": 1, "message": message,
+              "plat": 1}
+    if root_id:
+        fields["root"] = int(root_id)
+        fields["parent"] = int(root_id)
+    resp = _bili_post_form("https://api.bilibili.com/x/v2/reply/add",
+                           fields)
+    if resp.get("code") != 0:
+        raise BilibiliError(
+            f"留言送出失敗（code {resp.get('code')}："
+            f"{resp.get('message') or ''}）。下一步：確認登入未過期、"
+            "內容未違反留言規範，或到官方頁發言。",
+            code=resp.get("code"))
+    return {"ok": True, "note": "留言已送出到 Bilibili（以你的帳號發表）。"}
+
+def bilibili_post_danmaku(cid, message, progress_ms=0):
+    message = (message or "").strip()
+    if not cid or not message:
+        raise ValueError("缺少影片 cid 或彈幕內容")
+    resp = _bili_post_form(
+        "https://api.bilibili.com/x/v2/dm/post",
+        {"type": 1, "oid": int(cid), "msg": message,
+         "progress": max(0, int(progress_ms or 0)), "mode": 1,
+         "fontsize": 25, "color": 16777215, "pool": 0,
+         "rnd": int(time.time() * 1000000)})
+    if resp.get("code") != 0:
+        raise BilibiliError(
+            f"彈幕送出失敗（code {resp.get('code')}："
+            f"{resp.get('message') or ''}）。下一步：確認登入未過期，"
+            "或到官方頁發彈幕。", code=resp.get("code"))
+    return {"ok": True, "note": "彈幕已送出到 Bilibili（以你的帳號發表）。"}
+
+
+
+# ---------- v1.6.17 影片留言讀取＋翻譯（YouTube / Bilibili） ----------
+# YouTube：自寫最小 Innertube（watch 頁取留言 continuation→youtubei/v1/next，
+# 解析 commentEntityPayload；熱門/最新排序 token 由 commentsHeader 提供，
+# 載入更多與回覆串走各自 continuation）。不碰 GPL、不讀 Cookie。
+# Bilibili：公開評論 WBI 介面 x/v2/reply/wbi/main（mode 3 熱門/2 最新，
+# next cursor 分頁、top_replies 置頂），回覆串 x/v2/reply/reply。
+# 412/風控白話退路，不偽造指紋。留言關閉/無留言明示，不假造。
+# Twitch 無影片留言概念，介面明示不適用。翻譯批次快取去重，
+# 已是繁中不重翻、簡中本地簡轉繁。
+
+def _comment_item(cid, author, text, time_label="", likes="",
+                  reply_count=0, pinned=False, creator=False,
+                  replies_token="", root_id=""):
+    return {"id": str(cid or ""), "author": author or "",
+            "text": (text or "").strip(), "time_label": time_label or "",
+            "likes": str(likes if likes is not None else ""),
+            "reply_count": int(reply_count or 0),
+            "pinned": bool(pinned), "creator": bool(creator),
+            "replies_token": replies_token or "",
+            "root_id": str(root_id or "")}
+
+def parse_youtube_comments(data):
+    data = data or {}
+    payloads = {}
+    for p in _find_key_values(data, "commentEntityPayload"):
+        if isinstance(p, dict):
+            props = p.get("properties") or {}
+            if props.get("commentId"):
+                payloads[props["commentId"]] = p
+    comments, seen = [], set()
+    threads = _find_key_values(data, "commentThreadRenderer")
+    thread_tokens = {}
+    for t in threads:
+        if not isinstance(t, dict):
+            continue
+        vm = (t.get("commentViewModel") or {}).get("commentViewModel") or {}
+        cid = vm.get("commentId") or ""
+        toks = _find_key_values(t.get("replies") or {}, "continuationCommand")
+        thread_tokens[cid] = (toks[0].get("token") or "") if toks else ""
+    ordered_ids = []
+    for t in threads:
+        vm = ((t or {}).get("commentViewModel") or {}).get(
+            "commentViewModel") or {}
+        if vm.get("commentId"):
+            ordered_ids.append(vm["commentId"])
+    if not ordered_ids:
+        ordered_ids = list(payloads.keys())
+    for cid in ordered_ids:
+        p = payloads.get(cid)
+        if not p or cid in seen:
+            continue
+        seen.add(cid)
+        props = p.get("properties") or {}
+        author = p.get("author") or {}
+        toolbar = p.get("toolbar") or {}
+        pinned = bool(props.get("pinnedText") or props.get("isPinned")
+                      or p.get("pinnedCommentBadge"))
+        try:
+            rc = int(str(toolbar.get("replyCount") or "0").replace(",", ""))
+        except Exception:
+            rc = 0
+        comments.append(_comment_item(
+            cid, author.get("displayName") or "",
+            ((props.get("content") or {}).get("content") or ""),
+            props.get("publishedTime") or "",
+            toolbar.get("likeCountNotliked")
+            or toolbar.get("likeCountLiked") or "",
+            rc, pinned=pinned, creator=bool(author.get("isCreator")),
+            replies_token=thread_tokens.get(cid, "")))
+    if not comments:
+        for r in _find_key_values(data, "commentRenderer"):
+            if not isinstance(r, dict) or not r.get("commentId"):
+                continue
+            text, _e = _yt_runs((r.get("contentText") or {}).get("runs"))
+            author, _e2 = _yt_runs((r.get("authorText") or {}).get("runs"))
+            published, _e3 = _yt_runs(
+                (r.get("publishedTimeText") or {}).get("runs"))
+            likes, _e4 = _yt_runs((r.get("voteCount") or {}).get("runs"))
+            comments.append(_comment_item(
+                r["commentId"], author, text, published, likes,
+                pinned=bool(r.get("pinnedCommentBadge"))))
+    sort_tokens, total_label = {}, ""
+    for hdr in _find_key_values(data, "commentsHeaderRenderer"):
+        if not isinstance(hdr, dict):
+            continue
+        total_label, _e = _yt_runs((hdr.get("countText") or {}).get("runs"))
+        for menu in _find_key_values(hdr, "sortFilterSubMenuRenderer"):
+            for item in (menu or {}).get("subMenuItems") or []:
+                tok = (((item.get("serviceEndpoint") or {})
+                        .get("continuationCommand") or {}).get("token") or "")
+                title = item.get("title") or ""
+                if tok and ("熱門" in title or "Top" in title):
+                    sort_tokens["hot"] = tok
+                elif tok and ("最新" in title or "Newest" in title):
+                    sort_tokens["new"] = tok
+    reply_tokens = set(thread_tokens.values())
+    next_token = ""
+    for c in _find_key_values(data, "continuationItemRenderer"):
+        tok = (((c or {}).get("continuationEndpoint") or {})
+               .get("continuationCommand") or {}).get("token") or ""
+        if tok and tok not in reply_tokens:
+            next_token = tok
+    return {"comments": comments, "next_token": next_token,
+            "sort_tokens": sort_tokens, "total_label": total_label}
+
+def _yt_comments_next(token, api_key, client_version):
+    body = {"context": {"client": {"clientName": "WEB",
+                                   "clientVersion": client_version,
+                                   "hl": "zh-TW", "gl": "TW"}},
+            "continuation": token}
+    raw = _yt_fetch(
+        f"https://www.youtube.com/youtubei/v1/next?key={api_key}"
+        "&prettyPrint=false",
+        data=json.dumps(body).encode(),
+        headers={"Content-Type": "application/json"})
+    return json.loads(raw)
+
+def youtube_comments(video_id, sort="hot", token="", api_key="",
+                     client_version=""):
+    if not video_id:
+        raise ValueError("沒有 YouTube 影片 ID")
+    if not token:
+        html = _yt_fetch(
+            f"https://www.youtube.com/watch?v={urllib.parse.quote(video_id)}")
+        key_m = re.search(r'"INNERTUBE_API_KEY":"([^"]+)"', html)
+        ver_m = re.search(r'"INNERTUBE_CLIENT_VERSION":"([^"]+)"', html)
+        if not key_m:
+            raise RuntimeError("讀不到 YouTube 頁面資訊（可能被平台限制或"
+                               "網路問題）。下一步：確認連結是公開影片，稍後重試。")
+        api_key = key_m.group(1)
+        client_version = ver_m.group(1) if ver_m else "2.20240601.00.00"
+        data = _extract_js_json(html, "var ytInitialData")
+        token = ""
+        for sec in _find_key_values(data, "itemSectionRenderer"):
+            if isinstance(sec, dict) and \
+                    sec.get("targetId") == "comments-section":
+                toks = _find_key_values(sec, "continuationCommand")
+                if toks:
+                    token = toks[0].get("token") or ""
+                break
+        if not token:
+            return {"comments": [], "next_token": "", "sort_tokens": {},
+                    "total_label": "", "api_key": api_key,
+                    "client_version": client_version, "status": "closed",
+                    "note": "這支影片讀不到留言區（留言可能已關閉、"
+                            "僅限會員或年齡限制）。本程式不登入、不繞限制；"
+                            "可在 YouTube 官方頁確認。"}
+    if not api_key:
+        raise ValueError("缺少 Innertube 工作階段資訊，請重新載入留言")
+    page = parse_youtube_comments(
+        _yt_comments_next(token, api_key, client_version))
+    if sort == "new" and page["sort_tokens"].get("new"):
+        page = parse_youtube_comments(_yt_comments_next(
+            page["sort_tokens"]["new"], api_key, client_version))
+    status = "ok" if page["comments"] else "empty"
+    note = ("" if page["comments"] else
+            "目前沒有讀到留言（可能尚無留言，或留言被平台隱藏/審核中）。")
+    return {**page, "api_key": api_key, "client_version": client_version,
+            "status": status, "note": note}
+
+def youtube_comment_replies(token, api_key, client_version):
+    if not token or not api_key:
+        raise ValueError("缺少回覆串資訊，請重新載入留言")
+    page = parse_youtube_comments(
+        _yt_comments_next(token, api_key, client_version))
+    return {**page, "status": "ok" if page["comments"] else "empty",
+            "note": "" if page["comments"] else "這串目前沒有可讀的回覆。"}
+
+def _bili_comment_item(r, pinned=False):
+    member = r.get("member") or {}
+    content = r.get("content") or {}
+    ctime = int(r.get("ctime") or 0)
+    time_label = (time.strftime("%Y-%m-%d %H:%M", time.localtime(ctime))
+                  if ctime else "")
+    return _comment_item(
+        r.get("rpid"), member.get("uname") or "",
+        content.get("message") or "", time_label,
+        r.get("like") if r.get("like") is not None else "",
+        r.get("rcount") or 0, pinned=pinned,
+        root_id=r.get("rpid") or "")
+
+def parse_bilibili_comments(data):
+    data = (data or {}).get("data") or {}
+    comments, seen = [], set()
+    for r in data.get("top_replies") or []:
+        item = _bili_comment_item(r, pinned=True)
+        if item["id"] not in seen:
+            seen.add(item["id"]); comments.append(item)
+    for r in data.get("replies") or []:
+        item = _bili_comment_item(r)
+        if item["id"] not in seen:
+            seen.add(item["id"]); comments.append(item)
+    cursor = data.get("cursor") or {}
+    return {"comments": comments,
+            "next_cursor": cursor.get("next") if not cursor.get("is_end")
+            else None,
+            "all_count": cursor.get("all_count"),
+            "mode_name": cursor.get("name") or ""}
+
+def bilibili_comments(aid, sort="hot", next_cursor=None, ps=20, use_cookie=True):
+    if not aid:
+        raise ValueError("沒有 Bilibili 影片 aid（先載入影片）")
+    mode = 2 if sort == "new" else 3
+    params = {"type": 1, "oid": int(aid), "mode": mode,
+              "ps": max(1, min(int(ps or 20), 30)), "plat": 1}
+    if next_cursor is not None:
+        params["next"] = next_cursor
+    resp = _bili_signed_json(
+        "https://api.bilibili.com/x/v2/reply/wbi/main", params,
+        cookie=bilibili_cookie_header() if use_cookie else "")
+    code = resp.get("code")
+    if code == -403:
+        raise BilibiliError("Bilibili 留言介面拒絕請求（code -403，"
+                            "可能需登入或風控）。下一步：稍後再試，"
+                            "或掃碼登入 Bilibili 後再讀；本程式不繞風控。",
+                            "risk", code=code)
+    err = _bili_api_error(resp, "留言查詢")
+    if err:
+        raise err
+    page = parse_bilibili_comments(resp)
+    status = "ok" if page["comments"] else "empty"
+    note = ("" if page["comments"] else
+            "目前沒有讀到留言（可能尚無留言，或留言區已關閉/審核中）。")
+    return {**page, "status": status, "note": note}
+
+def bilibili_comment_replies(aid, root_id, pn=1, ps=20, use_cookie=True):
+    if not aid or not root_id:
+        raise ValueError("缺少留言串資訊，請重新載入留言")
+    resp = _bili_signed_json(
+        "https://api.bilibili.com/x/v2/reply/reply",
+        {"type": 1, "oid": int(aid), "root": int(root_id),
+         "ps": max(1, min(int(ps or 20), 30)), "pn": max(1, int(pn or 1))},
+        cookie=bilibili_cookie_header() if use_cookie else "")
+    err = _bili_api_error(resp, "留言回覆查詢")
+    if err:
+        raise err
+    data = resp.get("data") or {}
+    comments = [_bili_comment_item(r) for r in data.get("replies") or []]
+    page_info = data.get("page") or {}
+    total = page_info.get("count") or len(comments)
+    return {"comments": comments, "total": total,
+            "next_pn": (int(pn) + 1
+                        if int(pn) * int(ps or 20) < int(total or 0)
+                        else None),
+            "status": "ok" if comments else "empty",
+            "note": "" if comments else "這串目前沒有可讀的回覆。"}
+
+def translate_comments(comments, cfg, target_lang="zh-TW", chat_fn=None):
+    cfg = dict(cfg or {})
+    target = target_lang or cfg.get("target_lang") or "zh-TW"
+    out = [dict(c) for c in (comments or [])]
+    info = {"translated": 0, "converted": 0, "cache_hits": 0,
+            "engine": "", "error": "", "note": ""}
+    if not out:
+        return out, info
+    if chat_fn is None and not translate_available(cfg):
+        info["error"] = ("尚未設定翻譯供應商，留言顯示原文；"
+                         "啟用 B站 AI 翻譯（免金鑰）或設定供應商後"
+                         "重新載入即可翻譯")
+        info["note"] = info["error"]
+        return out, info
+    wanted = {}
+    for i, c in enumerate(out):
+        text = (c.get("text") or "").strip()
+        if not text:
+            continue
+        lang = detect_chat_lang(text)
+        if lang == target or chat_text_kind(text) != "text":
+            continue
+        if lang == "zh-CN" and target == "zh-TW":
+            c["translated"] = finalize_traditional(text, target)
+            info["converted"] += 1
+            continue
+        wanted.setdefault(text[:500], []).append(i)
+    sig = (cfg.get("cloud_endpoint"), cloud_model_for(cfg, "translate"),
+           cfg.get("translate_provider"), cfg.get("translate_model"))
+    to_send = []
+    with _search_translate_lock:
+        for text in wanted:
+            hit = _search_translate_cache.get((text, target, sig))
+            if hit is not None:
+                info["cache_hits"] += 1
+                for i in wanted[text]:
+                    out[i]["translated"] = hit
+                    info["translated"] += 1
+            else:
+                to_send.append(text)
+    if to_send:
+        system = (index_translate_system_prompt(target, prompt_kind="chat")
+                  if is_index_translate(cfg) else
+                  f"你是翻譯。把使用者文字翻成{target_lang_rule(target)}，"
+                  "只輸出譯文，不要解釋。保留專有名詞與表情符號。")
+        system += (" 這是影片留言，輸入是編號逐行，輸出必須同編號逐行"
+                   "譯文，行數與編號不可增減合併。")
+        bs = translate_batch_size(cfg)
+        for start in range(0, len(to_send), bs):
+            chunk = to_send[start:start + bs]
+            try:
+                translated = _numbered_translate(
+                    chunk, cfg, target, system, prompt_kind="chat",
+                    chat_fn=chat_fn, timeout=30)
+            except Exception as e:
+                translated = [None] * len(chunk)
+                info["error"] = str(e)[:200]
+            for text, tr in zip(chunk, translated):
+                if tr and tr.strip():
+                    tr = finalize_traditional(tr.strip(), target)
+                    with _search_translate_lock:
+                        _search_translate_cache[(text, target, sig)] = tr
+                        while len(_search_translate_cache) > 500:
+                            _search_translate_cache.pop(
+                                next(iter(_search_translate_cache)), None)
+                    for i in wanted[text]:
+                        out[i]["translated"] = tr
+                        info["translated"] += 1
+                elif not info["error"]:
+                    info["error"] = "部分留言翻譯失敗，已保留原文"
+    info["engine"] = _search_translate_engine_label(cfg) if to_send else ""
+    if info["translated"] or info["converted"]:
+        info["note"] = (f"留言已翻譯（{info['engine'] or '簡轉繁'}，"
+                        f"{info['translated'] + info['converted']} 則，"
+                        f"快取命中 {info['cache_hits']}）；可切換原文/譯文")
+    elif info["error"]:
+        info["note"] = f"留言翻譯失敗（{info['error']}），已保留原文"
+    else:
+        info["note"] = "留言已是目標語言，顯示原文"
+    return out, info
+
+def video_comments(platform, cfg, url="", sort="hot", token="",
+                   next_cursor=None, api_key="", client_version=""):
+    platform = (platform or "").lower()
+    if platform == "twitch":
+        return {"platform": "twitch", "comments": [], "status": "na",
+                "note": "Twitch 是直播聊天室，沒有影片留言區；"
+                        "請用上方聊天室翻譯讀即時聊天。"}
+    if platform == "youtube":
+        vid = youtube_id(url or "") or (url or "").strip()
+        page = youtube_comments(vid, sort=sort, token=token,
+                                api_key=api_key,
+                                client_version=client_version)
+    elif platform == "bilibili":
+        info = resolve_bilibili(url)
+        if info.get("kind") == "live":
+            return {"platform": "bilibili", "comments": [], "status": "na",
+                    "note": "Bilibili 直播沒有影片留言區；"
+                            "即時彈幕請用聊天室翻譯。"}
+        page = bilibili_comments(info.get("aid"), sort=sort,
+                                 next_cursor=next_cursor)
+        page["aid"] = info.get("aid")
+    else:
+        return {"platform": platform, "comments": [], "status": "na",
+                "note": "此平台不支援留言讀取（支援 YouTube 與 Bilibili "
+                        "影片；Twitch 請用聊天室翻譯）。"}
+    comments, tinfo = translate_comments(page.get("comments") or [], cfg)
+    page["comments"] = comments
+    page["translate"] = tinfo
+    page["platform"] = platform
+    return page
+
+def extension_comments(body):
+    """插件 Bilibili 留言備援代理（POST /api/extension/comments）。
+    插件 v0.7.6 實際請求：{platform:"bilibili",url,bvid,aid,sort:"hot"}
+    ＋ X-Lan-Token 標頭（驗證/CORS/PNA 沿用既有 extension 端點）。
+    伺服器端以公開評論 WBI 介面匿名抓取（不讀瀏覽器 Cookie、不帶
+    本地掃碼 session、不假造）；回插件形狀 comments[{id,platform,
+    author,text,timeLabel,likeLabel,replyLabel,pinned}] 並附本版欄位
+    與分頁 next_cursor/all_count。412/風控由呼叫端回白話 error＋
+    error_code 供插件顯示。"""
+    body = body or {}
+    platform = (body.get("platform") or "bilibili").lower()
+    if platform != "bilibili":
+        raise ValueError("留言代理只支援 Bilibili（YouTube 留言插件以 "
+                         "Innertube 直抓、Twitch 無影片留言區）")
+    aid = body.get("aid") or ""
+    if isinstance(aid, str):
+        aid = aid.strip().removeprefix("av")
+    if not aid:
+        ident = (body.get("bvid") or body.get("url") or "").strip()
+        if not ident:
+            raise ValueError("缺少影片識別（aid/bvid/url）：請在 Bilibili "
+                             "影片頁再按留言，或貼影片連結")
+        info = resolve_bilibili(ident)
+        if info.get("kind") == "live":
+            return {"ok": True, "closed": False, "comments": [],
+                    "status": "na",
+                    "note": "Bilibili 直播沒有影片留言區；即時彈幕請用聊天面板。"}
+        aid = info.get("aid") or ""
+        if not aid:
+            raise BilibiliError("解析不到影片 aid（連結可能不是一般影片）："
+                                "下一步：確認是 BV/av 影片頁再試", "parse")
+    sort = "new" if (body.get("sort") in ("new", "newest", "latest")) else "hot"
+    next_cursor = body.get("next_cursor", body.get("cursor"))
+    ps = body.get("ps") or body.get("page_size") or 20
+    page = bilibili_comments(aid, sort=sort, next_cursor=next_cursor,
+                             ps=ps, use_cookie=False)
+    comments = []
+    for c in page.get("comments") or []:
+        comments.append({
+            "id": c.get("id") or "", "platform": "bilibili",
+            "author": c.get("author") or "（未知作者）",
+            "text": c.get("text") or "",
+            "timeLabel": c.get("time_label") or "",
+            "likeLabel": str(c.get("likes") or ""),
+            "replyLabel": (f"{c['reply_count']} 則回覆"
+                           if c.get("reply_count") else ""),
+            "pinned": bool(c.get("pinned")),
+            "time_label": c.get("time_label") or "",
+            "likes": c.get("likes") or "",
+            "reply_count": c.get("reply_count") or 0,
+            "root_id": c.get("root_id") or ""})
+    return {"ok": True, "closed": False, "comments": comments,
+            "status": page.get("status") or "ok",
+            "note": page.get("note") or "",
+            "next_cursor": page.get("next_cursor"),
+            "all_count": page.get("all_count"),
+            "mode_name": page.get("mode_name") or "",
+            "sort": sort, "aid": int(aid),
+            "source": "B站公開評論經 Windows 本地版代理（匿名）"}
 
 
 # ---------- v1.6.7 Bilibili 直播彈幕（匿名 WebSocket，只讀公開彈幕） ----------
@@ -7745,6 +8843,17 @@ body.fs-zoom-lock{overflow:hidden}
 #playerWrap.fs-on #fsExitBtn{display:block}
 #playerWrap.fs-on #chatOverlay{top:64px}
 #fsZoomNote{position:absolute;top:64px;left:8px;max-width:min(560px,52%);z-index:7;background:rgba(5,10,24,.85);color:#ffd98a;border:1px solid rgba(255,217,138,.5);border-radius:10px;padding:8px 12px;font-size:14px}
+#playerStage{position:absolute;inset:0;transition:transform .35s ease}
+#player{height:100%}
+#fsFlipBtn{position:absolute;top:8px;left:50%;transform:translateX(-50%);z-index:7;min-height:48px;padding:8px 14px;border-radius:10px;background:rgba(5,10,24,.72);color:#fff;border:1px solid rgba(255,255,255,.35);font-size:15px;font-weight:700;display:none}
+#playerWrap.fs-on #fsFlipBtn{display:block}
+.comment{padding:10px 6px;border-bottom:1px solid #2a3752;word-break:break-word}
+.comment .meta{font-size:.85em;color:var(--mut);margin-bottom:2px}
+.comment .author{color:#8fc3ff;font-weight:600}
+.comment .pin{background:#7a4b00;border-radius:6px;padding:1px 6px;font-size:12px;color:#ffd98a}
+.comment .orig{color:var(--mut);font-size:.9em;margin-top:2px}
+.comment .replies{margin:6px 0 0 14px;border-left:3px solid #2a3752;padding-left:10px}
+.step{padding:6px 0;border-bottom:1px solid #2a3752}
 .histchip{display:inline-block;background:#2a3752;border-radius:999px;padding:4px 10px;margin:2px;cursor:pointer}
 .sendcard{background:#111827;border-radius:10px;padding:10px;margin:8px 0}
 /* v1.6.2 依裝置閱讀：觸控≥48px、字體行距、鍵盤留白、大螢幕限寬、橫向並排 */
@@ -7804,18 +8913,20 @@ input,select,textarea{scroll-margin-bottom:45vh;font-size:16px}
  </div>
  <div id="watchGrid">
  <div class="card" id="playerCard">
-  <div id="playerWrap"><div id="player" style="display:grid;place-items:center;height:100%" class="mut">尚未載入直播</div>
+  <div id="playerWrap"><div id="playerStage"><div id="player" style="display:grid;place-items:center;height:100%" class="mut">尚未載入直播</div>
   <button id="subtitleToggleBtn" onclick="toggleSubtitleVisible()" aria-label="隱藏翻譯字幕">字幕：開</button>
+  <button id="fsFlipBtn" onclick="toggleFsFlip()" aria-label="翻面到另一邊">⇋ 翻面</button>
   <button id="fsExitBtn" onclick="togglePlayerFullscreen()" aria-label="退出全螢幕">✕ 退出全螢幕</button>
   <div id="fsZoomNote" class="hidden" role="status"></div>
   <div id="chatOverlay" aria-label="全螢幕聊天疊加"></div>
-  <div id="subtitle"><span id="subText">字幕會顯示在這裡</span></div></div>
+  <div id="subtitle"><span id="subText">字幕會顯示在這裡</span></div></div></div>
   <div class="row stickybar" style="margin-top:8px"><button id="startBtn" style="flex:2" onclick="startTranslate()">開始翻譯</button>
   <button class="ghost" id="fsToggleBtn" style="flex:2" onclick="togglePlayerFullscreen()">⛶ 全螢幕（字幕＋聊天）</button>
   <button class="ghost" id="subtitleToggleBtn2" onclick="toggleSubtitleVisible()">字幕：開</button>
   <button class="ghost" onclick="stopTranslate()">停止</button></div>
   <div class="row" style="margin-top:8px">
    <button class="ghost" id="fsZoomBtn" onclick="togglePageZoom()">頁內放大（含字幕）</button>
+   <button class="ghost" id="fsFlipRowBtn" onclick="toggleFsFlip()">⇋ 翻面（換另一邊）</button>
    <button class="ghost" id="overlayToggleBtn" onclick="toggleChatOverlay()">聊天疊加：關</button>
   </div>
   <div id="fsStatus" class="mut" role="status">畫面：一般大小。按「⛶ 全螢幕（字幕＋聊天）」進系統全螢幕；瀏覽器不允許時會自動改頁內放大，也可直接按「頁內放大（含字幕）」。</div>
@@ -7856,6 +8967,23 @@ input,select,textarea{scroll-margin-bottom:45vh;font-size:16px}
    </div>
    <div id="biliClockMsg" class="mut">計時：未開始（0.0 秒）</div>
    <p class="mut" id="biliLoginNote"></p>
+   <div class="sendcard" id="biliAuthBox">
+    <div id="biliAuthStatus" class="mut">Bilibili 登入狀態載入中…</div>
+    <div class="row" style="margin-top:8px">
+     <button id="biliQrBtn" onclick="biliQrStart()">QR 掃碼登入 Bilibili</button>
+     <button class="ghost hidden" id="biliLogoutBtn" onclick="biliLogout()">登出 Bilibili</button>
+    </div>
+    <div id="biliQrArea" class="hidden" style="margin-top:10px;text-align:center">
+     <div id="biliQrSvg"></div>
+     <div id="biliQrMsg" class="mut" role="status"></div>
+     <button class="ghost" onclick="biliQrStart()">重新產生 QR</button>
+    </div>
+    <p class="mut">掃碼登入用途：官方 CC/AI 字幕軌、留言/彈幕發言（預覽確認才送出）。passport 為非官方文件端點、可能失效；session 以 Windows DPAPI 加密只存這台電腦、不進設定匯出、只送 bilibili.com；不要求貼 SESSDATA、不讀瀏覽器 Cookie。會員/地區/付費只用帳號本身權限，不繞過。</p>
+    <label>發彈幕（需登入，先預覽確認才送出）</label>
+    <div class="row"><input id="biliDanmakuText" placeholder="要發的彈幕內容（以目前計時位置送出）">
+    <button class="ghost" onclick="biliDanmakuPreview()">預覽確認發彈幕</button></div>
+    <div id="biliDanmakuMsg" class="mut"></div>
+   </div>
   </div>
   </div>
   <div id="micSubPanel" class="hidden">
@@ -7954,12 +9082,31 @@ input,select,textarea{scroll-margin-bottom:45vh;font-size:16px}
     <button onclick="copyAndOpenOfficial()">② 複製並開啟官方平台</button>
    </div>
    <div id="chatSendMsg" class="mut"></div>
-   <div class="sendcard mut">③ 登入發言：本版未內建。Twitch 官方登入已在搜尋卡可用
-   （逐步引導自建 Client ID、裝置代碼授權，token 共用），但直接發言尚未接上；
-   Google 登入發言亦未內建。請用①②複製貼上，或用瀏覽器插件在官方頁面發言。</div>
+   <div class="sendcard mut">③ 登入發言：YouTube/Google 與 Twitch 直接發言本版未內建
+   （Twitch 官方登入已在搜尋卡可用於搜尋，token 共用但直接發言尚未接上）；
+   Bilibili 已可 QR 掃碼登入後在留言區/彈幕列發言（預覽確認）。
+   <button class="ghost" id="chatLoginSendBtn" style="width:100%;margin-top:8px" onclick="chatLoginSendInfo()">③ 登入發言（各平台狀態與下一步）</button></div>
   </details>
  </div>
  </div><!-- /watchGrid -->
+ <div class="card" id="commentsCard">
+  <h3 style="margin-top:0">影片留言（YouTube / Bilibili）</h3>
+  <p class="mut">讀目前影片留言：作者、時間、按讚數、置頂、回覆串；譯文走目前翻譯引擎批次快取去重（已是繁中不重翻、簡中簡轉繁），原文/譯文可切換。留言關閉/無留言明示，不假造、不讀 Cookie。Twitch 沒有影片留言區（請用聊天室翻譯）。Bilibili 留言發言需先 QR 掃碼登入，預覽確認才送出。</p>
+  <div class="row">
+   <div><label>排序</label><select id="commentsSort"><option value="hot">熱門</option><option value="new">最新</option></select></div>
+   <button onclick="loadComments(true)">載入留言</button>
+   <button class="ghost" id="commentsLangBtn" onclick="toggleCommentsLang()">顯示：譯文</button>
+  </div>
+  <div id="commentsStatus" class="mut" role="status">載入影片後按「載入留言」。</div>
+  <div id="commentsList"></div>
+  <button class="ghost hidden" id="commentsMoreBtn" style="width:100%;margin-top:8px" onclick="loadComments(false)">載入更多留言</button>
+  <div class="sendcard" id="commentPostBox">
+   <label>發留言（Bilibili，需 QR 掃碼登入；先預覽確認才送出）</label>
+   <textarea id="commentPostText" rows="2" placeholder="要發的留言內容"></textarea>
+   <button class="ghost" style="width:100%" onclick="commentPostPreview()">預覽確認發留言</button>
+   <div id="commentPostMsg" class="mut"></div>
+  </div>
+ </div>
  <div class="card" id="searchCard">
   <div class="row" style="align-items:center"><h3 style="flex:2;margin:0">🔍 搜尋直播（免金鑰）</h3>
   <button class="ghost" id="searchCollapseBtn" onclick="toggleSearchCollapsed()">展開</button></div>
@@ -7977,7 +9124,7 @@ input,select,textarea{scroll-margin-bottom:45vh;font-size:16px}
    </div>
    <div id="biliSearchNote" class="sendcard hidden" style="margin:8px 0">
     <div class="mut">Bilibili 搜尋免登入、免金鑰（自寫 WBI 簽名、快取＋自我限流）；<b>搜尋關鍵字會送到 Bilibili</b>。排序適用影片分類；直播/番劇/影視依官方回傳順序。412/風控或介面變更會明示並給 Bilibili 搜尋頁備援，不顯示假結果。點結果直接播放（番劇/影視開第一集或所選集，地區/大會員/付費由官方播放器如實顯示）；影片結果會分批標示「禁止轉載 · 嵌入不能播」或「可嵌入播放」（搜尋介面不回轉載狀態，逐支查證需幾秒，查不到標未知不假裝）。<br>
-    登入邊界：不實作主站 Cookie 登入；官方 OAuth 不等於主站登入，不能解鎖大會員/付費/地區/官方字幕軌；不要貼 SESSDATA/Cookie，本程式也不會讀取或外傳 Cookie。</div>
+    登入邊界：搜尋免登入；官方字幕軌/留言彈幕發言可 QR 掃碼登入（影片頁 Bilibili 列，passport 非官方文件端點、session DPAPI 加密只存本機、只送 bilibili.com）；不要貼 SESSDATA/Cookie，本程式不讀瀏覽器 Cookie；會員/付費/地區只用帳號本身權限，不繞過。</div>
    </div>
    <div id="twitchAuthBox" class="sendcard hidden" style="margin:8px 0">
     <div id="twitchAuthStatus" class="mut">Twitch 搜尋：免金鑰公開目錄可用（非全站搜尋）；完成官方登入後可全站搜尋＋分頁。</div>
@@ -8172,6 +9319,11 @@ input,select,textarea{scroll-margin-bottom:45vh;font-size:16px}
 <p class="mut">改完欄位離開輸入框就會自動儲存並立即套用，不用重開程式；下方狀態會跟著更新。費用與隱私：雲端服務會收到你送出的文字/圖片/音訊，可能依用量收費；本地服務（Ollama/LM Studio/127.0.0.1）不離開電腦、免費。金鑰只存本機 data/config.json、遮罩顯示、匯出/匯入不含，請勿貼到聊天或公開場合。</p>
 <div id="setMsg" class="mut"></div>
 <h3>① 語音轉文字（辨識）— 本機辨識模型需下載，雲端辨識不需下載</h3><p class="mut">這裡下載的是語音辨識模型（不是翻譯模型）：把語音轉成文字。官方字幕/聊天彈幕/搜尋/純文字/圖文不需要它。</p>
+<div class="sendcard" id="selftestBox"><b>本地模型自我測試</b>
+<p class="mut">用內建已知答案測試音（日文＋中文）走完整管線：檢查目前辨識引擎是否就緒（缺套件/模型未下載會明示大小與下一步、不自動下載）→辨識原文與預期對照判定→目前翻譯引擎翻繁體中文。不需麥克風、不改設定、可取消；翻譯未設定會明示並引導啟用 B站 AI 翻譯（免金鑰），不會把未設定判成模型故障。</p>
+<div class="row"><button id="selftestBtn" onclick="startSelftest()">一鍵測試本地模型</button>
+<button class="ghost hidden" id="selftestCancelBtn" onclick="cancelSelftest()">取消測試</button></div>
+<div id="selftestResult" class="mut" role="status">尚未測試。下載好辨識模型後按上方按鈕，即可判定辨識與翻譯是否正常。</div></div>
 <div id="engineGuide" class="mut">載入引擎說明中…</div>
 <label>語音辨識模型推薦（依來源語言，只推薦一個、只下載一個）</label>
 <select id="source_lang" onchange="loadRecommendation()"></select>
@@ -8363,6 +9515,7 @@ async function init(){const s=await api('/api/status');cfg=s.config;
  renderSearchHistory(h.history);
  if(s.pipeline&&s.pipeline.diagnostics)document.getElementById('diag').textContent=s.pipeline.diagnostics.summary;
  if(s.features)renderFeatureStatus(s.features);
+ if(s.features&&s.features.bilibili_auth)renderBiliAuth(s.features.bilibili_auth);else loadBiliAuth(false);
  document.getElementById('chatMode').value=cfg.chat_translate_mode||'auto';
  document.getElementById('chatLangs').value=cfg.chat_translate_langs||'ja,en,ko';
  document.getElementById('chatOnlyTranslated').value=cfg.chat_only_translated?'1':'0';
@@ -8467,7 +9620,9 @@ function copyText(text,label){const done=()=>{const m=document.getElementById('t
 function twitchAuthBoxSync(){const tw=document.getElementById('platform').value==='twitch';
  document.getElementById('twitchAuthBox').classList.toggle('hidden',!tw);
  if(tw)loadTwitchAuth()}
-function renderTwitchAuth(a){twitchAuth=a;if(!a)return;
+function renderTwitchAuth(a){twitchAuth=a;
+ if(!a){const st=document.getElementById('twitchAuthStatus');
+  if(st)st.textContent='Twitch 登入狀態暫時讀不到：免金鑰公開目錄搜尋可先用；下一步：重新整理頁面，或按下方逐步引導設定官方登入。';return}
  const st=document.getElementById('twitchAuthStatus');
  st.textContent=a.logged_in?`Twitch 已登入${a.login?'（'+a.login+'）':''}：搜尋走官方 Helix 全站搜尋（只看直播可切換、可載入下一頁）。token 保存：${a.storage||'本機'}，不進設定匯出。`
   :a.configured?'Twitch 已填 Client ID、尚未登入：目前搜尋用免金鑰公開目錄（非全站搜尋）。按下方引導完成登入後可全站搜尋＋分頁。'
@@ -8475,8 +9630,10 @@ function renderTwitchAuth(a){twitchAuth=a;if(!a)return;
  document.getElementById('twitchLogoutBtn').classList.toggle('hidden',!a.logged_in);
  document.getElementById('twitchGuideBtn').textContent=a.logged_in?'重新設定 Twitch 登入（逐步引導）':'Twitch 官方登入設定（逐步引導）';
  if(cfg.twitch_id)document.getElementById('twitchGuideClientId').value=cfg.twitch_id}
-async function loadTwitchAuth(){try{const d=await api('/api/twitch/auth/status');renderTwitchAuth(d.auth)}catch(e){}}
-function openTwitchGuide(){document.getElementById('platform').value='twitch';twitchAuthBoxSync();
+async function loadTwitchAuth(){try{const d=await api('/api/twitch/auth/status');renderTwitchAuth(d.auth)}
+ catch(e){const st=document.getElementById('twitchAuthStatus');
+  if(st)st.innerHTML='<span class="err">Twitch 登入狀態讀取失敗（'+escapeHtml(e.message)+'）。</span>下一步：確認本地版程式還在執行，重新整理頁面；免金鑰公開目錄搜尋仍可先用。'}}
+function openTwitchGuide(){expandSearch();document.getElementById('platform').value='twitch';twitchAuthBoxSync();
  const g=document.getElementById('twitchGuide');g.classList.remove('hidden');
  g.scrollIntoView({behavior:'smooth',block:'start'})}
 async function twitchLoginStart(){const msg=document.getElementById('twitchLoginMsg');
@@ -8488,7 +9645,8 @@ async function twitchLoginStart(){const msg=document.getElementById('twitchLogin
   msg.innerHTML=`登入代碼：<b style="font-size:1.4em;letter-spacing:2px">${escapeHtml(d.user_code)}</b><br>`+
    `已開啟 <a href="${escapeHtml(d.verification_uri)}" target="_blank" rel="noopener">twitch.tv/activate</a>，`+
    `輸入代碼授權（只要求 user:write:chat 權限）後這裡會自動完成。代碼約 ${Math.round(d.expires_in/60)} 分鐘內有效。`;
-  window.open(d.verification_uri,'_blank');
+  const opened=window.open(d.verification_uri,'_blank');
+  if(!opened)msg.innerHTML+='<br><span class="err">瀏覽器擋下了自動開啟的授權頁：請點上方 twitch.tv/activate 連結，輸入代碼授權。</span>';
   clearInterval(twitchPollTimer);
   twitchPollTimer=setInterval(twitchLoginPoll,Math.max(5,d.interval||5)*1000);
  }catch(e){msg.innerHTML='<span class="err">'+escapeHtml(e.message)+'</span>'}}
@@ -8749,9 +9907,14 @@ function renderBiliBar(info){biliInfo=info;const bar=document.getElementById('bi
  if(pm)pm.innerHTML=pb.level==='blocked'
   ?'<span class="err">'+escapeHtml(pb.message||'')+'</span> 下一步：'+escapeHtml(pb.next_step||'')
   :pb.level==='warn'?escapeHtml(pb.message||'')+' 下一步：'+escapeHtml(pb.next_step||''):'';
- renderMicSubPanel(info);renderBiliClock()}
-function openBiliOfficial(){const u=(biliInfo&&(biliInfo.open_url||biliInfo.canonical_url))||currentUrl;
- if(u)window.open(u,'_blank','noopener')}
+ renderMicSubPanel(info);renderBiliClock();loadBiliAuth(false)}
+function openBiliOfficial(){const u=(biliInfo&&(biliInfo.open_url||biliInfo.canonical_url))||currentUrl
+  ||document.getElementById('url').value.trim();
+ if(!u){alert('還沒有載入 Bilibili 影片：請先在上方貼上 Bilibili 連結並載入，或搜尋點選影片，再按官方開啟。');
+  document.getElementById('url').focus();
+  document.getElementById('videoSection').scrollIntoView({behavior:'smooth',block:'start'});return}
+ const opened=window.open(u,'_blank','noopener');
+ if(!opened)alert('瀏覽器擋下了新分頁：請允許本站彈出視窗，或複製連結到 Bilibili 官方頁開啟：'+u)}
 async function reloadBiliEmbed(extra={}){if(!biliInfo)return;
  const url=extra.url||biliInfo.canonical_url;
  const d=await api('/api/embed',{method:'POST',body:JSON.stringify(
@@ -9367,6 +10530,34 @@ function toggleChatOverlay(){const el=document.getElementById('chatOverlayEnable
      拒絕/逾時降級頁內放大（只加 CSS class、不移動或重載 iframe，播放不
      中斷，字幕/聊天疊加保留，明示非系統全螢幕，可退出/Esc 還原）。 */
 let fsBusy=false,fsZoom=false,fsPrevOverlay=null;
+let fsFlip=false;try{fsFlip=localStorage.getItem('ailt_fs_flip')==='1'}catch(e){}
+/* v1.6.17 翻面：整個 playerStage（播放器＋字幕＋聊天疊加＋控制鈕）一起轉，
+   不重載 iframe。直式視窗放大轉橫向（+90°/-90° 兩邊切換，手機區網連入用），
+   橫式翻面 180°；記住方向，退出還原。 */
+function fsApplyFlip(){
+ const stage=document.getElementById('playerStage');if(!stage)return;
+ const on=!!fsElement()||fsZoom;
+ const btn=document.getElementById('fsFlipBtn');
+ if(btn)btn.textContent='⇋ 翻面（目前：'+(fsFlip?'另一邊':'原方向')+'）';
+ if(!on){stage.style.cssText='';return}
+ if(window.innerHeight>window.innerWidth){
+  stage.style.width=window.innerHeight+'px';stage.style.height=window.innerWidth+'px';
+  stage.style.left='50%';stage.style.top='50%';stage.style.position='absolute';
+  stage.style.transform='translate(-50%,-50%) rotate('+(fsFlip?-90:90)+'deg)';
+ }else{
+  stage.style.width='100%';stage.style.height='100%';
+  stage.style.left='0';stage.style.top='0';stage.style.position='absolute';
+  stage.style.transform='rotate('+(fsFlip?180:0)+'deg)';
+ }}
+function toggleFsFlip(){
+ if(!fsElement()&&!fsZoom){togglePageZoom();
+  fsSetStatus('畫面：頁內放大中（'+(window.innerHeight>window.innerWidth?'直式視窗已轉橫向，':'')+'目前'+(fsFlip?'另一邊':'原方向')+'）。按播放器上方「⇋ 翻面」換另一邊；按「✕ 退出放大」或 Esc 還原。');
+  fsApplyFlip();return}
+ fsFlip=!fsFlip;
+ try{localStorage.setItem('ailt_fs_flip',fsFlip?'1':'0')}catch(e){}
+ fsApplyFlip();
+ fsSetStatus('畫面：已翻到'+(fsFlip?'另一邊':'原方向')+'（字幕/聊天疊加跟著翻、播放不中斷）。再按「⇋ 翻面」換回；退出全螢幕/放大還原。')}
+window.addEventListener('resize',()=>{if(fsElement()||fsZoom)fsApplyFlip()});
 const FS_TIMEOUT_MS=2500;
 function fsElement(){return document.fullscreenElement||document.webkitFullscreenElement||document.mozFullScreenElement||null}
 function fsWithTimeout(p,ms){return Promise.race([Promise.resolve(p),
@@ -9402,7 +10593,7 @@ function fsSyncUi(){
  if(fsElement())fsSetStatus('畫面：系統全螢幕中（字幕＋聊天疊加保留）。按右上角「✕ 退出全螢幕」或 Esc 還原。');
  else if(fsZoom)fsSetStatus('畫面：頁內放大中（不是系統全螢幕，瀏覽器工具列仍會顯示；字幕＋聊天疊加保留、播放不中斷）。按右上角「✕ 退出放大」或 Esc 還原。');
  else fsSetStatus('畫面：一般大小。按「⛶ 全螢幕（字幕＋聊天）」進系統全螢幕；瀏覽器不允許時會自動改頁內放大，也可直接按「頁內放大（含字幕）」。');
- updateOverlayVisibility()}
+ fsApplyFlip();updateOverlayVisibility()}
 function togglePageZoom(){
  if(fsZoom){fsExitZoom();return}
  if(fsElement()){togglePlayerFullscreen();return}
@@ -9607,6 +10798,201 @@ async function copyAndOpenOfficial(){const url=document.getElementById('url').va
    '已複製並開啟官方平台新分頁，在官方聊天室貼上送出即可（免登入本程式）。'}}
 
 
+/* v1.6.17 一鍵本地模型自我測試 */
+let selftestTimer=null;
+function renderSelftest(st){
+ const box=document.getElementById('selftestResult');if(!box||!st)return;
+ const icons={ok:'✅',fail:'❌',running:'⏳',pending:'•',skipped:'⏭'};
+ let html='';
+ if(st.verdict_label)html+='<div style="font-size:1.1em;font-weight:700;margin:6px 0">'+escapeHtml(st.verdict_label)+'</div>';
+ (st.steps||[]).forEach(step=>{
+  html+='<div class="step">'+(icons[step.status]||'•')+' <b>'+escapeHtml(step.name||step.label||'')+'</b>'
+   +(step.ms!=null?'（'+(step.ms/1000).toFixed(1)+' 秒）':'')
+   +((step.detail||step.message)?'<br>'+escapeHtml(step.detail||step.message):'');
+  if(step.text)html+='<br>辨識原文：'+escapeHtml(step.text);
+  if(step.expected)html+='<br>預期內容：'+escapeHtml(step.expected);
+  if(step.translated)html+='<br>譯文：'+escapeHtml(step.translated);
+  if(step.error_detail)html+='<details><summary>診斷詳情（原始錯誤）</summary>'+escapeHtml(step.error_detail)+'</details>';
+  html+='</div>'});
+ box.innerHTML=html||'測試準備中…';
+ document.getElementById('selftestBtn').disabled=!!st.running;
+ document.getElementById('selftestCancelBtn').classList.toggle('hidden',!st.running);
+ if(!st.running&&selftestTimer){clearInterval(selftestTimer);selftestTimer=null}}
+async function pollSelftest(){
+ try{const d=await api('/api/selftest/status');renderSelftest(d.selftest)}
+ catch(e){if(selftestTimer){clearInterval(selftestTimer);selftestTimer=null}
+  document.getElementById('selftestResult').innerHTML='<span class="err">自我測試狀態讀取失敗（'+escapeHtml(e.message)+'）。下一步：確認本地版還在執行，重新整理後再測。</span>'}}
+async function startSelftest(){
+ const box=document.getElementById('selftestResult');
+ box.textContent='自我測試啟動中…（不需麥克風；模型載入可能要幾秒到幾十秒）';
+ try{const d=await api('/api/selftest/start',{method:'POST',body:'{}'});
+  if(d.ok===false){box.innerHTML='<span class="err">'+escapeHtml(d.message||'無法開始自我測試')+'</span>';return}
+  renderSelftest(d.selftest||{running:true,steps:[]});
+  clearInterval(selftestTimer);selftestTimer=setInterval(pollSelftest,800);pollSelftest();
+ }catch(e){box.innerHTML='<span class="err">自我測試啟動失敗（'+escapeHtml(e.message)+'）。下一步：確認本地版還在執行後重試。</span>'}}
+async function cancelSelftest(){
+ try{const d=await api('/api/selftest/cancel',{method:'POST',body:'{}'});
+  document.getElementById('selftestResult').innerHTML+='<br>'+escapeHtml(d.message||'已要求取消');
+  pollSelftest();
+ }catch(e){alert('取消失敗：'+e.message)}}
+
+/* v1.6.17 影片留言讀取＋翻譯 */
+let commentsState={platform:'',url:'',sort:'hot',token:'',nextCursor:null,
+ apiKey:'',clientVersion:'',aid:null,showTranslated:true,items:[]};
+function commentsPlatform(url){
+ if(/youtube\.com|youtu\.be/i.test(url))return 'youtube';
+ if(/bilibili\.com|b23\.tv|^BV[0-9A-Za-z]+$|^av\d+$/i.test(url.trim()))return 'bilibili';
+ if(/twitch\.tv/i.test(url))return 'twitch';
+ return embedPlatform||''}
+function commentHtml(c,idx){
+ const showTr=commentsState.showTranslated&&c.translated;
+ const main=showTr?c.translated:c.text;
+ let h='<div class="comment"><div class="meta"><span class="author">'+escapeHtml(c.author||'（未知作者）')+'</span>'
+  +(c.pinned?' <span class="pin">置頂</span>':'')+(c.creator?' <span class="pin">作者</span>':'')
+  +(c.time_label?' · '+escapeHtml(c.time_label):'')
+  +(c.likes!==''&&c.likes!=null?' · 👍 '+escapeHtml(String(c.likes)):'')
+  +(c.reply_count?' · '+c.reply_count+' 則回覆':'')+'</div>'
+  +'<div>'+escapeHtml(main||'')+'</div>';
+ if(showTr&&c.text&&c.text!==c.translated)h+='<div class="orig">原文：'+escapeHtml(c.text)+'</div>';
+ if(!commentsState.showTranslated&&c.translated)h+='<div class="orig">譯文：'+escapeHtml(c.translated)+'</div>';
+ if((c.reply_count>0||c.replies_token||c.root_id)&&idx!=null)
+  h+='<button class="ghost" style="margin-top:6px" onclick="loadCommentReplies('+idx+',this)">展開回覆串</button>'
+   +'<div class="replies hidden" id="commentReplies'+idx+'"></div>';
+ return h+'</div>'}
+function renderComments(){
+ document.getElementById('commentsList').innerHTML=
+  commentsState.items.map((c,i)=>commentHtml(c,i)).join('');
+ document.getElementById('commentsLangBtn').textContent=
+  '顯示：'+(commentsState.showTranslated?'譯文':'原文')}
+function toggleCommentsLang(){
+ commentsState.showTranslated=!commentsState.showTranslated;renderComments()}
+async function loadComments(reset){
+ const st=document.getElementById('commentsStatus');
+ const url=document.getElementById('url').value.trim()||currentUrl;
+ if(reset){commentsState={platform:commentsPlatform(url),url,
+   sort:document.getElementById('commentsSort').value,token:'',
+   nextCursor:null,apiKey:'',clientVersion:'',aid:null,
+   showTranslated:commentsState.showTranslated,items:[]};
+  document.getElementById('commentsList').innerHTML=''}
+ if(!url){st.innerHTML='<span class="err">還沒有載入影片：請先在上方貼上 YouTube/Bilibili 連結並載入，再讀留言。</span>';
+  document.getElementById('url').focus();return}
+ if(commentsState.platform==='twitch'){
+  st.textContent='Twitch 沒有影片留言區，不適用留言讀取；直播聊天請用上方聊天室翻譯。';return}
+ if(!commentsState.platform){
+  st.innerHTML='<span class="err">辨識不到平台：留言支援 YouTube 與 Bilibili 影片連結。</span>';return}
+ st.textContent='讀取留言中…（翻譯走目前引擎，批次處理可能要幾秒）';
+ try{const d=await api('/api/comments',{method:'POST',body:JSON.stringify({
+   platform:commentsState.platform,url:commentsState.url,sort:commentsState.sort,
+   token:reset?'':commentsState.token,
+   next_cursor:reset?null:commentsState.nextCursor,
+   api_key:commentsState.apiKey,client_version:commentsState.clientVersion})});
+  const page=d.page||{};
+  commentsState.token=page.next_token||'';
+  commentsState.nextCursor=page.next_cursor;
+  commentsState.apiKey=page.api_key||commentsState.apiKey;
+  commentsState.clientVersion=page.client_version||commentsState.clientVersion;
+  if(page.aid)commentsState.aid=page.aid;
+  commentsState.items=commentsState.items.concat(page.comments||[]);
+  renderComments();
+  const total=page.total_label||(page.all_count!=null?'共 '+page.all_count+' 則':'');
+  st.textContent=(page.note||('已載入 '+commentsState.items.length+' 則留言'+(total?'（'+total+'）':'')+'。'))
+   +((page.translate&&page.translate.note)?' '+page.translate.note:'');
+  const more=!!(commentsState.token||commentsState.nextCursor!=null);
+  document.getElementById('commentsMoreBtn').classList.toggle('hidden',!more);
+ }catch(e){st.innerHTML='<span class="err">留言讀取失敗：'+escapeHtml(e.message)+'</span><br>下一步：確認連結是公開影片、稍後重試；Bilibili 412/風控時可到官方頁看留言，本程式不繞風控。'}}
+async function loadCommentReplies(idx,btn){
+ const c=commentsState.items[idx];const box=document.getElementById('commentReplies'+idx);
+ if(!c||!box)return;
+ if(!box.classList.contains('hidden')){box.classList.add('hidden');btn.textContent='展開回覆串';return}
+ box.classList.remove('hidden');btn.textContent='收合回覆串';
+ if(c._replies){box.innerHTML=c._replies.map(r=>commentHtml(r,null)).join('');return}
+ box.innerHTML='<span class="mut">讀取回覆中…</span>';
+ try{const d=await api('/api/comments/replies',{method:'POST',body:JSON.stringify({
+   platform:commentsState.platform,token:c.replies_token||'',
+   api_key:commentsState.apiKey,client_version:commentsState.clientVersion,
+   aid:commentsState.aid,root_id:c.root_id||c.id})});
+  const page=d.page||{};c._replies=page.comments||[];
+  box.innerHTML=c._replies.length?c._replies.map(r=>commentHtml(r,null)).join('')
+   :'<span class="mut">'+escapeHtml(page.note||'這串目前沒有可讀的回覆。')+'</span>';
+ }catch(e){box.innerHTML='<span class="err">回覆讀取失敗：'+escapeHtml(e.message)+'。下一步：稍後再展開一次。</span>'}}
+async function commentPostPreview(){
+ const msg=document.getElementById('commentPostMsg');
+ const text=document.getElementById('commentPostText').value.trim();
+ if(!text){msg.textContent='請先輸入要發的留言。';return}
+ if(commentsState.platform!=='bilibili'||!commentsState.aid){
+  msg.innerHTML='<span class="err">發留言目前支援 Bilibili：請先載入 Bilibili 影片並按「載入留言」，再發留言。YouTube 發言請用上方聊天發言①②複製開官方。</span>';return}
+ if(!confirm('預覽確認：將以你的 Bilibili 帳號發表留言：\n\n'+text+'\n\n確定送出？')){msg.textContent='已取消，沒有送出。';return}
+ msg.textContent='留言送出中…';
+ try{const d=await api('/api/comments/post',{method:'POST',body:JSON.stringify(
+   {aid:commentsState.aid,message:text,confirm:true})});
+  msg.textContent=d.note||'留言已送出。';document.getElementById('commentPostText').value='';
+ }catch(e){msg.innerHTML='<span class="err">'+escapeHtml(e.message)+'</span>'}}
+
+/* v1.6.17 Bilibili QR 掃碼登入 */
+let biliQrTimer=null,biliQrDeadline=0;
+function renderBiliAuth(a){
+ if(!a)return;
+ const st=document.getElementById('biliAuthStatus');
+ st.textContent=a.logged_in?('Bilibili 已登入'+(a.uname?'（'+a.uname+'）':'')
+   +'：官方 CC/AI 字幕軌、留言/彈幕發言可用。session 保存：'+(a.storage||'本機')+'。'+(a.note||''))
+  :(a.note||'尚未登入 Bilibili：掃碼登入後可用官方字幕軌與留言/彈幕發言；不登入也能匿名播放、搜尋、讀留言與彈幕。');
+ document.getElementById('biliLogoutBtn').classList.toggle('hidden',!a.logged_in);
+ document.getElementById('biliQrBtn').textContent=a.logged_in?'重新掃碼登入 Bilibili':'QR 掃碼登入 Bilibili'}
+async function loadBiliAuth(verify){
+ try{const d=await api('/api/bilibili/auth/status'+(verify?'?verify=1':''));
+  renderBiliAuth(d.auth)}
+ catch(e){document.getElementById('biliAuthStatus').innerHTML=
+  '<span class="err">Bilibili 登入狀態讀取失敗（'+escapeHtml(e.message)+'）。</span>下一步：重新整理頁面；匿名播放/搜尋/留言仍可先用。'}}
+async function biliQrStart(){
+ const area=document.getElementById('biliQrArea');
+ const msg=document.getElementById('biliQrMsg');
+ area.classList.remove('hidden');msg.textContent='產生登入 QR 中…';
+ try{const d=await api('/api/bilibili/auth/qr',{method:'POST',body:'{}'});
+  document.getElementById('biliQrSvg').innerHTML=d.qr.qr_svg||'';
+  biliQrDeadline=Date.now()+(d.qr.expires_in||180)*1000;
+  msg.textContent=(d.qr.note||'')+'（剩餘 '+Math.round((biliQrDeadline-Date.now())/1000)+' 秒）';
+  clearInterval(biliQrTimer);biliQrTimer=setInterval(biliQrPoll,2000);
+ }catch(e){msg.innerHTML='<span class="err">QR 產生失敗：'+escapeHtml(e.message)+'</span>'}}
+async function biliQrPoll(){
+ const msg=document.getElementById('biliQrMsg');
+ const left=Math.max(0,Math.round((biliQrDeadline-Date.now())/1000));
+ try{const d=await api('/api/bilibili/auth/poll',{method:'POST',body:'{}'});
+  const poll=d.poll||{};
+  msg.textContent=(poll.message||'')+(poll.status==='waiting_scan'||poll.status==='waiting_confirm'
+   ?'（QR 剩餘 '+left+' 秒）':'');
+  if(poll.status==='done'){clearInterval(biliQrTimer);
+   document.getElementById('biliQrArea').classList.add('hidden');
+   renderBiliAuth(poll.auth);loadBiliAuth(true)}
+  else if(poll.status==='expired'||poll.status==='error'||poll.status==='idle'){
+   clearInterval(biliQrTimer)}
+ }catch(e){msg.innerHTML='<span class="err">登入狀態查詢失敗（'+escapeHtml(e.message)+'）：下一輪自動重試；若持續失敗，請重新產生 QR。</span>'}}
+async function biliLogout(){
+ if(!confirm('登出 Bilibili？本機 session 會清除，回到匿名模式（播放/搜尋/留言/彈幕照常）。'))return;
+ try{const d=await api('/api/bilibili/auth/logout',{method:'POST',body:'{}'});
+  alert(d.note||'已登出。');loadBiliAuth(false);
+ }catch(e){alert('登出失敗：'+e.message+'。下一步：重新整理後再試。')}}
+async function biliDanmakuPreview(){
+ const msg=document.getElementById('biliDanmakuMsg');
+ const text=document.getElementById('biliDanmakuText').value.trim();
+ if(!text){msg.textContent='請先輸入要發的彈幕。';return}
+ const cid=biliInfo&&(biliInfo.cid||(biliInfo.pages&&biliInfo.pages[0]&&biliInfo.pages[0].cid));
+ if(!cid){msg.innerHTML='<span class="err">讀不到目前影片 cid：請先載入 Bilibili 影片再發彈幕。</span>';return}
+ const sec=Math.floor(typeof biliClockPos==='function'?biliClockPos():0);
+ if(!confirm('預覽確認：將以你的 Bilibili 帳號在影片 '+sec+' 秒位置發彈幕：\n\n'+text+'\n\n確定送出？')){
+  msg.textContent='已取消，沒有送出。';return}
+ msg.textContent='彈幕送出中…';
+ try{const d=await api('/api/bilibili/danmaku/post',{method:'POST',body:JSON.stringify(
+   {cid,message:text,progress_ms:sec*1000,confirm:true})});
+  msg.textContent=d.note||'彈幕已送出。';document.getElementById('biliDanmakuText').value='';
+ }catch(e){msg.innerHTML='<span class="err">'+escapeHtml(e.message)+'</span>'}}
+function chatLoginSendInfo(){
+ const msg=document.getElementById('chatSendMsg');
+ msg.innerHTML='③ 登入發言各平台狀態：<b>YouTube/Google</b> 直接發言未內建（需自建 Google OAuth 用戶端＋審核，本版不內建共用憑證）→請用①複製譯文或②複製並開啟官方平台貼上；'
+  +'<b>Twitch</b> 官方登入可用於搜尋（搜尋卡逐步引導自建 Client ID），直接發言尚未接上→請用①②；'
+  +'<b>Bilibili</b> 已可 QR 掃碼登入（影片頁 Bilibili 列），登入後在留言區發留言、彈幕列發彈幕，皆預覽確認才送出。';
+ msg.scrollIntoView({behavior:'smooth',block:'center'})}
+
+
 init().catch(e=>document.getElementById('pipeStatus').textContent='初始化失敗：'+e.message);
 </script></body></html>"""
 
@@ -9630,7 +11016,8 @@ def make_handler(app):
                                  "/api/extension/chat/start",
                                  "/api/extension/chat/messages",
                                  "/api/extension/chat/stop",
-                                 "/api/extension/chat/position"}
+                                 "/api/extension/chat/position",
+                                 "/api/extension/comments"}
         def _cors_origin(self):
             origin = self.headers.get("Origin") or ""
             if not origin:
@@ -10108,6 +11495,12 @@ def make_handler(app):
                     return self._json({"version": VERSION, "changelog": CHANGELOG})
                 if u.path == "/api/twitch/auth/status":
                     return self._json({"ok": True, "auth": twitch_auth_status(cfg)})
+                if u.path == "/api/selftest/status":
+                    return self._json({"ok": True, "selftest": selftest_snapshot()})
+                if u.path == "/api/bilibili/auth/status":
+                    verify = (qs.get("verify") or ["0"])[0] in ("1", "true")
+                    return self._json({"ok": True,
+                                       "auth": bilibili_auth_status(verify=verify)})
                 if u.path == "/api/bridge/export":
                     return self._json({"kind": "ailt-bridge-v1", "target_lang": cfg["target_lang"],
                                        "cues": [{"start": c["start"], "end": c["end"], "source": c["source"],
@@ -10282,7 +11675,8 @@ def make_handler(app):
                           "/api/extension/index-translate",
                           "/api/extension/stream/start", "/api/extension/stream/stop",
                           "/api/extension/chat/start", "/api/extension/chat/stop",
-                          "/api/extension/chat/position"):
+                          "/api/extension/chat/position",
+                          "/api/extension/comments"):
                 if not self._ext_authed():
                     return self._json({"error": "區網 token 錯誤或未填：請把本地版以 --lan 啟動時主控台顯示的 token 填入 App／插件設定的 localToken"}, 401)
                 body = self._body(); cfg = load_config()
@@ -10300,6 +11694,19 @@ def make_handler(app):
                     return self._chat_stop(body, extension=True)
                 if u.path == "/api/extension/chat/position":
                     return self._chat_position(body, extension=True)
+                if u.path == "/api/extension/comments":
+                    try:
+                        return self._json(extension_comments(body))
+                    except BilibiliError as e:
+                        code = 412 if e.kind == "risk" else 502
+                        return self._json(
+                            {"ok": False, "error": str(e),
+                             "error_code": e.kind, "code": e.code,
+                             "comments": []}, code)
+                    except ValueError as e:
+                        return self._json({"ok": False, "error": str(e),
+                                           "error_code": "bad_request",
+                                           "comments": []}, 400)
                 return self._ext_transcribe(body, cfg)
             if not self._authed(qs):
                 return self._json({"error": "需要區網 token"}, 401)
@@ -10494,6 +11901,61 @@ def make_handler(app):
                                            "auth": twitch_auth_status(cfg)}, 400)
                 if u.path == "/api/twitch/auth/poll":
                     return self._json({"ok": True, **twitch_device_poll(cfg)})
+                if u.path == "/api/selftest/start":
+                    ok, message = start_selftest(cfg)
+                    return self._json({"ok": ok, "message": message,
+                                       "selftest": selftest_snapshot()})
+                if u.path == "/api/selftest/cancel":
+                    cancelled = cancel_selftest()
+                    return self._json(
+                        {"ok": True, "cancelled": cancelled,
+                         "message": ("已要求取消自我測試（目前這步跑完即停）"
+                                     if cancelled else "目前沒有進行中的自我測試"),
+                         "selftest": selftest_snapshot()})
+                if u.path == "/api/comments":
+                    return self._json({"ok": True, "page": video_comments(
+                        body.get("platform") or "", cfg,
+                        url=body.get("url") or "",
+                        sort=body.get("sort") or "hot",
+                        token=body.get("token") or "",
+                        next_cursor=body.get("next_cursor"),
+                        api_key=body.get("api_key") or "",
+                        client_version=body.get("client_version") or "")})
+                if u.path == "/api/comments/replies":
+                    platform = (body.get("platform") or "").lower()
+                    if platform == "youtube":
+                        page = youtube_comment_replies(
+                            body.get("token") or "", body.get("api_key") or "",
+                            body.get("client_version") or "")
+                    elif platform == "bilibili":
+                        page = bilibili_comment_replies(
+                            body.get("aid"), body.get("root_id"),
+                            pn=body.get("pn") or 1)
+                    else:
+                        raise ValueError("此平台不支援留言回覆串")
+                    comments, tinfo = translate_comments(
+                        page.get("comments") or [], cfg)
+                    page["comments"] = comments; page["translate"] = tinfo
+                    page["platform"] = platform
+                    return self._json({"ok": True, "page": page})
+                if u.path == "/api/comments/post":
+                    if not body.get("confirm"):
+                        raise ValueError("留言送出前需先預覽確認（confirm=true）")
+                    return self._json(bilibili_post_comment(
+                        body.get("aid"), body.get("message") or "",
+                        root_id=body.get("root_id") or ""))
+                if u.path == "/api/bilibili/danmaku/post":
+                    if not body.get("confirm"):
+                        raise ValueError("彈幕送出前需先預覽確認（confirm=true）")
+                    return self._json(bilibili_post_danmaku(
+                        body.get("cid"), body.get("message") or "",
+                        progress_ms=body.get("progress_ms") or 0))
+                if u.path == "/api/bilibili/auth/qr":
+                    return self._json({"ok": True, "qr": bilibili_qr_generate()})
+                if u.path == "/api/bilibili/auth/poll":
+                    return self._json({"ok": True, "poll": bilibili_qr_poll()})
+                if u.path == "/api/bilibili/auth/logout":
+                    return self._json(bilibili_logout())
                 if u.path == "/api/twitch/auth/logout":
                     return self._json({"ok": True, "auth": twitch_logout(cfg),
                                        "note": "已登出：本機 token 已清除並向 Twitch 撤銷；"

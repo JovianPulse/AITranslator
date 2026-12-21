@@ -52,3 +52,18 @@ OpenAI 相容端點（OpenAI、OpenRouter、Ollama、LM Studio 或自訂服務�
 YouTube 聊天為本程式自寫的最小 Innertube live chat 用戶端（continuation 輪詢），
 Twitch 聊天為自寫的匿名唯讀 IRC 用戶端（justinfan）；兩者皆只用 Python 標準函式庫，
 未引入任何第三方聊天函式庫、未複製 GPL 程式碼，只讀公開聊天、不登入、不繞限制。
+
+## 內含元件（v1.6.17）
+
+### Nayuki QR Code Generator（Bilibili 掃碼登入 QR 產生）
+
+- 檔案：`qrcodegen.py`（Python 單檔版，授權標頭保留在檔內）。
+- 來源：https://github.com/nayuki/QR-Code-generator （Project Nayuki）。
+- 授權：**MIT**。
+
+### SenseVoice 官方範例音（本地模型自我測試已知答案測試音）
+
+- 檔案：`selftest/selftest_ja.wav`、`selftest/selftest_zh.wav`
+  （由官方範例 mp3 轉 16 kHz mono WAV，未改內容）。
+- 來源：FunAudioLLM/SenseVoice 官方範例（ModelScope `iic/SenseVoiceSmall/example/`）。
+- 授權：**Apache-2.0**（SenseVoice 專案授權）。

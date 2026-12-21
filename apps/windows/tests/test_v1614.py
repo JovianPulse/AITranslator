@@ -28,9 +28,9 @@ CFG = {"stt_provider": "faster-whisper", "stt_model": "small",
 
 class TestV1614(unittest.TestCase):
     def test_version_changelog(self):
-        self.assertEqual(app.VERSION, "1.6.16")
-        self.assertEqual(app.CHANGELOG[2]["version"], "1.6.14")
-        joined = " ".join(app.CHANGELOG[2]["items"])
+        self.assertEqual(app.VERSION, "1.6.17")
+        self.assertEqual(app.CHANGELOG[3]["version"], "1.6.14")
+        joined = " ".join(app.CHANGELOG[3]["items"])
         for k in ("官方開啟＋麥克風字幕", "不要戴耳機", "WASAPI",
                   "無聲音不送辨識", "不繞過"):
             self.assertIn(k, joined)
