@@ -24,7 +24,7 @@ def make_ffmpeg_zip(path, with_license=True):
 
 class TestV142FfmpegLicense(unittest.TestCase):
     def test_version_and_download_source_is_lgpl(self):
-        self.assertEqual(app.VERSION, "1.6.11")
+        self.assertEqual(app.VERSION, "1.6.12")
         url = app.DOWNLOADS["ffmpeg"]["url"]
         self.assertIn("FFmpeg-Builds", url)
         self.assertIn("win64-lgpl-shared", url)

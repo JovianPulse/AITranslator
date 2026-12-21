@@ -1,6 +1,6 @@
 # 愛翻譯（AI 翻譯）已知 Issue 與待辦彙總
 
-更新：2026-12-21（空間版 space-2026.12.21.10 本次變更：B站 AI 翻譯（Index-Translate）卡片常駐設定頁②文字翻譯區與影片頁播放器下方、雲端設定移出進階折疊、範本讀回驗證／分項測試／測試一句、Bilibili 禁止轉載明示＋官方頁面播放（實驗）＋搜尋標記、空間版無法改 iframe UA 與伺服器代理不做（需偽造身分）之限制、待真機複測；space-2026.12.21.8 修雲端翻譯整合、Windows v1.6.11 preview 同步修 B站 AI 翻譯與雲端翻譯設定，皆已修待使用者複測；本輪三實測問題六版皆已修並發 prerelease／preview，待複測；前輪五項修正亦已修）。目前六版皆 prerelease／preview／unsigned／未公證／XPI 未簽章，非正式版；正式版待使用者確認（見文末門檻）。GitHub PAT 無 Issues 權限（曾 403），issue 以本文件
+更新：2026-12-21（空間版 space-2026.12.21.10 本次變更：B站 AI 翻譯（Index-Translate）卡片常駐設定頁②文字翻譯區與影片頁播放器下方、雲端設定移出進階折疊、範本讀回驗證／分項測試／測試一句、Bilibili 禁止轉載明示＋官方頁面播放（實驗）＋搜尋標記、空間版無法改 iframe UA 與伺服器代理不做（需偽造身分）之限制、待真機複測；space-2026.12.21.8 修雲端翻譯整合、Windows v1.6.12 preview 查證空間版全螢幕卡住同型問題並修正（見下節）、v1.6.11 同步修 B站 AI 翻譯與雲端翻譯設定，皆已修待使用者複測；本輪三實測問題六版皆已修並發 prerelease／preview，待複測；前輪五項修正亦已修）。目前六版皆 prerelease／preview／unsigned／未公證／XPI 未簽章，非正式版；正式版待使用者確認（見文末門檻）。GitHub PAT 無 Issues 權限（曾 403），issue 以本文件
 彙總為主，不假裝已建 GitHub Issue。嚴重度：高＝擋核心路徑；
 中＝影響體驗／需使用者配合；低＝改善項。
 
@@ -33,6 +33,27 @@
 邊界：Index 非預設、啟用明示送 Bilibili、免金鑰不填假金鑰、不改 STT、
 金鑰存伺服器遮罩。未驗證：正式伺服器出口 IP WAF 412、真機 Bilibili
 字幕/彈幕流暢度，待使用者複測，不宣稱已確認。
+
+## Windows 本地版全螢幕防卡住（v1.6.12 preview，2026-12-21，已修待真機實測）
+
+查證空間版全螢幕卡住同型問題（不假設沒有）：**有同型問題，但不在 iframe
+權限**。YouTube/Twitch/Bilibili iframe `allow="autoplay;encrypted-media"`
+不給 `fullscreen`/`allowfullscreen` 是 v1.6.10 刻意設計（播放器內全螢幕
+會把字幕/聊天疊加留在跨來源 iframe 外）；我方全螢幕對本頁 `playerWrap`
+呼叫，不需要 iframe 權限，補上反而讓疊加消失——維持不補。真正同型在
+我方按鈕：舊版裸 `await requestFullscreen/exitFullscreen` 無逾時、無防
+連按、無進入驗證，拒絕只在頁面下方留字、全螢幕內無退出按鈕（只能
+Esc）、強制開啟聊天疊加退出不還原。
+
+v1.6.12 已修：2.5 秒逾時、防連按、進入/退出以 `fullscreenElement` 實際
+狀態驗證、全螢幕/放大內右上角退出按鈕、Esc 還原進全螢幕前疊加開關、
+webkit/moz 前綴備援（Edge/Chrome/Firefox 標準 API 為主）；拒絕/逾時自動
+降級頁內放大（只加 CSS、不移動/重載 iframe，播放不中斷，字幕與聊天
+疊加保留，明示非系統全螢幕，退出放大/Esc 還原；逾時後系統全螢幕才
+進入時自動接管）。280 測試全過＋JS 狀態機 Node DOM stub 實跑 7 情境
+（拒絕降級/反覆進出 x3/連按/逾時＋遲到接管/webkit/退出失敗/無 API）。
+**未驗證：Edge/Chrome/Firefox 真瀏覽器全螢幕與頁內放大、播放中反覆進出、
+字幕/聊天疊加同框、Windows 真機**（使用者尚未測試本地版，不催測）。
 
 ## Windows 本地版 B站 AI 翻譯與雲端翻譯設定（v1.6.11 preview，2026-12-21，已修待真機實測）
 

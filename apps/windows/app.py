@@ -14,9 +14,13 @@ from pathlib import Path
 BASE = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("AILT_DATA_DIR", BASE / "data"))
 TOOLS = BASE / "tools"
-VERSION = "1.6.11"
+VERSION = "1.6.12"
 SETTINGS_VERSION = 6
 CHANGELOG = [
+    {"version": "1.6.12", "date": "2026-12-21",
+     "items": ["全螢幕防卡住（查證空間版同型問題）：我方「全螢幕＋聊天疊加」按鈕舊版裸 await requestFullscreen/exitFullscreen，無逾時、無防連按、無進入驗證，瀏覽器拒絕或不回應時只在頁面下方留一行字、全螢幕內沒有退出按鈕（只能 Esc）、強制開啟的聊天疊加退出後不還原——本版全修：2.5 秒逾時、防連按、進入/退出驗證（以 fullscreenElement 實際狀態為準）、全螢幕/放大內右上角退出按鈕、Esc 退出還原進全螢幕前的聊天疊加開關，可反覆進出",
+               "瀏覽器拒絕或逾時不進系統全螢幕時，自動降級「頁內放大」：只加 CSS 鋪滿視窗、不移動或重載播放器 iframe，播放不中斷，翻譯字幕與聊天疊加保留，畫面明示「不是系統全螢幕」，按右上角「退出放大」或 Esc 還原；逾時後系統全螢幕才進入時自動接管並收掉頁內放大",
+               "iframe 權限查證結論（不改）：YouTube/Twitch/Bilibili 嵌入 iframe 維持不給 fullscreen/allowfullscreen（v1.6.10 刻意設計，播放器內全螢幕會把字幕與聊天疊加留在跨來源 iframe 外看不到也切不了）；我方全螢幕是對本頁 playerWrap 元素呼叫，不需要 iframe 的 fullscreen 權限，補上反而讓疊加消失。Edge/Chrome/Firefox 走標準 Fullscreen API，舊版與 Safari 走 webkit/moz 前綴備援（無 Promise 時輪詢驗證）"]},
     {"version": "1.6.11", "date": "2026-12-21",
      "items": ["B站 AI 翻譯設定入口直觀化：設定頁「② 文字翻譯」最上方直接顯示「B站 AI 翻譯（Index-Translate，免費免金鑰）」卡片（啟用/停用＋目前引擎狀態＋文字/圖片送 Bilibili 明示）；影片頁播放器附近顯示目前翻譯引擎與啟用/停用/設定入口；版號在設定頁與頁首可見",
                "範本套用改走後端原子套用＋寫入後讀回驗證：供應商範本（Ollama/LM Studio/OpenAI 相容/OpenRouter/B站 AI 翻譯/自訂）套用失敗會明示並還原下拉，不再看起來已設定實際用舊引擎；一般設定儲存也回報讀回驗證結果。啟用 B站 AI 翻譯會設為主要翻譯引擎（既有供應商作備援），停用退回既有引擎並明示；供應商標籤與端點不一致時不再冒充 Index-Translate",
@@ -7189,7 +7193,14 @@ textarea{font-size:17px}select,input{min-height:50px}
  pointer-events:none;display:none;z-index:4;font-size:14px;line-height:1.4}
 #chatOverlay .chatmsg{border-bottom:1px solid rgba(255,255,255,.14);padding:5px 2px}
 #playerWrap.overlay-on #subtitle{right:41%}
-#playerWrap:fullscreen{aspect-ratio:auto;width:100%;height:100%}
+#playerWrap:fullscreen,#playerWrap:-webkit-full-screen,#playerWrap:-moz-full-screen{aspect-ratio:auto;width:100%;height:100%}
+/* v1.6.12 頁內放大降級：只改 CSS、不移動/重載 iframe，播放不中斷，字幕/聊天疊加保留 */
+#playerWrap.page-zoom{position:fixed;inset:0;width:100vw;height:100dvh;z-index:999;aspect-ratio:auto;border-radius:0}
+body.fs-zoom-lock{overflow:hidden}
+#fsExitBtn{position:absolute;top:8px;right:8px;z-index:7;min-height:48px;padding:8px 14px;border-radius:10px;background:rgba(5,10,24,.72);color:#fff;border:1px solid rgba(255,255,255,.35);font-size:15px;font-weight:700;display:none}
+#playerWrap.fs-on #fsExitBtn{display:block}
+#playerWrap.fs-on #chatOverlay{top:64px}
+#fsZoomNote{position:absolute;top:64px;left:8px;max-width:min(560px,52%);z-index:7;background:rgba(5,10,24,.85);color:#ffd98a;border:1px solid rgba(255,217,138,.5);border-radius:10px;padding:8px 12px;font-size:14px}
 .histchip{display:inline-block;background:#2a3752;border-radius:999px;padding:4px 10px;margin:2px;cursor:pointer}
 .sendcard{background:#111827;border-radius:10px;padding:10px;margin:8px 0}
 /* v1.6.2 依裝置閱讀：觸控≥48px、字體行距、鍵盤留白、大螢幕限寬、橫向並排 */
@@ -7244,16 +7255,18 @@ input,select,textarea{scroll-margin-bottom:45vh;font-size:16px}
  <div class="card" id="playerCard">
   <div id="playerWrap"><div id="player" style="display:grid;place-items:center;height:100%" class="mut">尚未載入直播</div>
   <button id="subtitleToggleBtn" onclick="toggleSubtitleVisible()" aria-label="隱藏翻譯字幕">字幕：開</button>
+  <button id="fsExitBtn" onclick="togglePlayerFullscreen()" aria-label="退出全螢幕">✕ 退出全螢幕</button>
+  <div id="fsZoomNote" class="hidden" role="status"></div>
   <div id="chatOverlay" aria-label="全螢幕聊天疊加"></div>
   <div id="subtitle"><span id="subText">字幕會顯示在這裡</span></div></div>
   <div class="row stickybar" style="margin-top:8px"><button id="startBtn" style="flex:2" onclick="startTranslate()">開始翻譯</button>
   <button class="ghost" id="subtitleToggleBtn2" onclick="toggleSubtitleVisible()">字幕：開</button>
   <button class="ghost" onclick="stopTranslate()">停止</button></div>
   <div class="row" style="margin-top:8px">
-   <button class="ghost" onclick="togglePlayerFullscreen()">⛶ 全螢幕＋聊天疊加</button>
+   <button class="ghost" id="fsToggleBtn" onclick="togglePlayerFullscreen()">⛶ 全螢幕＋聊天疊加</button>
    <button class="ghost" id="overlayToggleBtn" onclick="toggleChatOverlay()">聊天疊加：關</button>
   </div>
-  <p class="mut">字幕開關在播放器左上角（本頁全螢幕也能切，偏好會記住）；隱藏只藏翻譯字幕，聊天不受影響。嵌入播放器（YouTube／Twitch／Bilibili）已停用播放器內全螢幕：用播放器內全螢幕時字幕與聊天疊加會被留在跨來源 iframe 外面看不到也切不了——請用上方本頁「全螢幕＋聊天疊加」按鈕，字幕開關與疊加都在全螢幕內。疊加層不擋播放器控制（點擊穿透），字幕會縮寬避開，退出全螢幕自動還原。</p>
+  <p class="mut">字幕開關在播放器左上角（本頁全螢幕也能切，偏好會記住）；隱藏只藏翻譯字幕，聊天不受影響。嵌入播放器（YouTube／Twitch／Bilibili）已停用播放器內全螢幕：用播放器內全螢幕時字幕與聊天疊加會被留在跨來源 iframe 外面看不到也切不了——請用上方本頁「全螢幕＋聊天疊加」按鈕，字幕開關與疊加都在全螢幕內。疊加層不擋播放器控制（點擊穿透），字幕會縮寬避開，退出全螢幕自動還原（右上角有退出按鈕，也可按 Esc）。瀏覽器若拒絕或逾時不進系統全螢幕，會自動改用頁內放大（畫面會明示不是系統全螢幕，播放不中斷、字幕與聊天疊加保留，按「退出放大」或 Esc 還原），不會卡住沒反應。</p>
   <div class="row" style="margin-top:10px">
    <div><label>目標語言</label><select id="targetLang"></select></div>
    <div><label>模式</label><select id="mode"><option value="fast">快速</option><option value="accurate">準確</option></select></div>
@@ -8603,16 +8616,107 @@ function updateOverlayVisibility(){
  document.getElementById('overlayToggleBtn').textContent='聊天疊加：'+(show?'開':'關');
  if(show)renderOverlay()}
 function toggleChatOverlay(){const el=document.getElementById('chatOverlayEnabled');
- el.value=el.value==='1'?'0':'1';chatUiSettingsChanged()}
-async function togglePlayerFullscreen(){
+ el.value=el.value==='1'?'0':'1';fsPrevOverlay=null;chatUiSettingsChanged()}
+/* v1.6.12 全螢幕防卡住（空間版同型問題查證後修正）：
+   - iframe 不給 fullscreen 是 v1.6.10 刻意設計（播放器內全螢幕會把字幕/聊天
+     疊加留在跨來源 iframe 外）；我方全螢幕對本頁 playerWrap 呼叫，不需要
+     iframe 的 fullscreen 權限，補上反而讓疊加消失，故不補。
+   - 同型問題在舊按鈕：裸 await requestFullscreen/exitFullscreen 無逾時、
+     無防連按、無進入驗證，拒絕只在頁面下方留字、全螢幕內無退出按鈕、
+     強制開啟聊天疊加後退出不還原。
+   - 修正：2.5 秒逾時、防連按、進入/退出驗證、webkit/moz 前綴（Edge/Chrome/
+     Firefox 標準 API 為主，舊版與 Safari 走前綴，無 Promise 時輪詢驗證）、
+     拒絕/逾時降級頁內放大（只加 CSS class、不移動或重載 iframe，播放不
+     中斷，字幕/聊天疊加保留，明示非系統全螢幕，可退出/Esc 還原）。 */
+let fsBusy=false,fsZoom=false,fsPrevOverlay=null;
+const FS_TIMEOUT_MS=2500;
+function fsElement(){return document.fullscreenElement||document.webkitFullscreenElement||document.mozFullScreenElement||null}
+function fsWithTimeout(p,ms){return Promise.race([Promise.resolve(p),
+ new Promise((_,rej)=>setTimeout(()=>rej(new Error('全螢幕要求逾時（'+(ms/1000)+' 秒未回應）')),ms))])}
+function fsWaitFor(cond,ms){return new Promise(res=>{const t0=Date.now();
+ const iv=setInterval(()=>{if(cond()||Date.now()-t0>=ms){clearInterval(iv);res(cond())}},50);
+ if(cond()){clearInterval(iv);res(true)}})}
+function fsRequest(wrap){
+ if(wrap.requestFullscreen)return wrap.requestFullscreen();
+ if(wrap.webkitRequestFullscreen)return wrap.webkitRequestFullscreen();
+ if(wrap.mozRequestFullScreen)return wrap.mozRequestFullScreen();
+ throw new Error('此瀏覽器不支援全螢幕 API')}
+function fsExit(){
+ if(document.exitFullscreen)return document.exitFullscreen();
+ if(document.webkitExitFullscreen)return document.webkitExitFullscreen();
+ if(document.mozCancelFullScreen)return document.mozCancelFullScreen();
+ throw new Error('此瀏覽器不支援退出全螢幕 API')}
+function fsRestoreOverlay(){
+ if(fsPrevOverlay===null)return;
+ const prev=fsPrevOverlay;fsPrevOverlay=null;
+ const el=document.getElementById('chatOverlayEnabled');
+ if(el.value!==prev){el.value=prev;chatUiSettingsChanged()}else updateOverlayVisibility()}
+function fsSyncUi(){
  const wrap=document.getElementById('playerWrap');
- if(document.fullscreenElement){await document.exitFullscreen();return}
- document.getElementById('chatOverlayEnabled').value='1';chatUiSettingsChanged();
- try{await wrap.requestFullscreen()}catch(e){
-  document.getElementById('embedNote').textContent='瀏覽器不允許全螢幕：'+e.message+'。聊天疊加仍可在播放區顯示。'}}
-document.addEventListener('fullscreenchange',()=>{
- // 退出全螢幕還原：疊加回到依開關顯示、字幕寬度由 overlay-on 控制
- updateOverlayVisibility()});
+ wrap.classList.toggle('fs-on',!!fsElement()||fsZoom);
+ const btn=document.getElementById('fsToggleBtn');
+ if(btn)btn.textContent=fsZoom?'退出放大':(fsElement()?'退出全螢幕':'⛶ 全螢幕＋聊天疊加');
+ const exitBtn=document.getElementById('fsExitBtn');
+ if(exitBtn)exitBtn.textContent=fsZoom?'✕ 退出放大':'✕ 退出全螢幕';
+ updateOverlayVisibility()}
+function fsEnterZoom(reason){
+ fsZoom=true;
+ document.getElementById('playerWrap').classList.add('page-zoom');
+ document.body.classList.add('fs-zoom-lock');
+ const note=document.getElementById('fsZoomNote');
+ note.textContent='瀏覽器未允許系統全螢幕（'+reason+'），已改用頁內放大——這不是系統全螢幕，瀏覽器工具列仍會顯示。播放不中斷，翻譯字幕與聊天疊加保留；按右上角「退出放大」或 Esc 還原。';
+ note.classList.remove('hidden');
+ fsSyncUi()}
+function fsExitZoom(){
+ fsZoom=false;
+ document.getElementById('playerWrap').classList.remove('page-zoom');
+ document.body.classList.remove('fs-zoom-lock');
+ document.getElementById('fsZoomNote').classList.add('hidden');
+ fsRestoreOverlay();fsSyncUi()}
+async function togglePlayerFullscreen(){
+ if(fsBusy)return; // 防連按：進入/退出進行中忽略重複點擊，避免競態卡死
+ fsBusy=true;
+ const wrap=document.getElementById('playerWrap');
+ const btns=['fsToggleBtn','fsExitBtn'].map(id=>document.getElementById(id)).filter(Boolean);
+ btns.forEach(b=>{b.disabled=true;b.setAttribute('aria-busy','true')});
+ try{
+  if(fsZoom){fsExitZoom();return}
+  if(fsElement()){
+   // 退出保護：逾時/拒絕不假裝已退出，驗證真的離開全螢幕才還原疊加開關
+   try{await fsWithTimeout(fsExit(),FS_TIMEOUT_MS)}catch(e){}
+   if(await fsWaitFor(()=>!fsElement(),500))fsRestoreOverlay();
+   else document.getElementById('embedNote').textContent='退出全螢幕未完成，請按 Esc 退出；播放與字幕不受影響。';
+   return}
+  if(fsPrevOverlay===null)fsPrevOverlay=document.getElementById('chatOverlayEnabled').value;
+  document.getElementById('chatOverlayEnabled').value='1';chatUiSettingsChanged();
+  try{
+   const r=fsRequest(wrap);
+   const hasPromise=!!(r&&typeof r.then==='function');
+   if(hasPromise)await fsWithTimeout(r,FS_TIMEOUT_MS);
+   // 進入驗證：以 fullscreenElement 實際狀態為準（前綴 API 無 Promise 靠輪詢）
+   if(!await fsWaitFor(()=>fsElement()===wrap,hasPromise?500:FS_TIMEOUT_MS))
+    throw new Error('瀏覽器未進入全螢幕');
+  }catch(e){
+   if(fsElement()!==wrap)fsEnterZoom(e&&e.message?e.message:String(e));
+  }
+ }finally{
+  fsBusy=false;
+  btns.forEach(b=>{b.disabled=false;b.removeAttribute('aria-busy')});
+  fsSyncUi()}}
+function fsOnChange(){
+ // 逾時降級頁內放大後系統全螢幕才進入：以系統全螢幕接管，收掉頁內放大
+ if(fsElement()&&fsZoom){
+  fsZoom=false;
+  document.getElementById('playerWrap').classList.remove('page-zoom');
+  document.body.classList.remove('fs-zoom-lock');
+  document.getElementById('fsZoomNote').classList.add('hidden')}
+ // 用 Esc/瀏覽器介面退出：還原進全螢幕前的聊天疊加開關
+ if(!fsElement()&&!fsZoom&&!fsBusy)fsRestoreOverlay();
+ fsSyncUi()}
+['fullscreenchange','webkitfullscreenchange','mozfullscreenchange'].forEach(ev=>
+ document.addEventListener(ev,fsOnChange));
+document.addEventListener('keydown',e=>{
+ if(e.key==='Escape'&&fsZoom&&!fsElement())fsExitZoom()});
 function renderChatStatus(c){if(!c)return;chatKind=c.chat_kind||'unknown';
  if(c.running!==undefined&&!c.running&&chatKind==='none')chatRunning=false;
  else if(c.running)chatRunning=true;
