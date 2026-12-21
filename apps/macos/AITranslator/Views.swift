@@ -5,7 +5,16 @@ import AVFoundation
 import Vision
 import UniformTypeIdentifiers
 
-// 愛翻譯 macOS v0.1.1 介面：四入口（影片 → 對話 → 語音 →
+// 愛翻譯 macOS v0.1.7 介面：四入口（影片 → 對話 → 語音 →
+// v0.1.7 播放器整理（鏡像 iOS v0.4.6）：字幕疊加不擋點擊
+// （allowsHitTesting false）＋底部留白約 48 避開播放器控制列；
+// 字幕浮動視窗預設位置上移；聊天鏡像 followingScroll＋
+// newWhileAway（捲動暫停、捲回底部自動恢復、回最新按鈕、
+// 重播 seek 重置）；新增「播放設定」面板（速度／音量僅
+// YouTube 嵌入可送指令、其餘明示不支援；我方字幕開關、官方
+// CC 引導、畫質自動降檔白話說明與官方頁面入口、全螢幕／翻面／
+// 浮動視窗集中）；首屏減雜（長說明與診斷收合、控制列分兩列
+// 不擠壓、引擎狀態一行，功能不刪）。
 // 畫面/截圖/文字）＋設定，順序與其他版一致。核心邏輯重用自 iOS 版
 // 複製的 BilibiliCore／ChatCore／SearchAuthCore／BilibiliService／
 // Services；本檔為 macOS 原生介面（側邊欄、NSViewRepresentable 播放器、
@@ -16,7 +25,7 @@ import UniformTypeIdentifiers
 // 不用捲到「關於」才看得到。
  var appVersionText: String {
     let v = Bundle.main.infoDictionary?[
-        "CFBundleShortVersionString"] as? String ?? "0.1.6"
+        "CFBundleShortVersionString"] as? String ?? "0.1.7"
     return "愛翻譯 macOS v\(v)（ad-hoc 簽章、未公證）"
 }
 
@@ -104,6 +113,29 @@ final class PlayerBridge {
         }
         return nil
     }
+
+    // 播放設定（v0.1.7）：YouTube 嵌入以 IFrame postMessage
+    // 指令控制速度／音量／靜音；指令送出不等於播放器一定
+    // 接受，介面明示。Twitch／Bilibili 不送指令、不假裝可調。
+    func sendYouTubeCommand(_ funcName: String, argsJS: String) {
+        guard let webView else { return }
+        let js = "(function(){var f=document.getElementById('yt');"
+            + "if(f&&f.contentWindow)f.contentWindow.postMessage("
+            + "JSON.stringify({event:'command',func:'" + funcName
+            + "',args:[" + argsJS + "]}),'*');})()"
+        webView.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    // 讀嵌入播放器回報的速度／音量／畫質；讀不到回空字串，
+    // 介面明示未回報、不假造畫質。
+    func playbackInfoText() async -> String {
+        guard let webView else { return "" }
+        let result = try? await webView.evaluateJavaScript(
+            "(function(){var y=window.__ailiveYt;"
+            + "return y?JSON.stringify({rate:y.rate,vol:y.vol,"
+            + "muted:y.muted,quality:y.quality}):'';})()")
+        return result as? String ?? ""
+    }
 }
 
 struct WebEmbedView: NSViewRepresentable {
@@ -165,13 +197,19 @@ func embedHTML(youtubeId: String?, twitchChannel: String?,
         return nil
     }
     let script = """
-    window.__ailiveYt={state:-99,time:-1,dur:0};
+    window.__ailiveYt={state:-99,time:-1,dur:0,rate:1,vol:-1,muted:false,quality:''};
     window.addEventListener('message',function(e){try{
     var d=typeof e.data==='string'?JSON.parse(e.data):e.data;
     if(d&&d.event==='infoDelivery'&&d.info){var y=window.__ailiveYt;
     if(typeof d.info.playerState==='number')y.state=d.info.playerState;
     if(typeof d.info.duration==='number')y.dur=d.info.duration;
-    if(typeof d.info.currentTime==='number')y.time=d.info.currentTime;}}catch(err){}});
+    if(typeof d.info.currentTime==='number')y.time=d.info.currentTime;
+    if(typeof d.info.playbackRate==='number')y.rate=d.info.playbackRate;
+    if(typeof d.info.volume==='number')y.vol=d.info.volume;
+    if(typeof d.info.muted==='boolean')y.muted=d.info.muted;
+    if(typeof d.info.playbackQuality==='string')y.quality=d.info.playbackQuality;}
+    if(d&&d.event==='onPlaybackQualityChange'&&typeof d.info==='string')
+    window.__ailiveYt.quality=d.info;}catch(err){}});
     setInterval(function(){var f=document.getElementById('yt');
     if(f&&f.contentWindow)f.contentWindow.postMessage(
     JSON.stringify({event:'listening',id:1}),'*');},2000);
@@ -207,6 +245,10 @@ final class ChatViewModel: ObservableObject {
     @Published var paused: Bool = false {
         didSet { connection.setReplayPaused(paused) }
     }
+    // 聊天捲動跟隨（v0.1.7 鏡像 iOS）：捲離底部暫停、新訊息
+    // 計數、捲回底部或按「回最新」恢復；重播 seek 重置。
+    @Published var followingScroll: Bool = true
+    @Published var newWhileAway: Int = 0
     private var translationCache: [String: String] = [:]
 
     private let settings: SettingsStore
@@ -244,6 +286,9 @@ final class ChatViewModel: ObservableObject {
                 guard let self = self else { return }
                 self.messages = []
                 self.seenKeys = [:]
+                // 重播 seek 重置跟隨（v0.1.7）
+                self.followingScroll = true
+                self.newWhileAway = 0
                 for m in msgs { self.ingest(m) }
             }
         }
@@ -263,6 +308,8 @@ final class ChatViewModel: ObservableObject {
         stop()
         messages = []
         paused = false
+        followingScroll = true
+        newWhileAway = 0
         replayLoadedCount = 0
         replayExhausted = false
         connection.startYouTube(videoId: videoId,
@@ -272,12 +319,16 @@ final class ChatViewModel: ObservableObject {
     func startTwitch(channel: String) {
         stop()
         messages = []
+        followingScroll = true
+        newWhileAway = 0
         connection.startTwitch(channel: channel)
     }
 
     func startBilibili(roomId: Int64) {
         stop()
         messages = []
+        followingScroll = true
+        newWhileAway = 0
         kind = .bilibili
         kindLabel = ChatKind.bilibili.label
         danmaku.start(roomId: roomId)
@@ -309,6 +360,7 @@ final class ChatViewModel: ObservableObject {
             author: msg.author, original: msg.text, badge: msg.badge)
         messages.append(display)
         if messages.count > 200 { messages.removeFirst(messages.count - 200) }
+        if !followingScroll { newWhileAway += 1 }
         guard settings.hasBackend,
               !LiveChatCore.isTargetLang(detected, settings.targetLang)
         else { return }
@@ -404,6 +456,13 @@ struct VideoView: View {
     @State private var loadedYtId: String? = nil
     @State private var subtitleSeq: Int = 0
     @State private var overlayPanelOn: Bool = false
+    // 播放設定面板（v0.1.7）
+    @State private var showPlaybackSettings: Bool = false
+    @State private var playbackRate: Double = 1.0
+    @State private var playbackVolume: Double = 100
+    @State private var playbackMuted: Bool = false
+    @State private var playbackQualityText: String = ""
+    @State private var playbackPanelStatus: String = ""
     @ObservedObject private var latency = TranslationDiagnostics.shared
     private let bridge = PlayerBridge()
     private let overlayPanel = SubtitleOverlayPanel()
@@ -456,7 +515,10 @@ struct VideoView: View {
                         .padding(.horizontal, 14).padding(.vertical, 8)
                         .background(Color.black.opacity(0.65))
                         .cornerRadius(8)
-                        .padding(.bottom, 12)
+                        // 底部留白約 48 避開播放器控制列，且
+                        // 不擋點擊（v0.1.7）
+                        .padding(.bottom, 48)
+                        .allowsHitTesting(false)
                     }
                 }
                 .aspectRatio(16 / 9, contentMode: .fit)
@@ -467,6 +529,8 @@ struct VideoView: View {
                 .scaleEffect(
                     x: effectiveFlip == .mirrorHorizontal
                         ? -1 : 1, y: 1)
+                // 控制列分兩列（v0.1.7 減雜）：按鈕大小一致、
+                // 不擠壓文字；主要控制在第二列。
                 HStack(spacing: 10) {
                     LanguagePicker(title: "來源語言", code: $sourceLang)
                     LanguagePicker(title: "目標語言",
@@ -486,6 +550,14 @@ struct VideoView: View {
                         set: { settings.biliDanmaku = $0
                                refreshBiliEmbed() }))
                         .toggleStyle(.checkbox)
+                    Spacer()
+                }
+                HStack(spacing: 10) {
+                    Button("播放設定") {
+                        showPlaybackSettings = true
+                        refreshPlaybackInfo()
+                    }
+                    .help("速度、音量、字幕、官方 CC、畫質、全螢幕與翻面")
                     Button(overlayPanelOn
                            ? "關閉字幕浮動視窗" : "字幕浮動視窗") {
                         overlayPanelOn.toggle()
@@ -605,11 +677,20 @@ struct VideoView: View {
                 }
                 Text(systemAudio.statusText).font(.footnote)
                     .foregroundColor(.secondary)
-                if !systemAudio.segmentDiagnostic.isEmpty {
-                    Text(systemAudio.segmentDiagnostic).font(.caption).foregroundColor(.secondary)
+                    .lineLimit(2)
+                // 診斷收合（v0.1.7 減雜）：詳細進展開區
+                DisclosureGroup("診斷（延遲／分段）") {
+                    VStack(alignment: .leading, spacing: 4) {
+                        if !systemAudio.segmentDiagnostic.isEmpty {
+                            Text(systemAudio.segmentDiagnostic)
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                        Text(latency.summary).font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                Text(latency.summary).font(.caption)
-                    .foregroundColor(.secondary)
                 if !systemAudio.transcript.isEmpty {
                     Text("辨識中：\(systemAudio.transcript)")
                         .font(.footnote).lineLimit(2)
@@ -621,8 +702,15 @@ struct VideoView: View {
                         NSWorkspace.shared.open(url)
                     }
                 }
-                BoundaryNote(text: PipelineCopy.twoStepNote(settings.backendType) + PipelineCopy.textOnlyPathsNote + "影片沒有官方字幕時，雲端翻譯無法辨識語音：下一步是啟動系統音訊字幕（ScreenCaptureKit 擷取播放聲音 → ① Apple Speech 辨識 → ② 翻譯；需螢幕錄製權限），或改看官方字幕／聊天翻譯。")
-                BoundaryNote(text: "字幕來源：系統音訊擷取（ScreenCaptureKit，需螢幕錄製權限）＋Apple Speech 本機辨識、播放器內官方字幕（CC）、聊天／彈幕翻譯。Bilibili 官方字幕軌匿名多半需主站登入才回傳，App 如實明示、不要求貼 Cookie。會員／地區／付費限制不繞過；播放器全螢幕由系統接管時請用字幕浮動視窗或視窗全螢幕保留疊加。macOS 版不能直接連 Muse。")
+                // 長說明收合（v0.1.7 減雜）：首屏只留播放器＋
+                // 字幕＋主要控制，說明需要時展開。
+                DisclosureGroup("播放與字幕說明") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        BoundaryNote(text: PipelineCopy.twoStepNote(settings.backendType) + PipelineCopy.textOnlyPathsNote + "影片沒有官方字幕時，雲端翻譯無法辨識語音：下一步是啟動系統音訊字幕（ScreenCaptureKit 擷取播放聲音 → ① Apple Speech 辨識 → ② 翻譯；需螢幕錄製權限），或改看官方字幕／聊天翻譯。")
+                        BoundaryNote(text: "字幕來源：系統音訊擷取（ScreenCaptureKit，需螢幕錄製權限）＋Apple Speech 本機辨識、播放器內官方字幕（CC）、聊天／彈幕翻譯。Bilibili 官方字幕軌匿名多半需主站登入才回傳，App 如實明示、不要求貼 Cookie。會員／地區／付費限制不繞過；播放器全螢幕由系統接管時請用字幕浮動視窗或視窗全螢幕保留疊加。macOS 版不能直接連 Muse。")
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
                 SearchSection(onPick: { url in
                     linkText = url
                     loadLink(url)
@@ -678,6 +766,7 @@ struct VideoView: View {
                         .font(.caption).foregroundColor(.secondary)
                 }
                 ScrollViewReader { proxy in
+                    ZStack(alignment: .bottomTrailing) {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 8) {
                             ForEach(chat.messages) { msg in
@@ -699,14 +788,46 @@ struct VideoView: View {
                                     }
                                 }
                                 .id(msg.id)
+                                // 捲回底部（最後一則重新可見）自動
+                                // 恢復跟隨；捲離底部暫停（v0.1.7
+                                // 鏡像 iOS，只認目前最後一則，
+                                // 重播 seek 換批不誤觸）
+                                .onAppear {
+                                    if msg.id
+                                        == chat.messages.last?.id {
+                                        chat.followingScroll = true
+                                        chat.newWhileAway = 0
+                                    }
+                                }
+                                .onDisappear {
+                                    if msg.id
+                                        == chat.messages.last?.id
+                                        && !chat.messages.isEmpty {
+                                        chat.followingScroll = false
+                                    }
+                                }
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .onChange(of: chat.messages.count) { _ in
-                        if let last = chat.messages.last {
+                        if chat.followingScroll,
+                           let last = chat.messages.last {
                             proxy.scrollTo(last.id, anchor: .bottom)
                         }
+                    }
+                    if !chat.followingScroll {
+                        Button("↓ 回最新\(chat.newWhileAway > 0 ? "（\(chat.newWhileAway) 則新訊息）" : "")") {
+                            chat.followingScroll = true
+                            chat.newWhileAway = 0
+                            if let last = chat.messages.last {
+                                proxy.scrollTo(last.id,
+                                               anchor: .bottom)
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .padding(8)
+                    }
                     }
                 }
                 Divider()
@@ -804,6 +925,9 @@ struct VideoView: View {
             overlayPanelOn = false
             flipApplied = false  // 退出還原，方向仍記住
         }
+        .sheet(isPresented: $showPlaybackSettings) {
+            playbackSettingsPanel
+        }
         .sheet(item: Binding(
             get: { showLoginWizard.map {
                 LoginWizardItem(id: $0) } },
@@ -813,6 +937,185 @@ struct VideoView: View {
                 .environmentObject(auth)
                 .frame(width: 560, height: 640)
         }
+    }
+
+
+    // ---------- 播放設定面板（v0.1.7，鏡像 iOS v0.4.6） ----------
+    // 集中速度／音量／我方字幕／官方 CC 引導／畫質／全螢幕／
+    // 翻面／浮動視窗。能控制才給控制：YouTube 嵌入送 IFrame
+    // 指令；Twitch／Bilibili 明示不支援程式控制。
+    private var officialPlaybackURL: URL? {
+        if let id = loadedYtId {
+            return URL(string: "https://www.youtube.com/watch?v=" + id)
+        }
+        if let ch = loadedTwitchChannel {
+            return URL(string: "https://www.twitch.tv/" + ch)
+        }
+        if let biliOpenURL {
+            return URL(string: biliOpenURL)
+        }
+        return nil
+    }
+
+    private func refreshPlaybackInfo() {
+        playbackPanelStatus = ""
+        guard loadedYtId != nil else {
+            playbackQualityText = ""
+            return
+        }
+        Task {
+            let text = await bridge.playbackInfoText()
+            guard let data = text.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(
+                    with: data) as? [String: Any] else { return }
+            if let rate = obj["rate"] as? Double, rate > 0 {
+                playbackRate = rate
+            }
+            if let vol = obj["vol"] as? Double, vol >= 0 {
+                playbackVolume = vol
+            }
+            if let muted = obj["muted"] as? Bool {
+                playbackMuted = muted
+            }
+            if let q = obj["quality"] as? String, !q.isEmpty {
+                playbackQualityText = Self.qualityLabel(q)
+            }
+        }
+    }
+
+    static func qualityLabel(_ raw: String) -> String {
+        switch raw {
+        case "hd2160": return "2160p（4K）"
+        case "hd1440": return "1440p"
+        case "hd1080": return "1080p"
+        case "hd720": return "720p"
+        case "large": return "480p"
+        case "medium": return "360p"
+        case "small": return "240p"
+        case "tiny": return "144p"
+        case "auto": return "自動"
+        default: return raw
+        }
+    }
+
+    private var playbackSettingsPanel: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("播放設定").font(.headline)
+                Spacer()
+                Button("完成") { showPlaybackSettings = false }
+                    .keyboardShortcut(.defaultAction)
+            }
+            .padding(12)
+            Form {
+                Section("字幕") {
+                    Toggle("我方翻譯字幕（字幕：開/關）",
+                           isOn: $settings.subtitleVisible)
+                    BoundaryNote(text: "官方字幕（CC）App 無法代切：請點播放器畫面，在播放器自己的控制列按 CC 開關；Bilibili 官方字幕軌多半需主站登入，App 如實明示。")
+                    if let url = officialPlaybackURL {
+                        Button("開啟官方頁面（調 CC／畫質）") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                }
+                Section("播放速度與音量") {
+                    if loadedYtId != nil {
+                        Picker("播放速度", selection: Binding(
+                            get: { playbackRate },
+                            set: { rate in
+                                playbackRate = rate
+                                bridge.sendYouTubeCommand(
+                                    "setPlaybackRate",
+                                    argsJS: String(rate))
+                                playbackPanelStatus =
+                                    "已送出速度指令；直播或播放器不支援時可能不生效，以播放器顯示為準。"
+                            })) {
+                            ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0],
+                                    id: \.self) { rate in
+                                Text(rate == 1.0 ? "正常（1×）"
+                                     : "\(rate, specifier: "%.2g")×")
+                                    .tag(rate)
+                            }
+                        }
+                        HStack {
+                            Text("音量")
+                            Slider(value: Binding(
+                                get: { playbackVolume },
+                                set: { vol in
+                                    playbackVolume = vol
+                                    bridge.sendYouTubeCommand(
+                                        "setVolume",
+                                        argsJS: String(Int(vol)))
+                                }), in: 0...100, step: 5)
+                            Text("\(Int(playbackVolume))")
+                                .font(.caption)
+                                .frame(width: 36, alignment: .trailing)
+                        }
+                        Toggle("靜音", isOn: Binding(
+                            get: { playbackMuted },
+                            set: { muted in
+                                playbackMuted = muted
+                                bridge.sendYouTubeCommand(
+                                    muted ? "mute" : "unMute",
+                                    argsJS: "")
+                            }))
+                        if !playbackPanelStatus.isEmpty {
+                            BoundaryNote(text: playbackPanelStatus)
+                        }
+                    } else if embed != nil {
+                        BoundaryNote(text: "目前平台（Twitch／Bilibili）嵌入播放器不支援 App 程式控制速度／音量，請點播放器畫面用它自己的控制列調整；App 不假裝能調。")
+                    } else {
+                        BoundaryNote(text: "先載入影片／直播，速度與音量控制才會依平台顯示。")
+                    }
+                }
+                Section("畫質") {
+                    if !playbackQualityText.isEmpty {
+                        Text("目前畫質（播放器回報）：\(playbackQualityText)")
+                    } else {
+                        Text("目前畫質：嵌入播放器未回報，無法顯示（不假造）。")
+                            .foregroundColor(.secondary)
+                    }
+                    BoundaryNote(text: "播放到一半畫質突然變差，多半是自動畫質依即時網速降檔（網路變慢先降畫質保播放不中斷），不是影片壞掉。可點播放器畫面的齒輪手動選較高畫質，但嵌入播放器的選項有限；程式無法強制鎖定畫質（指定畫質 API 已棄用）。要穩定高畫質，請開官方 App／官方頁面觀看，並確認網路速度。")
+                    if let url = officialPlaybackURL {
+                        Button("開啟官方頁面調畫質") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                }
+                Section("畫面") {
+                    HStack(spacing: 10) {
+                        Button("視窗全螢幕") {
+                            showPlaybackSettings = false
+                            NSApp.keyWindow?.toggleFullScreen(nil)
+                        }
+                        Button("翻面：\(effectiveFlip.label)") {
+                            settings.cycleFlipMode()
+                            flipApplied = true
+                            if overlayPanelOn {
+                                overlayPanel.applyFlip(
+                                    settings.flipMode)
+                            }
+                        }
+                        Button(overlayPanelOn
+                               ? "關閉字幕浮動視窗"
+                               : "字幕浮動視窗") {
+                            overlayPanelOn.toggle()
+                            if overlayPanelOn {
+                                overlayPanel.show(
+                                    original: subtitleOriginal,
+                                    translated: subtitleLine,
+                                    flip: effectiveFlip)
+                            } else {
+                                overlayPanel.hide()
+                            }
+                        }
+                    }
+                    BoundaryNote(text: "視窗全螢幕保留字幕疊加；播放器自己的全螢幕由系統接管、App 疊不了字幕，請改用字幕浮動視窗（預設位置已上移避開控制列，可拖動）。")
+                }
+            }
+            .formStyle(.grouped)
+        }
+        .frame(width: 540, height: 660)
     }
 
     // 每秒讀播放器進度供聊天重播跟隨／seek 對齊（先前 macOS
@@ -1288,8 +1591,10 @@ final class SubtitleOverlayPanel {
             p.contentView = bg
             if let screen = NSScreen.main {
                 let f = screen.visibleFrame
+                // 預設位置上移（v0.1.7）：避開底部 Dock／
+                // 播放器控制列，仍可拖動到想要的位置。
                 p.setFrameOrigin(NSPoint(
-                    x: f.midX - 320, y: f.minY + 48))
+                    x: f.midX - 320, y: f.minY + 140))
             }
             panel = p
         }
@@ -1937,7 +2242,7 @@ struct SettingsView: View {
                 LoginSectionView()
             }
             Section("關於") {
-                Text("愛翻譯（AI 翻譯）macOS v0.1.6（一鍵本地模型自我測試：已知答案日文＋中文測試音本機合成、Apple Speech 實際引擎明示、辨識對照預期、目前翻譯引擎翻繁中、逐步狀態耗時與明確判定、未設定翻譯不誤判、可取消不需麥克風；全螢幕翻面：播放器與字幕浮動視窗翻面按鈕、內容區 180°／左右鏡像等效切換、字幕跟著翻不重載、記住方向退出還原；影片留言：YouTube／Bilibili 留言讀取＋翻譯、作者時間按讚置頂、原文譯文切換、熱門最新、載入更多、回覆串展開、批次快取去重、無後端只顯示原文、Twitch 明示不適用；登入入口盤點修正：逐步引導精靈入口、未填 Client ID 按登入白話說明並開引導、登入狀態與登出、取消與忙碌狀態、聊天登入發言送出與複製開啟官方頁面、Bilibili QR 掃碼登入（Keychain、只送 bilibili.com、非官方文件端點、真帳號待實測）。沿用 v0.1.5 雲端翻譯設定一致性修正：B站 AI 翻譯卡片啟用/停用＋目前引擎顯示、範本套用讀回驗證失敗明示、瀏覽器身分標頭與 412 白話退回、全中文 prompt＋簡體/粵語把關與台灣用語後處理、供應商範本、模型清單與連線分項測試、影片頁引擎列與切換、版號可見。沿用 v0.1.4 問題盤點修正：聊天重播跟隨接上播放進度＋模式切換、番劇選集／分 P 選單、字幕浮動視窗全螢幕疊加、Bilibili 登入導向攔截＋提示卡、Google 用戶端類型說明與登入錯誤／Twitch 代碼顯示、翻譯延遲診斷與譯文快取、系統音訊狀態恢復與辨識分段重啟。沿用 v0.1.3 修正 Bilibili 播放錯誤與幻覺字幕：播放前查狀態、禁止轉載／刪除等明示＋「在 Bilibili 開啟」備援、不載錯誤頁；無聲不送辨識、低信心幻覺丟棄。沿用 v0.1.2 修正雲端翻譯下載提示）")
+                Text("愛翻譯（AI 翻譯）macOS v0.1.7（播放器整理：字幕疊加不擋點擊＋底部留白約 48、字幕浮動視窗預設上移、聊天捲動跟隨鏡像 iOS（暫停／回最新／捲回底部恢復／重播 seek 重置）、新增「播放設定」面板（YouTube 速度／音量／靜音指令、Twitch／Bilibili 明示不支援程式控制、我方字幕開關、官方 CC 引導、畫質自動依網速降檔白話說明與官方頁面入口、讀不到目前畫質不假造、全螢幕／翻面／浮動視窗集中）、首屏減雜（長說明與診斷收合、控制列分兩列）。沿用 v0.1.6：一鍵本地模型自我測試：已知答案日文＋中文測試音本機合成、Apple Speech 實際引擎明示、辨識對照預期、目前翻譯引擎翻繁中、逐步狀態耗時與明確判定、未設定翻譯不誤判、可取消不需麥克風；全螢幕翻面：播放器與字幕浮動視窗翻面按鈕、內容區 180°／左右鏡像等效切換、字幕跟著翻不重載、記住方向退出還原；影片留言：YouTube／Bilibili 留言讀取＋翻譯、作者時間按讚置頂、原文譯文切換、熱門最新、載入更多、回覆串展開、批次快取去重、無後端只顯示原文、Twitch 明示不適用；登入入口盤點修正：逐步引導精靈入口、未填 Client ID 按登入白話說明並開引導、登入狀態與登出、取消與忙碌狀態、聊天登入發言送出與複製開啟官方頁面、Bilibili QR 掃碼登入（Keychain、只送 bilibili.com、非官方文件端點、真帳號待實測）。沿用 v0.1.5 雲端翻譯設定一致性修正：B站 AI 翻譯卡片啟用/停用＋目前引擎顯示、範本套用讀回驗證失敗明示、瀏覽器身分標頭與 412 白話退回、全中文 prompt＋簡體/粵語把關與台灣用語後處理、供應商範本、模型清單與連線分項測試、影片頁引擎列與切換、版號可見。沿用 v0.1.4 問題盤點修正：聊天重播跟隨接上播放進度＋模式切換、番劇選集／分 P 選單、字幕浮動視窗全螢幕疊加、Bilibili 登入導向攔截＋提示卡、Google 用戶端類型說明與登入錯誤／Twitch 代碼顯示、翻譯延遲診斷與譯文快取、系統音訊狀態恢復與辨識分段重啟。沿用 v0.1.3 修正 Bilibili 播放錯誤與幻覺字幕：播放前查狀態、禁止轉載／刪除等明示＋「在 Bilibili 開啟」備援、不載錯誤頁；無聲不送辨識、低信心幻覺丟棄。沿用 v0.1.2 修正雲端翻譯下載提示）")
                 BoundaryNote(text: "macOS 版不能直接連 Muse。系統音訊字幕需螢幕錄製權限；ad-hoc 簽章未公證，更新後權限可能需重新授權。金鑰只存 Keychain、遮罩顯示、不進匯出。")
             }
         }
