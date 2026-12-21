@@ -10,7 +10,7 @@ permissions:
   contents: write
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-15-intel  # arm64 runner 容量不足即時失敗（無 runner 指派），改 Intel pool；universal 仍 ARCHS=arm64+x86_64
     timeout-minutes: 30
     defaults:
       run:
@@ -163,4 +163,4 @@ jobs:
             - 邊界：macOS 版不能直接連 Muse；Bilibili 官方字幕軌匿名多半需主站登入（不要求貼 Cookie）；會員／地區／付費限制不繞過；播放器全螢幕由系統接管時無法疊加翻譯字幕。
 
             ## 驗證狀態
-            CI（macos-15 runner）單元測試＋universal 架構檢查（lipo）＋ad-hoc 簽章驗證＋DMG verify 通過。**未真機實測**（開發者無 Mac）：播放／搜尋／聊天、ScreenCaptureKit 系統音訊、麥克風、截圖 OCR、Gatekeeper 開啟流程待 Mac 使用者驗證。
+            CI（macos-15-intel runner，arm64 容量不足改 Intel pool）單元測試＋universal 架構檢查（lipo）＋ad-hoc 簽章驗證＋DMG verify 通過。**未真機實測**（開發者無 Mac）：播放／搜尋／聊天、ScreenCaptureKit 系統音訊、麥克風、截圖 OCR、Gatekeeper 開啟流程待 Mac 使用者驗證。
