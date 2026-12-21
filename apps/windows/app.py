@@ -14,9 +14,15 @@ from pathlib import Path
 BASE = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("AILT_DATA_DIR", BASE / "data"))
 TOOLS = BASE / "tools"
-VERSION = "1.6.10"
+VERSION = "1.6.11"
 SETTINGS_VERSION = 6
 CHANGELOG = [
+    {"version": "1.6.11", "date": "2026-12-21",
+     "items": ["B站 AI 翻譯設定入口直觀化：設定頁「② 文字翻譯」最上方直接顯示「B站 AI 翻譯（Index-Translate，免費免金鑰）」卡片（啟用/停用＋目前引擎狀態＋文字/圖片送 Bilibili 明示）；影片頁播放器附近顯示目前翻譯引擎與啟用/停用/設定入口；版號在設定頁與頁首可見",
+               "範本套用改走後端原子套用＋寫入後讀回驗證：供應商範本（Ollama/LM Studio/OpenAI 相容/OpenRouter/B站 AI 翻譯/自訂）套用失敗會明示並還原下拉，不再看起來已設定實際用舊引擎；一般設定儲存也回報讀回驗證結果。啟用 B站 AI 翻譯會設為主要翻譯引擎（既有供應商作備援），停用退回既有引擎並明示；供應商標籤與端點不一致時不再冒充 Index-Translate",
+               "Index-Translate 請求統一帶瀏覽器 UA＋Referer/Origin（聊天/精修/搜尋/聊天彈幕/圖文/模型清單/連線測試/插件代理全路徑）；HTTP 412 白話明示為 Bilibili 流量管制/限流、不無限重試、退回既有引擎不卡管線",
+               "繁體把關加強：prompt 全中文明示繁體中文（台灣）且不用粵語書面語；簡體＋粵語殘留偵測重試，仍粵語則退回備援引擎；台灣詞彙後處理補「實時→即時、視頻→影片、軟件→軟體、網絡→網路」等繁體字形的大陸用語",
+               "AI 雲端翻譯設定全面檢查修正：端點貼上完整 /chat/completions 或 /models 路徑、漏填 https:// 會自動校正；切換範本時舊範本建議模型不殘留到新供應商；連線測試模型不在清單時明示「位址可連通但模型未確認」不假裝成功；有效設定顯示與實際主要/備援引擎一致"]},
     {"version": "1.6.10", "date": "2026-12-21",
      "items": ["全螢幕整合：嵌入播放器（YouTube/Twitch/Bilibili iframe）不再給 allowfullscreen、HLS 影片 controlslist=nofullscreen，避免用播放器內全螢幕時翻譯字幕與聊天疊加被留在跨來源 iframe 外看不到也切不了；改用本頁「全螢幕＋聊天疊加」按鈕，字幕開關、字幕與聊天疊加都在全螢幕內，退出自動還原",
                "Bilibili 嵌入登入提示明示：官方嵌入播放器可能跳出登入提示，可關閉提示繼續匿名播放（畫質與官方字幕軌可能受限）；本程式不代登入、不讀 Cookie，要登入請按「在 Bilibili 開啟」到官方頁自行登入，字幕改走公開音訊辨識或匿名可得的官方軌",
@@ -124,6 +130,9 @@ DEFAULTS = {
     # v1.6.7 三項精修：雙軌精修（只在已啟用 Index-Translate 範本時送出）、
     # 搜尋結果翻譯、發言草稿語氣
     "refine_enabled": True,
+    # v1.6.11 B站 AI 翻譯啟用旗標：停用時保留端點/模型供再啟用，
+    # 但不送出、不冒充已啟用；舊設定由 _migrate_legacy 依端點推定。
+    "index_translate_enabled": False,
     "search_translate_enabled": True,
     "search_translate_original": False,
     "chat_send_tone": "casual",  # polite 禮貌 / casual 口語 / fan 粉絲聊天
@@ -157,7 +166,7 @@ PROVIDER_TEMPLATES = {
                    "note": "雲端服務：文字/圖片會送到 OpenRouter 與其後端供應商，可能依用量收費。"
                            "模型名稱格式通常是「供應商/模型」，可按「取得模型清單」挑選或手填；"
                            "視覺 OCR 要選支援圖片輸入的模型。語音辨識不保證支援，STT 建議用本地引擎。"},
-    "bilibili-index": {"label": "Bilibili Index-Translate（免費公開 API，免申請）",
+    "bilibili-index": {"label": "B站 AI 翻譯（Index-Translate，免費免金鑰）",
                "endpoint": "https://index-translate.bilibili.com/v1",
                "key_required": False, "local": False,
                "suggest": {"cloud_translate_model": "Index-Translate-35B-A3B",
@@ -203,7 +212,7 @@ def target_lang_rule(target_lang):
     """所有翻譯路徑共用：zh-TW 明示繁體中文（台灣）禁止簡體。"""
     if target_lang == "zh-TW":
         return ("繁體中文（台灣）——使用台灣慣用詞彙與標點，"
-                "不要使用簡體字或中國大陸用語")
+                "不要使用簡體字、中國大陸用語或粵語書面語")
     if target_lang == "zh-CN":
         return "简体中文"
     return LANGS.get(target_lang, target_lang or "繁體中文（台灣）")
@@ -633,7 +642,10 @@ def maybe_traditional(text, target_lang):
 
 # v1.6.8 簡轉繁擴充（自建對照表，非 OpenCC 資料檔；OpenCC 為 Apache-2.0，
 # 本版不內嵌其字典以維持零依賴小體積，改擴充既有共用表＋殘留偵測重試）。
-_S2T_PHRASES += [('头发', '頭髮'), ('复制', '複製'), ('粘贴', '貼上'), ('剪切', '剪下'), ('撤销', '復原'), ('文件夹', '資料夾'), ('浏览器', '瀏覽器'), ('应用程序', '應用程式'), ('操作系统', '作業系統'), ('人工智能', '人工智慧'), ('机器学习', '機器學習'), ('深度学习', '深度學習'), ('云端', '雲端'), ('在线', '線上'), ('离线', '離線'), ('实时', '即時'), ('弹幕', '彈幕'), ('粉丝', '粉絲'), ('点赞', '按讚'), ('转发', '轉發'), ('下载', '下載'), ('上传', '上傳'), ('链接', '連結'), ('网址', '網址'), ('网页', '網頁'), ('网站', '網站'), ('注册', '註冊'), ('验证码', '驗證碼'), ('显卡', '顯示卡'), ('主板', '主機板'), ('固态硬盘', '固態硬碟'), ('移动硬盘', '行動硬碟'), ('摄像头', '攝影機'), ('麦克风', '麥克風'), ('耳机', '耳機'), ('扬声器', '喇叭'), ('打印机', '印表機'), ('复印', '影印'), ('扫描', '掃描'), ('充电宝', '行動電源'), ('充电器', '充電器'), ('数据线', '傳輸線'), ('信号', '訊號'), ('直播间', '直播間'), ('观众', '觀眾'), ('翻译', '翻譯'), ('识别', '辨識'), ('语音', '語音'), ('录音', '錄音'), ('录像', '錄影'), ('截图', '截圖'), ('画质', '畫質'), ('音质', '音質'), ('延迟', '延遲'), ('卡顿', '卡頓'), ('流畅', '流暢'), ('选项', '選項'), ('菜单', '選單'), ('按钮', '按鈕'), ('键盘', '鍵盤'), ('触摸', '觸控'), ('滑动', '滑動'), ('滚动', '捲動'), ('点击', '點擊'), ('双击', '雙擊'), ('长按', '長按'), ('确认', '確認'), ('保存', '儲存'), ('删除', '刪除'), ('添加', '新增'), ('编辑', '編輯'), ('搜索', '搜尋'), ('查找', '尋找'), ('筛选', '篩選'), ('导入', '匯入'), ('导出', '匯出'), ('打开', '開啟'), ('关闭', '關閉'), ('启动', '啟動'), ('暂停', '暫停'), ('失败', '失敗'), ('错误', '錯誤'), ('消息', '訊息'), ('状态', '狀態'), ('进度', '進度'), ('连接', '連線'), ('断开', '中斷'), ('宽带', '寬頻'), ('账单', '帳單'), ('支付', '付款'), ('余额', '餘額'), ('优惠券', '優惠券'), ('积分', '點數'), ('等级', '等級'), ('会员', '會員'), ('权限', '權限'), ('访问', '存取'), ('拒绝', '拒絕'), ('允许', '允許'), ('隐私', '隱私'), ('验证', '驗證'), ('绑定', '綁定'), ('解绑', '解除綁定'), ('身份证', '身分證'), ('护照', '護照'), ('签证', '簽證'), ('机票', '機票'), ('酒店', '飯店'), ('餐厅', '餐廳'), ('外卖', '外送'), ('快递', '快遞'), ('邮编', '郵遞區號'), ('地铁', '捷運'), ('公交', '公車'), ('出租车', '計程車'), ('飞机', '飛機'), ('火车', '火車'), ('高铁', '高鐵'), ('汽车', '汽車'), ('自行车', '腳踏車'), ('摩托车', '機車'), ('电动车', '電動車'), ('充电桩', '充電樁'), ('停车场', '停車場'), ('皇后', '皇后'), ('太后', '太后'), ('以后', '以後')]
+_S2T_PHRASES += [('實時', '即時'), ('視頻', '影片'), ('軟件', '軟體'),
+    ('網絡', '網路'), ('打印', '列印'), ('鼠標', '滑鼠'), ('屏幕', '螢幕'),
+    ('內存', '記憶體'), ('硬盤', '硬碟'), ('服務器', '伺服器'),
+    ('默認', '預設'), ('信息', '資訊'), ('头发', '頭髮'), ('复制', '複製'), ('粘贴', '貼上'), ('剪切', '剪下'), ('撤销', '復原'), ('文件夹', '資料夾'), ('浏览器', '瀏覽器'), ('应用程序', '應用程式'), ('操作系统', '作業系統'), ('人工智能', '人工智慧'), ('机器学习', '機器學習'), ('深度学习', '深度學習'), ('云端', '雲端'), ('在线', '線上'), ('离线', '離線'), ('实时', '即時'), ('弹幕', '彈幕'), ('粉丝', '粉絲'), ('点赞', '按讚'), ('转发', '轉發'), ('下载', '下載'), ('上传', '上傳'), ('链接', '連結'), ('网址', '網址'), ('网页', '網頁'), ('网站', '網站'), ('注册', '註冊'), ('验证码', '驗證碼'), ('显卡', '顯示卡'), ('主板', '主機板'), ('固态硬盘', '固態硬碟'), ('移动硬盘', '行動硬碟'), ('摄像头', '攝影機'), ('麦克风', '麥克風'), ('耳机', '耳機'), ('扬声器', '喇叭'), ('打印机', '印表機'), ('复印', '影印'), ('扫描', '掃描'), ('充电宝', '行動電源'), ('充电器', '充電器'), ('数据线', '傳輸線'), ('信号', '訊號'), ('直播间', '直播間'), ('观众', '觀眾'), ('翻译', '翻譯'), ('识别', '辨識'), ('语音', '語音'), ('录音', '錄音'), ('录像', '錄影'), ('截图', '截圖'), ('画质', '畫質'), ('音质', '音質'), ('延迟', '延遲'), ('卡顿', '卡頓'), ('流畅', '流暢'), ('选项', '選項'), ('菜单', '選單'), ('按钮', '按鈕'), ('键盘', '鍵盤'), ('触摸', '觸控'), ('滑动', '滑動'), ('滚动', '捲動'), ('点击', '點擊'), ('双击', '雙擊'), ('长按', '長按'), ('确认', '確認'), ('保存', '儲存'), ('删除', '刪除'), ('添加', '新增'), ('编辑', '編輯'), ('搜索', '搜尋'), ('查找', '尋找'), ('筛选', '篩選'), ('导入', '匯入'), ('导出', '匯出'), ('打开', '開啟'), ('关闭', '關閉'), ('启动', '啟動'), ('暂停', '暫停'), ('失败', '失敗'), ('错误', '錯誤'), ('消息', '訊息'), ('状态', '狀態'), ('进度', '進度'), ('连接', '連線'), ('断开', '中斷'), ('宽带', '寬頻'), ('账单', '帳單'), ('支付', '付款'), ('余额', '餘額'), ('优惠券', '優惠券'), ('积分', '點數'), ('等级', '等級'), ('会员', '會員'), ('权限', '權限'), ('访问', '存取'), ('拒绝', '拒絕'), ('允许', '允許'), ('隐私', '隱私'), ('验证', '驗證'), ('绑定', '綁定'), ('解绑', '解除綁定'), ('身份证', '身分證'), ('护照', '護照'), ('签证', '簽證'), ('机票', '機票'), ('酒店', '飯店'), ('餐厅', '餐廳'), ('外卖', '外送'), ('快递', '快遞'), ('邮编', '郵遞區號'), ('地铁', '捷運'), ('公交', '公車'), ('出租车', '計程車'), ('飞机', '飛機'), ('火车', '火車'), ('高铁', '高鐵'), ('汽车', '汽車'), ('自行车', '腳踏車'), ('摩托车', '機車'), ('电动车', '電動車'), ('充电桩', '充電樁'), ('停车场', '停車場'), ('皇后', '皇后'), ('太后', '太后'), ('以后', '以後')]
 _S2T_PAIRS += '维維觉覺汇彙键鍵滚滾删刪辑輯筛篩滤濾启啟暂暫错錯静靜麦麥摄攝缆纜蓝藍连連红紅级級册冊侣侶侨僑俭儉偿償储儲刚剛剂劑勋勳匮匱厕廁厨廚县縣叙敘呕嘔呜嗚咏詠咸鹹哑啞哗嘩唠嘮唤喚啧嘖啰囉啸嘯喽嘍嘘噓园園圆圓场場坛壇坞塢坟墳垄壟堑塹妆妝妈媽娄婁娅婭娇嬌娱娛娴嫻婶嬸孪孿寝寢对對尧堯尴尷尽盡属屬屡屢屿嶼岂豈岗崗岖嶇岚嵐岭嶺峄嶧峡峽峥崢峦巒崭嶄嵘嶸巅巔币幣庄莊庐廬库庫废廢张張弹彈归歸录錄彦彥径徑忏懺忧憂怂慫怃憮怄慪怅悵怆愴怜憐怼懟怿懌恳懇恶惡恸慟恹懨恺愷恻惻恼惱悬懸悭慳悯憫惊驚惧懼惨慘惩懲惫憊惬愜惭慚惮憚惯慣愠慍愦憒愤憤愿願慑懾懑懣懒懶戏戲戗戧战戰览覽讯訊询詢诚誠诞誕诂詁诃訶诅詛诈詐诛誅诞誕诟詬诠詮诡詭诣詣诤諍该該诧詫诨諢诩詡诫誡诬誣诮誚诰誥诲誨诳誆诶誒请請诹諏诼諑诽誹诿諉谀諛谂諗谄諂谅諒谆諄谇誶谊誼谌諶谍諜谎謊谏諫谐諧谑謔谒謁谓謂谔諤谕諭谖諼谗讒谘諮谙諳谚諺谛諦谝諞谞諝谟謨谠讜谡謖谣謠谤謗谥諡谦謙谧謐谨謹谩謾谪謫谫譾谬謬谭譚谮譖谯譙谰讕谱譜谲譎谳讞谴譴谵譫谶讖财財责責贤賢账賬货貨贩販贪貪贫貧贬貶贮貯贯貫贰貳贱賤贲賁贳貰贶貺贸貿贺賀贻貽贽贄贾賈贿賄赀貲赁賃赂賂赃贓赅賅赆贐赇賕赈賑赉賚赊賒赋賦赍齎赎贖赏賞赐賜赑贔赒賙赓賡赔賠赕賧赖賴赗賵赘贅赙賻赛賽赜賾赝贗赞贊赟贇赡贍赣贛贝貝贞貞负負贡貢贫貧货貨贩販贪貪贯貫贱賤贴貼贷貸贸貿费費贺賀贼賊贾賈资資赋賦赌賭赏賞赔賠赖賴赚賺赛賽赞贊赠贈钅釒钆釓钇釔针針钉釘钊釗钋釙钌釕钍釷钎釺钏釧钐釤钒釩钓釣钔鍆钕釹钖鍚钗釵钙鈣钚鈈钛鈦钜鉅钝鈍钞鈔钟鐘钠鈉钡鋇钢鋼钣鈑钤鈐钥鑰钦欽钧鈞钨鎢钩鉤钪鈧钫鈁钬鈥钭鈄钮鈕钯鈀钰鈺钱錢钲鉦钳鉗钴鈷钵缽钶鈳钷鉕钸鈸钹鈹钺鉞钻鑽钼鉬钽鉭钾鉀钿鈿铀鈾铁鐵铂鉑铃鈴铄鑠铅鉛铆鉚铇鉋铈鈰铉鉉铊鉈铋鉍铌鈮铍鈹铎鐸铏鉶铐銬铑銠铒鉺铓鋩铕銪铖鋮铗鋏铘鋣铙鐃铚銍铛鐺铜銅铝鋁铞銱铟銦铠鎧铡鍘铢銖铣銑铤鋌铥銩铦銛铧鏵铨銓铩鎩铪鉿铫銚铬鉻铮錚铯銫铰鉸铱銥铲鏟铳銃铴鐋铵銨银銀铷銣铸鑄铹鐒铺鋪铻鋙铼錸铽鋱链鏈铿鏗销銷锁鎖锂鋰锄鋤锅鍋锆鋯锇鋨锉銼锊鋝锋鋒锌鋅锍鋶锎鐦锏鐧锐銳锑銻锒鋃锔鋦锕錒锖錆锗鍺锘鍩错錯锚錨锜錡锝鍀锞錁锟錕锠錩锡錫锢錮锣鑼锤錘锥錐锦錦锧鑕锨鍁锩錈锪鍃锫錇锬錟锭錠键鍵锯鋸锰錳锱錙锲鍥锳鍈锴鍇锵鏘锶鍶锷鍔锸鍤锹鍬锺鍾锻鍛锼鎪锽鍠锾鍰锿鎄镀鍍镁鎂镂鏤镃鎡镄鐨镆鏌镇鎮镈鎛镉鎘镊鑷镌鐫镍鎳镎鎿镏鎦镐鎬镑鎊镒鎰镓鎵镔鑌镕鎔镖鏢镗鏜镘鏝镙鏍镚鏰镛鏞镜鏡镝鏑镞鏃镟鏇镠鎦镡鐔镢鐝镣鐐镤鏷镥鑥镦鐓镧鑭镨鐠镩鑹镪鏹镫鐙镬鑊镭鐳镮鐶镯鐲镰鐮镱鐿镲鑔镳鏢镴鑞镵鑱镶鑲'
 _S2T_CHAR.update({_S2T_PAIRS[i]: _S2T_PAIRS[i+1]
                    for i in range(0, len(_S2T_PAIRS)-1, 2)
@@ -646,6 +658,15 @@ _s2t_diag_lock = threading.Lock()
 def simplified_residual(text):
     """回傳文字中殘留的簡體專用字（去重排序）；繁體/原文不誤判由呼叫端限定 zh-TW。"""
     return sorted({c for c in (text or "") if c in _SIMPLIFIED_ONLY})
+# 粵語書面語標記（台灣繁體不用）：英文語言名混入 prompt 時模型可能輸出粵語，
+# 與簡體殘留同級把關——偵測後重試，仍殘留退回備援引擎，不顯示錯誤語體。
+_CANTONESE_MARKERS = ("嘅", "咗", "喺", "唔", "佢哋", "冇", "啲", "咁", "乜嘢",
+                      "點解", "邊度", "係咪", "瞓", "攰", "畀")
+def cantonese_residual(text):
+    return sorted({w for w in _CANTONESE_MARKERS if w in (text or "")})
+def traditional_quality_issues(text):
+    """zh-TW 譯文品質問題：簡體專用字＋粵語標記（去重）。"""
+    return simplified_residual(text) + cantonese_residual(text)
 def _s2t_note(kind, n=1):
     with _s2t_diag_lock:
         S2T_DIAG[kind] = S2T_DIAG.get(kind, 0) + n
@@ -655,7 +676,7 @@ def finalize_traditional(text, target_lang, retry_fn=None):
     if target_lang != "zh-TW" or not text:
         return text
     out = to_traditional(text)
-    residual = simplified_residual(out)
+    residual = traditional_quality_issues(out)
     if not residual:
         return out
     _s2t_note("detected")
@@ -665,9 +686,9 @@ def finalize_traditional(text, target_lang, retry_fn=None):
             again = to_traditional(retry_fn() or "")
         except Exception:
             again = ""
-        if again and len(simplified_residual(again)) < len(residual):
+        if again and len(traditional_quality_issues(again)) < len(residual):
             out = again
-            residual = simplified_residual(out)
+            residual = traditional_quality_issues(out)
     if residual:
         _s2t_note("residual")
     return out
@@ -1002,6 +1023,21 @@ def stt_watchdog(path, cfg, seg_seconds=5.0, diag=None):
     return text, lang
 
 # ---------- 設定 ----------
+def _normalize_endpoint(endpoint):
+    """OpenAI 相容端點正規化：補 scheme、去掉誤貼的完整 API 路徑尾巴。"""
+    ep = (endpoint or "").strip().rstrip("/") if isinstance(endpoint, str) else ""
+    if not ep:
+        return ""
+    if "://" not in ep:
+        host = ep.split("/")[0].lower()
+        local = host.startswith(("127.", "192.168.", "10.", "localhost")) or ":" in host
+        ep = ("http://" if local else "https://") + ep
+    for suffix in ("/chat/completions", "/audio/transcriptions", "/models"):
+        if ep.lower().endswith(suffix):
+            ep = ep[: -len(suffix)].rstrip("/")
+            break
+    return ep
+
 def _clamp_num(v, lo, hi, default, cast=float):
     try:
         return max(lo, min(hi, cast(v)))
@@ -1062,6 +1098,11 @@ def normalize_config(cfg):
         cfg["chat_send_lang"] = "ja"
     for k in ("cloud_endpoint", "cloud_translate_model", "cloud_vision_model", "cloud_stt_model"):
         cfg[k] = (cfg.get(k) or "").strip() if isinstance(cfg.get(k), str) else cfg.get(k) or ""
+    # 端點校正：貼上完整 /chat/completions、/models 路徑或漏填 scheme 時自動修，
+    # 避免第一次使用者照文件貼完整 URL 後每條路徑都 404。
+    for k in ("cloud_endpoint", "translate_endpoint", "stt_endpoint"):
+        cfg[k] = _normalize_endpoint(cfg.get(k))
+    cfg["index_translate_enabled"] = bool(cfg.get("index_translate_enabled"))
     if cfg["cloud_translate_model"]:
         cfg["cloud_model"] = cfg["cloud_translate_model"]
     elif not cfg.get("cloud_model"):
@@ -1079,6 +1120,14 @@ def _migrate_legacy(raw):
         raw["stt_device"] = raw["breeze_device"]
     # v1.5.0 設定版本遷移：只補新欄位預設，不清除金鑰、不改既有供應商選擇。
     raw.setdefault("settings_version", SETTINGS_VERSION)
+    # v1.6.11：舊設定沒有啟用旗標——已套用 B站範本（標籤或端點主機）視為已啟用，
+    # 不讓升級把使用者已設定的引擎默默關掉。
+    if "index_translate_enabled" not in raw:
+        host = (urllib.parse.urlparse(raw.get("cloud_endpoint") or "")
+                .hostname or "").lower()
+        if raw.get("cloud_provider") == "bilibili-index" or \
+                host == "index-translate.bilibili.com":
+            raw["index_translate_enabled"] = True
     return raw
 
 def load_config():
@@ -1143,10 +1192,20 @@ def merge_config(old, new):
     if "cloud_translate_model" in new:
         cfg["cloud_model"] = (new["cloud_translate_model"] or "").strip() \
             if isinstance(new["cloud_translate_model"], str) else ""
+    # 手動把端點改成 Index-Translate 主機＝有意啟用（停用會清端點，不會誤觸）
+    if "index_translate_enabled" not in new:
+        _new_host = (urllib.parse.urlparse(cfg.get("cloud_endpoint") or "")
+                     .hostname or "").lower()
+        _old_host = (urllib.parse.urlparse(old.get("cloud_endpoint") or "")
+                     .hostname or "").lower()
+        if _new_host == "index-translate.bilibili.com" and _old_host != _new_host:
+            cfg["index_translate_enabled"] = True
     return normalize_config(cfg)
 
 def apply_provider_template(cfg, template_id):
-    """套用供應商範本：填端點；建議模型只填空欄，不覆寫使用者已填的模型；金鑰不動。"""
+    """套用供應商範本：填端點；建議模型只填空欄，不覆寫使用者已填的模型；金鑰不動。
+    例外：目前模型是「別的範本的建議值」時視為舊範本殘留，換範本時一併換掉
+    （例 Ollama 的 qwen2.5:7b 不該殘留到 OpenAI 端點造成模型不存在）。"""
     tpl = PROVIDER_TEMPLATES.get(template_id)
     if not tpl:
         raise ValueError(f"未知供應商範本：{template_id}")
@@ -1158,11 +1217,54 @@ def apply_provider_template(cfg, template_id):
         # 一鍵只設定翻譯端點+模型，OCR/圖文視覺同步套用；不改 STT/金鑰
         cfg["cloud_translate_model"] = tpl["suggest"]["cloud_translate_model"]
         cfg["cloud_vision_model"] = tpl["suggest"]["cloud_vision_model"]
+        cfg["index_translate_enabled"] = True
         return normalize_config(cfg)
+    cfg["index_translate_enabled"] = False
+    stale = {v for tid, t in PROVIDER_TEMPLATES.items() if tid != template_id
+             for v in t["suggest"].values() if v}
     for k, v in tpl["suggest"].items():
-        if v and not (cfg.get(k) or "").strip():
+        cur = (cfg.get(k) or "").strip()
+        if v and (not cur or cur in stale):
             cfg[k] = v
+        elif not v and cur in stale:
+            cfg[k] = ""
     return normalize_config(cfg)
+
+def set_index_translate(cfg, enabled):
+    """B站 AI 翻譯啟用/停用（卡片按鈕）：啟用＝套用範本並設為主要翻譯引擎
+    （既有供應商作備援）；停用＝清除 Index 端點/模型、不送出、退回既有
+    引擎。兩者都不改 STT 與金鑰。"""
+    cfg = dict(cfg)
+    if enabled:
+        cfg = apply_provider_template(cfg, "bilibili-index")
+        existing = cfg.get("translate_provider") not in (None, "none", "")
+        cfg["fallback_order"] = "cloud_first" if existing else "cloud_only"
+    else:
+        cfg["index_translate_enabled"] = False
+        if cfg.get("cloud_provider") == "bilibili-index":
+            cfg["cloud_provider"] = "custom"
+        # 清除 Index 端點/模型，避免停用後仍被當雲端路線送出；
+        # 再啟用時一鍵套回範本（不改 STT/金鑰）。
+        cfg["cloud_endpoint"] = ""
+        cfg["cloud_translate_model"] = ""
+        cfg["cloud_vision_model"] = ""
+        existing = cfg.get("translate_provider") not in (None, "none", "")
+        cfg["fallback_order"] = "local_first" if existing else "local_only"
+    return normalize_config(cfg)
+
+def verify_saved_config(expected):
+    """寫入後讀回驗證：比對磁碟上的設定與預期（金鑰只比是否已設定）。
+    回 (全部一致, 讀回的設定, 不一致欄位清單)。"""
+    disk = load_config()
+    expected = normalize_config(expected)
+    bad = []
+    for k, v in expected.items():
+        if k in SECRET_KEYS:
+            if bool(disk.get(k)) != bool(v):
+                bad.append(k)
+        elif disk.get(k) != v:
+            bad.append(k)
+    return not bad, disk, bad
 
 # ---------- 資料庫 ----------
 def db():
@@ -2315,15 +2417,54 @@ def search_headless(query, platform, live_only, sort, cfg):
         raise RuntimeError(f"{engine} 已載入頁面但解析不到結果（平台可能改版或擋自動化），請改貼連結或用官方 API")
     return results, engine
 
+BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+              "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+
+class HttpStatusError(RuntimeError):
+    """HTTP 狀態錯誤（帶 code 供重試/分項判定）＋白話說明。"""
+    def __init__(self, code, detail=""):
+        self.code = code
+        if code == 412:
+            msg = ("Bilibili 服務暫時拒絕請求（HTTP 412，可能是流量管制/限流）；"
+                   "已停止重試，稍後再試或改用既有翻譯引擎")
+        elif code == 429:
+            msg = "服務限流（HTTP 429）：請求太頻繁，稍後再試"
+        elif code in (401, 403):
+            msg = f"金鑰被拒絕或無權限（HTTP {code}）：請確認金鑰正確且屬於這個端點的帳號"
+        else:
+            msg = f"服務回傳 HTTP {code}" + (f"：{detail}" if detail else "")
+        super().__init__(msg)
+
+def _request_headers(url, headers=None):
+    """統一請求標頭：Index-Translate 在 Bilibili WAF 後，非瀏覽器身分回 412，
+    故該主機一律帶瀏覽器 UA＋Referer/Origin；其他服務用程式 UA。"""
+    host = (urllib.parse.urlparse(url or "").hostname or "").lower()
+    out = {"Content-Type": "application/json",
+           "User-Agent": "AILiveTranslate/" + VERSION + " (Windows local)"}
+    out.update(headers or {})
+    if host == "index-translate.bilibili.com":
+        out["User-Agent"] = BROWSER_UA
+        out.setdefault("Referer", "https://www.bilibili.com/")
+        out.setdefault("Origin", "https://www.bilibili.com")
+    return out
+
+def _open_json(req, timeout):
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read().decode("utf-8", "ignore"))
+    except urllib.error.HTTPError as e:
+        detail = ""
+        try:
+            detail = e.read().decode("utf-8", "ignore")[:200].strip()
+        except Exception:
+            pass
+        raise HttpStatusError(e.code, detail) from None
+
 def _http_json(url, data=None, headers=None, timeout=30):
     body = json.dumps(data).encode() if data is not None else None
-    # 自訂 UA：部分服務（如 Bilibili Index-Translate WAF）對 urllib 預設 UA 回 412
     req = urllib.request.Request(url, data=body, method="POST" if body else "GET",
-                                 headers={"Content-Type": "application/json",
-                                          "User-Agent": "AILiveTranslate/" + VERSION + " (Windows local)",
-                                          **(headers or {})})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read().decode("utf-8", "ignore"))
+                                 headers=_request_headers(url, headers))
+    return _open_json(req, timeout)
 
 def search_official(query, platform, live_only, sort, cfg):
     if platform == "youtube":
@@ -2969,8 +3110,10 @@ def engine_overview(cfg):
                "download_label": "官方字幕/聊天彈幕/搜尋/純文字/圖文不需要辨識模型；"
                                  "只有無官方字幕影片要辨識時，才需下載本地辨識模型或設定雲端辨識"}
     seq = fallback_sequence(cfg)
-    if is_index_translate(cfg) and "cloud" in seq:
-        tr = {"stage": "② 文字翻譯", "engine": "Bilibili Index-Translate（雲端）",
+    if is_index_translate(cfg) and seq and seq[0] == "cloud":
+        tr = {"stage": "② 文字翻譯",
+              "engine": "B站 AI 翻譯（Index-Translate-35B-A3B，雲端免金鑰）"
+                        + ("；備援：既有供應商" if "existing" in seq else ""),
               "configured": True, "needs_download": False,
               "download_label": "不需下載模型（雲端翻譯只送文字，免金鑰公開 API）"}
     elif seq and seq[0] == "cloud":
@@ -2983,8 +3126,11 @@ def engine_overview(cfg):
                                  "不需下載模型（雲端翻譯只送文字）")}
     elif seq:
         local_ep = _endpoint_is_local(cfg.get("translate_endpoint"))
+        _backup = ("；備援/精修：B站 AI 翻譯（Index-Translate）"
+                   if is_index_translate(cfg) and "cloud" in seq else
+                   "；備援：雲端翻譯" if "cloud" in seq else "")
         tr = {"stage": "② 文字翻譯",
-              "engine": f"既有翻譯供應商 {cfg.get('translate_provider')}（{cfg.get('translate_model') or '-'}）",
+              "engine": f"既有翻譯供應商 {cfg.get('translate_provider')}（{cfg.get('translate_model') or '-'}）" + _backup,
               "configured": True, "needs_download": local_ep,
               "download_label": ("本地服務需自行安裝並下載模型（如 Ollama pull），本程式不代下載"
                                  if local_ep else
@@ -3125,6 +3271,11 @@ def fallback_sequence(cfg):
     預設 local_first（預設本地、省費用）；cloud_only/local_only 不退回另一邊。"""
     order = cfg.get("fallback_order") or "local_first"
     cloud = cloud_configured(cfg, "translate")
+    _host = (urllib.parse.urlparse(cfg.get("cloud_endpoint") or "")
+             .hostname or "").lower()
+    if _host == "index-translate.bilibili.com" and \
+            cfg.get("index_translate_enabled") is False:
+        cloud = False  # B站 AI 翻譯已停用：保留設定但不送出
     existing = cfg.get("translate_provider") not in (None, "none", "")
     seq = {"cloud_first": ["cloud", "existing"], "local_first": ["existing", "cloud"],
            "cloud_only": ["cloud"], "local_only": ["existing"]}.get(order, ["existing", "cloud"])
@@ -3165,19 +3316,24 @@ def parse_sse_chat(lines):
 
 def _http_sse_lines(url, data, headers=None, timeout=60):
     req = urllib.request.Request(url, data=json.dumps(data).encode(), method="POST",
-                                 headers={"Content-Type": "application/json",
-                                          "User-Agent": "AILiveTranslate/" + VERSION + " (Windows local)",
-                                          **(headers or {})})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return r.read().decode("utf-8", "ignore").splitlines()
+                                 headers=_request_headers(url, headers))
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.read().decode("utf-8", "ignore").splitlines()
+    except urllib.error.HTTPError as e:
+        raise HttpStatusError(e.code) from None
 
 INDEX_TRANSLATE_HOST = "index-translate.bilibili.com"
 _index_translate_lock = threading.Lock()  # 併發 1：免費公開 API 自我節流
 
 def is_index_translate(cfg):
+    """是否真的在用 B站 AI 翻譯：端點主機必須是 Index-Translate 且未停用。
+    只有供應商標籤是 bilibili-index、端點卻是別家時不冒充（範本套用失敗
+    或手改端點的殘留狀態）；停用後不送出。舊設定缺旗標視為已啟用
+    （_migrate_legacy 會補 True）。"""
     cfg = cfg or {}
-    if cfg.get("cloud_provider") == "bilibili-index":
-        return True
+    if cfg.get("index_translate_enabled") is False:
+        return False
     host = (urllib.parse.urlparse(cfg.get("cloud_endpoint") or "")
             .hostname or "").lower()
     return host == INDEX_TRANSLATE_HOST
@@ -3298,13 +3454,17 @@ def translate_with_fallback(text, source_lang, target_lang, cfg, context=None, g
                 out = finalize_traditional(
                     _call_cloud(system), target_lang,
                     retry_fn=lambda: _call_cloud(
-                        system + "上一版譯文仍含簡體字，必須全部改為"
-                        "繁體中文（台灣）並使用台灣詞彙，嚴禁簡體字。"))
+                        system + "上一版譯文仍含簡體字或粵語書面語，必須全部改為"
+                        "繁體中文（台灣）並使用台灣詞彙，嚴禁簡體字與粵語書面語。"))
             else:
                 try:
                     out = translate_text(text, cfg_t, context=context, glossary=glossary)
                 except TypeError:
                     out = translate_text(text, cfg_t)  # 相容舊簽名/測試替身
+            if target_lang == "zh-TW" and cantonese_residual(out):
+                raise RuntimeError("譯文含粵語書面語（"
+                                   + "、".join(cantonese_residual(out))
+                                   + "），不符合繁體中文（台灣），已改用備援引擎")
             warning = ""
             if errors:
                 failed = "雲端" if seq[0] == "cloud" else "本機/既有供應商"
@@ -3355,8 +3515,7 @@ def refine_available(cfg):
     if cfg.get("refine_enabled") is False:
         return False, "精修已關閉（影片頁「雙軌精修」開關），只顯示快速譯文"
     if not is_index_translate(cfg):
-        return False, ("精修只在已啟用「Bilibili Index-Translate（免費公開 "
-                       "API，免申請）」範本時送出；目前未啟用，只顯示快速譯文")
+        return False, ("精修只在已啟用「B站 AI 翻譯（Index-Translate，免費免金鑰）」時送出；目前未啟用，只顯示快速譯文")
     if not cloud_configured(cfg, "translate"):
         return False, "Index-Translate 端點/模型未設定完整，只顯示快速譯文"
     return True, "精修開啟：快速譯文先顯示，Index-Translate 批次精修後替換對應句"
@@ -3405,20 +3564,20 @@ def _numbered_translate(texts, cfg, target_lang, system, prompt_kind="text",
                 if parts.get(n + 1):
                     out[i] = finalize_traditional(parts[n + 1], target_lang)
             if target_lang == "zh-TW" and any(
-                    v and simplified_residual(v) for v in out):
+                    v and traditional_quality_issues(v) for v in out):
                 _s2t_note("detected"); _s2t_note("retries")
                 joined2 = call([{"role": "system", "content": system +
-                                 "上一版譯文仍含簡體字，必須全部改為"
-                                 "繁體中文（台灣）並使用台灣詞彙，嚴禁簡體字。"},
+                                 "上一版譯文仍含簡體字或粵語書面語，必須全部改為"
+                                 "繁體中文（台灣）並使用台灣詞彙，嚴禁簡體字與粵語書面語。"},
                                 {"role": "user", "content": numbered}])
                 parts2 = parse_numbered_translations(joined2)
                 for n, i in enumerate(idx):
                     if parts2.get(n + 1):
                         cand = to_traditional(parts2[n + 1])
-                        if out[i] is None or len(simplified_residual(cand)) < \
-                                len(simplified_residual(out[i] or "")):
+                        if out[i] is None or len(traditional_quality_issues(cand)) < \
+                                len(traditional_quality_issues(out[i] or "")):
                             out[i] = cand
-                if any(v and simplified_residual(v) for v in out):
+                if any(v and traditional_quality_issues(v) for v in out):
                     _s2t_note("residual")
         except Exception:
             pass  # 批次失敗改逐句，單句失敗不卡整體
@@ -3436,8 +3595,8 @@ def _numbered_translate(texts, cfg, target_lang, system, prompt_kind="text",
                         retry_fn=lambda: re.sub(
                             r"^\s*\d+[.、)]\s*", "",
                             (call([{"role": "system", "content": system +
-                                    "上一版譯文仍含簡體字，必須全部改為"
-                                    "繁體中文（台灣）並使用台灣詞彙，嚴禁簡體字。"},
+                                    "上一版譯文仍含簡體字或粵語書面語，必須全部改為"
+                                    "繁體中文（台灣）並使用台灣詞彙，嚴禁簡體字與粵語書面語。"},
                                    {"role": "user", "content": texts[i]}])
                              or "").strip()))
             except Exception:
@@ -3914,9 +4073,16 @@ def service_test(endpoint, key="", wanted=None, timeout=20, key_required=False, 
     except Exception as e:
         code = getattr(e, "code", None)
         if code is None:
-            m = re.search(r"\b(401|403)\b", str(e))
+            m = re.search(r"\b(401|403|412|429)\b", str(e))
             code = int(m.group(1)) if m else None
-        if code in (401, 403):
+        if code == 412:
+            checks["endpoint"] = {"ok": False,
+                "detail": "Bilibili 服務暫時拒絕請求（HTTP 412，可能是流量"
+                          "管制/限流）；不是金鑰問題，稍後再試，翻譯會退回既有引擎"}
+            if checks["key"]["ok"] is None:
+                checks["key"] = {"ok": True,
+                                 "detail": "免金鑰公開端點（412 與金鑰無關）"}
+        elif code in (401, 403):
             checks["endpoint"] = {"ok": True, "detail": f"位址可連通（{endpoint}）"}
             checks["key"] = {"ok": False,
                              "detail": f"金鑰被拒絕（HTTP {code}）：請確認金鑰正確、未過期，且屬於這個端點的帳號"}
@@ -3947,7 +4113,7 @@ def service_test(endpoint, key="", wanted=None, timeout=20, key_required=False, 
             m["detail"] = (f"{labels.get(purpose, purpose)}模型「{m['model']}」不在服務清單中"
                            "（部分服務不列全部模型），請確認名稱，或按「取得模型清單」挑選")
     missing = [m["detail"] for m in checks["models"].values() if m["found"] is False]
-    note = "連線成功。" + ("；".join(missing) if missing else
+    note = ("位址可連通，但模型未確認：" if missing else "連線成功。") + ("；".join(missing) if missing else
                           "模型在清單中。" if ids and wanted else
                           f"服務回傳 {len(ids)} 個模型。" if ids else "服務未回傳模型清單。")
     return {"ok": checks["key"]["ok"] is not False, "endpoint": endpoint, "checks": checks,
@@ -4144,6 +4310,10 @@ def feature_status(cfg):
                   "stt_model": cloud_model_for(cfg, "stt"),
                   "stt_configured": cloud_configured(cfg, "stt"),
                   "key_set": bool(cfg.get("cloud_key")),
+                  "index_enabled": is_index_translate(cfg),
+                  "index_active": is_index_translate(cfg)
+                                  and "cloud" in fallback_sequence(cfg),
+                  "primary_engine": engine_overview(cfg)["translate"]["engine"],
                   "timeout": cfg.get("cloud_timeout"), "retries": cfg.get("cloud_retries"),
                   "temperature": cfg.get("cloud_temperature"),
                   "stream": bool(cfg.get("cloud_stream")),
@@ -7093,6 +7263,7 @@ input,select,textarea{scroll-margin-bottom:45vh;font-size:16px}
     <option value="1">開：快速譯文先顯示，精修後替換對應句</option>
     <option value="0">關：只顯示快速譯文</option></select></div>
   </div>
+  <div class="row" style="margin-top:8px"><div id="engineBar" class="mut">目前翻譯引擎：載入中…</div></div><div class="row"><button class="ghost" id="engineBarToggle" onclick="toggleIndexFromVideo()">啟用 B站 AI 翻譯（免費免金鑰）</button><button class="ghost" onclick="show('settings')">翻譯設定</button></div><div id="engineBarMsg" class="mut"></div>
   <div id="refineStatus" class="mut">雙軌精修：快速軌即時顯示不等待；只有已啟用「Bilibili Index-Translate」範本時才批次精修（文字送 Bilibili），未啟用不送出。</div>
   <div id="pipeStatus" class="mut" style="margin-top:8px">狀態：閒置。貼連結後按開始翻譯。</div>
   <details><summary>診斷（延遲分段／實際後端／錯誤）</summary><div id="diag" class="mut"></div></details>
@@ -7456,12 +7627,13 @@ input,select,textarea{scroll-margin-bottom:45vh;font-size:16px}
 </div>
 <div class="card"><h3>② 文字翻譯 / 視覺 / 辨識服務（OpenAI 相容，本地或雲端；雲端翻譯不需下載模型）</h3><p class="mut">雲端翻譯（含 Index-Translate 範本）只送文字、不需下載模型；本地服務（Ollama/LM Studio）才需自行下載模型。</p>
 <p class="mut">先選供應商範本自動填端點（本地 Ollama/LM Studio 免費離線，推薦先試；雲端需金鑰、可能收費）。三個用途可分開模型：翻譯、截圖視覺 OCR（留空＝用翻譯模型）、語音辨識（不假設 chat 模型能辨識語音，Ollama/LM Studio 通常沒有辨識請留空）。模型可按「取得模型清單」挑選，也可直接手填。</p>
-<label>供應商範本</label><select id="cloud_provider" onchange="applyTemplate()">
+<div class="cue" id="indexCard"><b>B站 AI 翻譯（Index-Translate，免費免金鑰）</b><div id="indexCardStatus" class="mut">載入狀態中…</div><p class="mut">一鍵啟用只設定②文字翻譯（端點＋模型，圖文視覺同步），不改①語音轉文字、不需下載模型、不需填金鑰。文字/圖片會送到 Bilibili 處理；免費公開服務額度/限流/可用性無保證，失敗自動退回既有引擎並明示。非預設，需你按下啟用。</p><div class="row"><button onclick="setIndexTranslate(true)">啟用 B站 AI 翻譯</button><button class="ghost" onclick="setIndexTranslate(false)">停用（退回既有引擎）</button></div><div id="indexCardMsg" class="mut" style="margin-top:6px"></div></div>
+<label>供應商範本（其他供應商：Ollama/LM Studio/OpenAI 相容/OpenRouter/自訂）</label><select id="cloud_provider" onchange="applyTemplate()">
 <option value="ollama">Ollama（本地，推薦先試）</option>
 <option value="lmstudio">LM Studio（本地）</option>
 <option value="openai">OpenAI 相容（雲端）</option>
 <option value="openrouter">OpenRouter（雲端）</option>
-<option value="bilibili-index">Bilibili Index-Translate（免費公開 API，免申請）</option>
+<option value="bilibili-index">B站 AI 翻譯（Index-Translate，免費免金鑰）</option>
 <option value="custom">自訂 OpenAI 相容端點</option></select>
 <div id="templateNote" class="mut"></div>
 <label>端點</label><input id="cloud_endpoint" placeholder="http://127.0.0.1:11434/v1">
@@ -8057,8 +8229,9 @@ let autoSaveTimer=null;
 async function saveSettings(auto=false){const msg=document.getElementById('setMsg');
  try{const d=await api('/api/settings',{method:'POST',body:JSON.stringify(collectSettings())});
   cfg=d.config;
-  msg.innerHTML='<span class="ok">已'+(auto?'自動':'')+'套用（'+new Date().toLocaleTimeString()+
-   '，金鑰只存本機）</span>'+(d.missing&&d.missing.length?' 還缺：'+escapeHtml(d.missing.join('、')):'');
+  msg.innerHTML='<span class="'+(d.verified===false?'err':'ok')+'">已'+(auto?'自動':'')+'套用'
+   +(d.verified?'並讀回驗證':'（⚠ 讀回不一致：'+escapeHtml((d.verify_bad||[]).join('、'))+'）')
+   +'（'+new Date().toLocaleTimeString()+'，金鑰只存本機）</span>'+(d.missing&&d.missing.length?' 還缺：'+escapeHtml(d.missing.join('、')):'');
   if(d.features)renderFeatureStatus(d.features);
   document.getElementById('providerInfo').textContent=
    `STT：${cfg.stt_provider}（${cfg.stt_model||'-'}） · 翻譯備援：${d.features?d.features.translate.fallback_label:''}`+
@@ -8066,7 +8239,7 @@ async function saveSettings(auto=false){const msg=document.getElementById('setMs
  }catch(e){msg.innerHTML='<span class="err">儲存失敗：'+escapeHtml(e.message)+'</span>'}}
 // 變更自動套用：設定區欄位改完（離開輸入框）自動儲存，不打斷正在輸入的欄位
 document.addEventListener('change',e=>{
- if(e.target.closest&&e.target.closest('#settings')&&e.target.id!=='importFile'&&e.target.id!=='source_lang'){
+ if(e.target.closest&&e.target.closest('#settings')&&e.target.id!=='importFile'&&e.target.id!=='source_lang'&&e.target.id!=='cloud_provider'){
   clearTimeout(autoSaveTimer);autoSaveTimer=setTimeout(()=>saveSettings(true),400)}});
 async function exportSettings(){const d=await api('/api/settings/export');
  const blob=new Blob([JSON.stringify(d,null,2)],{type:'application/json'});
@@ -8096,17 +8269,38 @@ let providerTemplates=null;
 function updateTemplateNote(){const el=document.getElementById('templateNote');if(!el)return;
  const t=providerTemplates&&providerTemplates[document.getElementById('cloud_provider').value];
  el.textContent=t?t.note:''}
+function syncCloudFields(c){['cloud_provider','cloud_endpoint','cloud_translate_model',
+ 'cloud_vision_model','cloud_stt_model','fallback_order'].forEach(k=>{
+  const el=document.getElementById(k);if(el)el.value=c[k]||''});updateTemplateNote()}
+async function setIndexTranslate(enabled,fromVideo=false){
+ const msg=document.getElementById(fromVideo?'engineBarMsg':'indexCardMsg');
+ if(msg)msg.textContent=enabled?'啟用中（寫入並讀回驗證）…':'停用中…';
+ try{const d=await api('/api/cloud/index-translate',{method:'POST',
+   body:JSON.stringify({enabled})});
+  cfg=d.config;syncCloudFields(cfg);
+  if(d.features)renderFeatureStatus(d.features);
+  const note=(d.verified?'✓ 已寫入並讀回驗證：':'⚠ 寫入後讀回不一致：')+d.note;
+  if(msg)msg.innerHTML='<span class="'+(d.verified?'ok':'err')+'">'+escapeHtml(note)+'</span>';
+  const cm=document.getElementById('cloudMsg');
+  if(cm)cm.innerHTML='<span class="'+(d.verified?'ok':'err')+'">'+escapeHtml(note)+'</span>';
+ }catch(e){if(msg)msg.innerHTML='<span class="err">'
+   +(enabled?'啟用':'停用')+'失敗：'+escapeHtml(e.message)+'（設定未變更）</span>'}}
+function toggleIndexFromVideo(){
+ const active=featureStatus&&featureStatus.cloud&&featureStatus.cloud.index_active;
+ setIndexTranslate(!active,true)}
 async function applyTemplate(){const id=document.getElementById('cloud_provider').value;
- if(!providerTemplates){try{providerTemplates=(await api('/api/cloud/templates')).templates}catch(e){}}
- const t=providerTemplates&&providerTemplates[id];updateTemplateNote();if(!t)return;
- if(t.endpoint)document.getElementById('cloud_endpoint').value=t.endpoint;
- if(id==='bilibili-index'){
-  // 一鍵只設定翻譯端點+模型，OCR/圖文視覺同步套用，不改 STT/金鑰
-  document.getElementById('cloud_translate_model').value=t.suggest.cloud_translate_model;
-  document.getElementById('cloud_vision_model').value=t.suggest.cloud_vision_model;
- }else Object.entries(t.suggest||{}).forEach(([k,v])=>{
-  const el=document.getElementById(k);if(el&&v&&!el.value)el.value=v});
- saveSettings(true)}
+ const msg=document.getElementById('cloudMsg');
+ msg.textContent='套用範本中（寫入並讀回驗證）…';
+ try{const d=await api('/api/cloud/template',{method:'POST',
+   body:JSON.stringify({template_id:id})});
+  cfg=d.config;syncCloudFields(cfg);
+  if(d.features)renderFeatureStatus(d.features);
+  msg.innerHTML='<span class="'+(d.verified?'ok':'err')+'">'
+   +escapeHtml((d.verified?'✓ 範本已套用並讀回驗證：':'⚠ 範本寫入後讀回不一致：')+d.note)+'</span>';
+ }catch(e){document.getElementById('cloud_provider').value=cfg.cloud_provider||'custom';
+  updateTemplateNote();
+  msg.innerHTML='<span class="err">範本套用失敗：'+escapeHtml(e.message)
+   +'（設定未變更，仍用原引擎）</span>'}}
 async function fetchCloudModels(){const msg=document.getElementById('cloudMsg');
  msg.textContent='取得模型清單中…';
  try{const d=await api('/api/cloud/models',{method:'POST',body:JSON.stringify(collectSettings())});
@@ -8169,6 +8363,17 @@ function renderFeatureStatus(f){featureStatus=f;
   eo.innerHTML=`<div class="cue"><b>${escapeHtml(e.stt.stage)}</b>：${escapeHtml(e.stt.engine)}<br><span class="mut">${escapeHtml(e.stt.download_label)}</span></div>`
   +`<div class="cue"><b>${escapeHtml(e.translate.stage)}</b>：${escapeHtml(e.translate.engine)}<br><span class="mut">${escapeHtml(e.translate.download_label)}</span></div>`
   +e.components.map(c=>`<div class="mut">${escapeHtml(c.name)}：${escapeHtml(c.purpose)}</div>`).join('')}
+ const ic=document.getElementById('indexCardStatus');
+ const active=!!(f.cloud&&f.cloud.index_active);
+ const primary=f.engines&&f.engines.translate?f.engines.translate.engine:'';
+ if(ic)ic.innerHTML=active
+  ?'<span class="ok">目前狀態：已啟用，正在使用 B站 AI 翻譯（Index-Translate-35B-A3B，免金鑰）</span>'
+  :'目前狀態：未啟用。目前翻譯引擎：'+escapeHtml(primary||'尚未設定');
+ const eb=document.getElementById('engineBar');
+ if(eb)eb.innerHTML='目前翻譯引擎：<b>'+escapeHtml(primary||'尚未設定')+'</b>'
+  +(active?'（B站 AI 翻譯，免金鑰；文字送 Bilibili）':'');
+ const et=document.getElementById('engineBarToggle');
+ if(et)et.textContent=active?'停用 B站 AI 翻譯（退回既有引擎）':'啟用 B站 AI 翻譯（免費免金鑰）';
  const eg=document.getElementById('engineGuide');
  if(eg&&f.stt_engines)eg.innerHTML=f.stt_engines.map(e=>
   `<div class="cue"><b>${escapeHtml(e.label)}</b><br>${escapeHtml(e.why)}</div>`).join('');
@@ -8308,7 +8513,7 @@ async function ocrRetranslate(){const text=document.getElementById('ocrText').va
 // 雲端 / 推薦
 async function testCloud(){const msg=document.getElementById('cloudMsg');msg.textContent='連線測試中…';
  try{const d=await api('/api/cloud/test',{method:'POST',body:JSON.stringify(collectSettings())});
-  msg.innerHTML='<span class="ok">'+escapeHtml(d.note)+'</span>'+checksHtml(d.checks)}
+  msg.innerHTML='<span class="'+(d.model_found===false?'err':'ok')+'">'+escapeHtml(d.note)+'</span>'+checksHtml(d.checks)}
  catch(e){msg.innerHTML='<span class="err">'+escapeHtml(e.message)+'</span>'+
   checksHtml(e.data&&e.data.checks)}}
 async function loadRecommendation(){const el=document.getElementById('recommendBox');if(!el)return;
@@ -9250,11 +9455,52 @@ def make_handler(app):
                                           key_required=False, label="本地服務")
                     result["kind"] = kind
                     return self._json(result, 200 if result["ok"] else 502)
+                if u.path == "/api/cloud/template":
+                    # 範本原子套用：後端套用＋寫入＋讀回驗證，失敗明示不假裝
+                    try:
+                        new_cfg = apply_provider_template(
+                            cfg, body.get("template_id") or "")
+                    except ValueError as e:
+                        return self._json({"ok": False, "error": str(e)}, 400)
+                    if body.get("template_id") == "bilibili-index":
+                        new_cfg = set_index_translate(cfg, True)
+                    save_config(new_cfg); TRANSLATOR.clear()
+                    verified, disk, bad = verify_saved_config(new_cfg)
+                    tpl = PROVIDER_TEMPLATES[body["template_id"]]
+                    note = (f"供應商「{tpl['label']}」端點 {disk.get('cloud_endpoint') or '（自訂）'}"
+                            f"、翻譯模型 {cloud_model_for(disk, 'translate') or '（未填）'}"
+                            + ("、免金鑰" if not tpl["key_required"] else "、需填金鑰")
+                            + "；目前引擎：" + engine_overview(disk)["translate"]["engine"])
+                    return self._json({"ok": True, "verified": verified,
+                                       "verify_bad": bad,
+                                       "config": mask_config(disk),
+                                       "features": feature_status(disk),
+                                       "note": note})
+                if u.path == "/api/cloud/index-translate":
+                    enabled = body.get("enabled") is True
+                    new_cfg = set_index_translate(cfg, enabled)
+                    save_config(new_cfg); TRANSLATOR.clear()
+                    verified, disk, bad = verify_saved_config(new_cfg)
+                    if enabled:
+                        note = ("B站 AI 翻譯已啟用為主要翻譯引擎"
+                                "（Index-Translate-35B-A3B，免金鑰、不需下載；"
+                                "文字/圖片送 Bilibili，失敗退回既有引擎）")
+                    else:
+                        note = ("B站 AI 翻譯已停用，不再送出；目前引擎："
+                                + engine_overview(disk)["translate"]["engine"])
+                    return self._json({"ok": True, "verified": verified,
+                                       "verify_bad": bad, "enabled": enabled,
+                                       "config": mask_config(disk),
+                                       "features": feature_status(disk),
+                                       "note": note})
                 if u.path == "/api/settings":
                     cfg = merge_config(cfg, body); save_config(cfg); TRANSLATOR.clear()
-                    return self._json({"ok": True, "config": mask_config(cfg),
-                                       "features": feature_status(cfg),
-                                       "missing": provider_readiness(cfg)})
+                    verified, disk, bad = verify_saved_config(cfg)
+                    return self._json({"ok": True, "verified": verified,
+                                       "verify_bad": bad,
+                                       "config": mask_config(disk),
+                                       "features": feature_status(disk),
+                                       "missing": provider_readiness(disk)})
                 if u.path == "/api/settings/import":
                     try:
                         cfg, applied = import_config(cfg, body.get("settings", body))
