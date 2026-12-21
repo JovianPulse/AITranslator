@@ -1,10 +1,10 @@
 # 愛翻譯（AI 翻譯）六版 Feature 矩陣
 
-更新：2026-12-21（空間版 space-2026.12.21.8 修雲端翻譯整合、Windows v1.6.11 preview 同步修 B站 AI 翻譯與雲端翻譯設定，皆已修待使用者複測；其餘四版維持本輪三實測問題修正版號，待裝置複測；前輪五項修正亦已修）。目前六版皆為 prerelease／preview／unsigned／未公證／XPI 未簽章，非正式版；正式版待使用者確認（門檻見文末「正式版門檻」）。
+更新：2026-12-21（空間版 space-2026.12.21.8 修雲端翻譯整合含 Bilibili Index-Translate，已修待使用者複測；其餘五版維持本輪三實測問題修正版號，待裝置複測；前輪五項修正亦已修）。目前六版皆為 prerelease／preview／unsigned／未公證／XPI 未簽章，非正式版；正式版待使用者確認（門檻見文末「正式版門檻」）。
 圖例：✅ 已完成（建置／沙盒驗證）｜◐ 部分支援（見註）｜❌ 不支援（見原因）｜
 待實測 = 尚未經使用者裝置／真實帳號確認，不等於已確認可用。
 
-| 功能 | Android v1.6.21 prerelease（debug 簽章、split ABI、versionCode 411–414） | Space space-2026.12.21.8 | Windows v1.6.11 preview | Extension v0.7.5（XPI 未簽章） | iOS v0.4.4 unsigned | macOS v0.1.4 universal 未公證 |
+| 功能 | Android v1.6.22 prerelease（debug 簽章、split ABI、versionCode 421–424） | Space space-2026.12.21.8 | Windows v1.6.10 preview | Extension v0.7.5（XPI 未簽章） | iOS v0.4.4 unsigned | macOS v0.1.4 universal 未公證 |
 |---|---|---|---|---|---|---|
 | 四入口（影片→對話→語音→畫面/截圖/文字） | ✅ | ✅ | ✅ | ◐ popup 三入口＋頁面疊加 | ✅ | ✅ 側邊欄＋選單列 |
 | YouTube 播放（官方嵌入） | ✅ | ✅ | ✅ | ✅ 頁面內 | ✅ | ✅ |
@@ -22,7 +22,7 @@
 | 搜尋結果翻譯 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | 發言草稿（語氣預覽） | ✅ | ✅ | ✅ | ✅ 填框 | ✅ | ✅ 複製貼上 |
 | 登入發言 | ✅ 自建 Client ID OAuth | ◐ Twitch 登入供搜尋；YouTube 複製貼上 | ❌ 未內建，複製貼上 | ◐ 頁面填框送出 | ✅ 自建 Client ID | ◐ 自建 Client ID（Google/Twitch 登入入口，待真帳號） |
-| Index-Translate 一鍵範本 | ✅ | ✅ 伺服器代連（.8：範本依序寫入＋讀回驗證才宣稱成功、引擎立即保存；Bilibili 影片頁一鍵啟用入口，只換②文字翻譯、①語音轉文字仍自選、雲端翻譯不需下載） | ✅ | ◐ 經 Windows 本地版代理（直連 WAF 412） | ✅ | ✅ 原生直連 |
+| Index-Translate 一鍵範本 | ✅ v1.6.22：②文字翻譯直接顯示「B站 AI 翻譯（Index-Translate，免費免金鑰）」卡片＋啟用/停用/連線測試、目前引擎；播放器附近顯示目前翻譯引擎＋切換入口；範本套用/停用/切換寫入後讀回驗證，失敗明示；Index 請求（含 /models）帶瀏覽器 UA＋Referer/Origin，412 白話明示退回不重試；全中文 prompt＋簡體/粵語殘留把關 | ✅ 伺服器代連（.8：範本依序寫入＋讀回驗證才宣稱成功、引擎立即保存；Bilibili 影片頁一鍵啟用入口，只換②文字翻譯、①語音轉文字仍自選、雲端翻譯不需下載） | ✅ | ◐ 經 Windows 本地版代理（直連 WAF 412） | ✅ | ✅ 原生直連 |
 | OCR | ✅ ML Kit 預設＋PP-OCRv6 small 進階 | ✅ Tesseract.js | ◐ 本地 tesseract／雲端視覺 | ◐ 雲端視覺 only | ✅ Apple Vision | ✅ Apple Vision＋全螢幕擷取 |
 | 語音／對話翻譯 | ✅ 裝置 ASR＋TTS | ◐ 瀏覽器辨識／裝置模型 | ✅ 本地/雲端 ASR | ◐ 需後端 | ✅ Apple Speech | ✅ Apple Speech＋朗讀 |
 | 雲端/本地模型設定 | ✅ 金鑰遮罩 | ✅ 金鑰存伺服器 | ✅ 本機保存 | ✅ 本機保存 | ✅ Keychain | ✅ Keychain |
@@ -37,7 +37,7 @@
 | Bilibili 登入提示處理 | ◐ 官方頁登入提示自動關閉（記住偏好／可切顯示手動登入；不讀傳 Cookie、不代登入）＋嵌入／官方頁播放方式切換，待真機複測；嵌入內提示跨來源無法自動關閉（已知限制，後路切官方頁） | ◐ 登入提示說明（探針實走），待裝置複測；嵌入內無法自動關閉 | ◐ 登入提示說明，待真機；嵌入內無法自動關閉 | ◐ 登入提示說明，待真瀏覽器；嵌入內無法自動關閉 | ◐ 登入導向攔截提示卡（CI 模擬器） | ◐ 登入攔截提示卡，待 Mac 實測 |
 | 翻譯延遲優化／診斷 | ✅ 斷句停頓不重複計時、partial 先行快速譯文、快取、精修 6 句／3 秒、管線各段耗時診斷（61 單元測試＋assembleRelease＋分 ABI CI 通過，待真機複測延遲） | ✅ 延遲診斷補齊（探針實走診斷數字），待裝置複測 | ✅ 延遲診斷誠實標示（263 測試 CI 通過），待真機 | ✅ 延遲標示（fixture 測試 CI 通過），待真瀏覽器 | ✅ 延遲診斷＋舊譯文不覆蓋新句（CI 模擬器通過） | ✅ 延遲診斷（CI 通過），待 Mac 實測 |
 | 簽章狀態 | debug 簽章 prerelease（解除安裝舊版、設定與模型重置） | 空間內部署 | preview zip 未簽章 | XPI 未簽章 | unsigned IPA（不能裝真 iPhone） | universal、ad-hoc 簽章、未公證 |
-| 成品位置 | GitHub Release [`android-v1.6.21`](https://github.com/JovianPulse/AITranslator/releases/tag/android-v1.6.21) 分 ABI prerelease（arm64-v8a 29,401,627 bytes） | Muse 空間（space-2026.12.21.8，原始碼不在 repo） | Release [`windows-v1.6.11`](https://github.com/JovianPulse/AITranslator/releases/tag/windows-v1.6.11) preview zip 282,715 bytes（B站 AI 翻譯卡片入口/範本讀回驗證/WAF 瀏覽器標頭/412 白話/粵語把關/雲端設定修正；275 測試＋沙盒真連線實打各路徑，Windows 真機待實測） | Release [`extension-v0.7.5`](https://github.com/JovianPulse/AITranslator/releases/tag/extension-v0.7.5) zip／xpi 各 129,848 bytes | Release [`ios-v0.4.4`](https://github.com/JovianPulse/AITranslator/releases/tag/ios-v0.4.4) unsigned IPA 666,213 bytes | Release [`macos-v0.1.4`](https://github.com/JovianPulse/AITranslator/releases/tag/macos-v0.1.4) universal DMG 1,487,461 bytes＋app.zip |
+| 成品位置 | GitHub Release [`android-v1.6.22`](https://github.com/JovianPulse/AITranslator/releases/tag/android-v1.6.22) 分 ABI prerelease（debug 簽章，解除安裝舊版、設定與模型重置） | Muse 空間（space-2026.12.21.8，原始碼不在 repo） | Release [`windows-v1.6.10`](https://github.com/JovianPulse/AITranslator/releases/tag/windows-v1.6.10) preview zip 273,399 bytes | Release [`extension-v0.7.5`](https://github.com/JovianPulse/AITranslator/releases/tag/extension-v0.7.5) zip／xpi 各 129,848 bytes | Release [`ios-v0.4.4`](https://github.com/JovianPulse/AITranslator/releases/tag/ios-v0.4.4) unsigned IPA 666,213 bytes | Release [`macos-v0.1.4`](https://github.com/JovianPulse/AITranslator/releases/tag/macos-v0.1.4) universal DMG 1,487,461 bytes＋app.zip |
 
 ## 共同邊界
 

@@ -632,7 +632,14 @@ public final class BilibiliCore {
     public static final String INDEX_ENDPOINT =
             "https://index-translate.bilibili.com/v1";
     public static final String INDEX_MODEL = "Index-Translate-35B-A3B";
-    public static final String INDEX_UA = "Index-Translate-Client/1.0";
+    // v1.6.22 WAF：非瀏覽器身分請求回 HTTP 412（實測預設 UA 412、
+    // 瀏覽器 UA＋Referer/Origin 200）。Index 請求一律帶瀏覽器身分，
+    // 含 /models 清單/分項測試，不只 chat/completions。
+    public static final String INDEX_UA =
+            "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 "
+            + "(KHTML, like Gecko) Chrome/120.0.6099.43 Mobile Safari/537.36";
+    public static final String INDEX_REFERER = "https://www.bilibili.com/";
+    public static final String INDEX_ORIGIN = "https://www.bilibili.com";
     public static final String INDEX_TEMPLATE_NAME =
             "Bilibili Index-Translate（免費公開 API，免申請）";
 
@@ -642,13 +649,71 @@ public final class BilibiliCore {
                 .equalsIgnoreCase(INDEX_ENDPOINT);
     }
 
-    /** 目標語言指令：繁中必須明寫台灣用語，只寫「中文」會出簡體。 */
+    /** 目標語言指令：全中文 prompt。v1.6.22：語言名一律中文寫法，
+     *  不把 English/日本語等原文語言名混入 prompt（空間版實測會誘發
+     *  粵語書面語）；繁中明寫台灣用語＋禁簡體/大陸用語/粵語書面語。 */
     public static String targetInstruction(String targetCode, String targetName) {
-        if ("zh-TW".equals(targetCode))
-            return "繁體中文（台灣用語，使用台灣慣用詞彙與標點，"
-                    + "不要使用簡體字或中國大陸用語）";
-        if ("zh-CN".equals(targetCode)) return "简体中文（中国大陆用语）";
-        return targetName;
+        if (targetCode == null) targetCode = "";
+        switch (targetCode) {
+            case "zh-TW":
+                return "繁體中文（台灣用語，使用台灣慣用詞彙與標點，"
+                        + "不要使用簡體字、中國大陸用語或粵語書面語，"
+                        + "不要出現「唔、嘅、咗、喺、冇、佢哋」等粵語字）";
+            case "zh-CN": return "簡體中文（中國大陸用語）";
+            case "en": return "英文";
+            case "ja": return "日文";
+            case "ko": return "韓文";
+            case "es": return "西班牙文";
+            case "fr": return "法文";
+            case "de": return "德文";
+            case "vi": return "越南文";
+            case "th": return "泰文";
+            case "id": return "印尼文";
+            case "ar": return "阿拉伯文";
+            case "ru": return "俄文";
+            case "yue": return "粵語（香港口語用字）";
+            default:
+                return targetName == null || targetName.trim().isEmpty()
+                        ? "繁體中文（台灣用語）" : targetName.trim();
+        }
+    }
+
+    /** HTTP 錯誤白話化：412 是 Bilibili 網站防護擋下非瀏覽器請求，
+     *  不是金鑰問題；明示退回、不無限重試。HTML 錯誤頁不整段顯示。 */
+    public static String friendlyHttpError(int code, String body,
+                                           boolean index) {
+        if (code == 412)
+            return "HTTP 412：B站 AI 翻譯被 Bilibili 網站防護擋下"
+                    + "（非瀏覽器請求被攔，不是金鑰問題）。已退回本地/"
+                    + "快速譯文，不會一直重試；稍後再試，或改用其他雲端翻譯";
+        if (code == 429)
+            return "HTTP 429：雲端翻譯請求太頻繁/額度受限，已退回本地/"
+                    + "快速譯文，稍後再試";
+        if (code == 401 || code == 403)
+            return "HTTP " + code + "：雲端金鑰無效或無權限"
+                    + (index ? "（Index 免金鑰，可能是公開端點暫時限制，"
+                            + "已退回本地/快速譯文）"
+                            : "，請檢查金鑰（遮罩欄位）");
+        if (code >= 500)
+            return "HTTP " + code + "：雲端翻譯服務暫時異常，已退回本地/"
+                    + "快速譯文，稍後再試";
+        String b = body == null ? "" : body.trim();
+        if (b.startsWith("<")) b = "";
+        if (b.length() > 160) b = b.substring(0, 160);
+        return "HTTP " + code + (b.isEmpty() ? "：雲端翻譯請求失敗" : "：" + b);
+    }
+
+    /** 412/401/403/400 重試不會變好，不重試（避免無限/浪費重試）。 */
+    public static boolean shouldRetryHttp(int code) {
+        return code != 412 && code != 401 && code != 403 && code != 400;
+    }
+
+    /** 從例外訊息解析 HTTP 碼（friendlyHttpError 格式），無則 -1。 */
+    public static int httpCodeOf(String message) {
+        if (message == null) return -1;
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("HTTP (\\d{3})").matcher(message);
+        return m.find() ? parseInt(m.group(1), -1) : -1;
     }
 
     /** kind: subtitle / chat / search / draft / image / plain。 */

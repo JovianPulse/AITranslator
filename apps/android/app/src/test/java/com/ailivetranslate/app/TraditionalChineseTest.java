@@ -31,4 +31,15 @@ public class TraditionalChineseTest {
         assertTrue(TraditionalChinese.containsSimplifiedOnly("这个"));
         assertFalse(TraditionalChinese.containsSimplifiedOnly(""));
     }
+
+    // v1.6.22：粵語書面語殘留偵測；台灣不誤轉成臺灣
+    @Test public void cantoneseResidueAndTaiwanNotDamaged() {
+        assertTrue(TraditionalChinese.containsCantoneseWritten("佢哋唔知咗"));
+        assertFalse(TraditionalChinese.containsCantoneseWritten(
+                "他們不知道，台灣的軟體很好用"));
+        String out = TraditionalChinese.normalize(
+                "台湾的软件在网络上很受欢迎", "zh-TW");
+        assertTrue(out.contains("台灣"));
+        assertFalse(out.contains("臺灣"));
+    }
 }

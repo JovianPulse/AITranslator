@@ -240,6 +240,33 @@ public class BilibiliCoreTest {
                 null, null).contains("彈幕"));
     }
 
+    // v1.6.22：全中文 prompt（不混 English/日本語）、瀏覽器身分、412 白話不重試
+    @Test public void indexPromptChineseOnlyAndWaf() {
+        String en = BilibiliCore.indexPrompt("plain", "en", "English",
+                null, null);
+        assertTrue(en.contains("翻成英文"));
+        assertFalse(en.contains("English"));
+        String ja = BilibiliCore.indexPrompt("draft", "ja", "日本語",
+                null, "polite");
+        assertTrue(ja.contains("翻成日文"));
+        assertFalse(ja.contains("日本語"));
+        assertTrue(BilibiliCore.targetInstruction("zh-TW", "繁體中文")
+                .contains("粵語書面語"));
+        assertTrue(BilibiliCore.INDEX_UA.startsWith("Mozilla/5.0"));
+        assertTrue(BilibiliCore.INDEX_REFERER.contains("bilibili.com"));
+        String e412 = BilibiliCore.friendlyHttpError(412,
+                "<!DOCTYPE html><html>blocked</html>", true);
+        assertTrue(e412.contains("412"));
+        assertTrue(e412.contains("退回"));
+        assertFalse(e412.contains("<html>"));
+        assertFalse(BilibiliCore.shouldRetryHttp(412));
+        assertFalse(BilibiliCore.shouldRetryHttp(401));
+        assertTrue(BilibiliCore.shouldRetryHttp(429));
+        assertTrue(BilibiliCore.shouldRetryHttp(503));
+        assertEquals(412, BilibiliCore.httpCodeOf(e412));
+        assertEquals(-1, BilibiliCore.httpCodeOf("連線逾時"));
+    }
+
     @Test public void numberedBatchAlignment() {
         List<String> lines = Arrays.asList("こんばんは", "草", "ナイス");
         assertEquals("1. こんばんは\n2. 草\n3. ナイス",

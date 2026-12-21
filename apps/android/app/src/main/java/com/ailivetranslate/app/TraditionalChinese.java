@@ -169,6 +169,18 @@ final class TraditionalChinese {
         return convert(text);
     }
 
+    // 粵語書面語專用字（繁體台灣書面語不用）：目標 zh-TW 時殘留偵測。
+    // 刻意只收無歧義字，避免「睇/諗」等偶見字誤判。
+    private static final String CANTONESE_ONLY = "唔嘅咗喺冇佢哋嘢嚟俾畀啲咁乜嘞喎噉";
+
+    /** 是否含粵語書面語字（目標繁體台灣時觸發強 prompt 重試）。 */
+    static boolean containsCantoneseWritten(String text) {
+        if (text == null) return false;
+        for (int i = 0; i < text.length(); i++)
+            if (CANTONESE_ONLY.indexOf(text.charAt(i)) >= 0) return true;
+        return false;
+    }
+
     /** 是否仍含明顯簡體專用字（轉換後殘留偵測，觸發強 prompt 重試）。 */
     static boolean containsSimplifiedOnly(String text) {
         if (text == null) return false;

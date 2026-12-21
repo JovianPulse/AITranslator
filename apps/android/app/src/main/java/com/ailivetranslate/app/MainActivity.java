@@ -366,6 +366,9 @@ public class MainActivity extends Activity {
     private CheckBox cloudBox, cloudStreamBox;
     private final CheckBox[] cloudFeatBoxes = new CheckBox[4];
     private TextView cloudDiagInfo, localSvcInfo, settingsInfo;
+    // v1.6.22 ②文字翻譯 B站 AI 翻譯卡片（設定區直接可見，不藏進階）
+    private TextView indexCardInfo;
+    private Button indexEnableBtn, indexDisableBtn;
     private EditText fGlossary;
     private CheckBox refineBox;
     private Button unusedDeleteBtn;
@@ -1259,6 +1262,9 @@ public class MainActivity extends Activity {
             } catch (Exception e) {
                 last = e;
                 recordCloudUsage(chars, false);
+                // v1.6.22：412 防護擋下/金鑰錯誤重試不會變好，立即退回
+                if (!BilibiliCore.shouldRetryHttp(
+                        BilibiliCore.httpCodeOf(e.getMessage()))) break;
                 if (attempt < cloudRetries()) Thread.sleep(600L * (attempt + 1));
             }
         }
@@ -1290,7 +1296,13 @@ public class MainActivity extends Activity {
         if (stream) body.put("stream", true);
         HttpURLConnection c = open(base.replaceAll("/+$", "") + "/chat/completions",
                 "POST", cloudTimeoutMs());
-        if (index) c.setRequestProperty("User-Agent", BilibiliCore.INDEX_UA);
+        if (index) {
+            // v1.6.22 WAF：瀏覽器 UA＋Referer/Origin，否則 HTTP 412
+            c.setRequestProperty("User-Agent", BilibiliCore.INDEX_UA);
+            c.setRequestProperty("Referer", BilibiliCore.INDEX_REFERER);
+            c.setRequestProperty("Origin", BilibiliCore.INDEX_ORIGIN);
+            c.setRequestProperty("Accept-Language", "zh-TW,zh;q=0.9");
+        }
         if (key != null && !key.trim().isEmpty())
             c.setRequestProperty("Authorization", "Bearer " + key.trim());
         c.setRequestProperty("Content-Type", "application/json");
@@ -1308,8 +1320,8 @@ public class MainActivity extends Activity {
         }
         String text = all.toString();
         if (code < 200 || code >= 300)
-            throw new Exception("HTTP " + code + "："
-                    + text.substring(0, Math.min(200, text.length())).trim());
+            throw new Exception(BilibiliCore.friendlyHttpError(code, text,
+                    index));
         if (stream && text.contains("data:")) {
             StringBuilder out = new StringBuilder();
             for (String line : text.split("\n")) {
@@ -1355,8 +1367,9 @@ public class MainActivity extends Activity {
         out = TraditionalChinese.normalize(out == null ? "" : out.trim(),
                 targetCode);
         if ("zh-TW".equals(targetCode)
-                && TraditionalChinese.containsSimplifiedOnly(out)) {
-            diagLastError = "雲端譯文殘留簡體字，已以繁體台灣強 prompt 重試";
+                && (TraditionalChinese.containsSimplifiedOnly(out)
+                        || TraditionalChinese.containsCantoneseWritten(out))) {
+            diagLastError = "雲端譯文殘留簡體/粵語書面語，已以繁體台灣強 prompt 重試";
             try {
                 String retry = cloudTranslateOnce(text, targetCode,
                         targetName, kind, tone, context, true);
@@ -1394,8 +1407,8 @@ public class MainActivity extends Activity {
                         .contextInstruction(context);
             if (strongTraditional)
                 prompt += "重要：必須使用繁體中文（台灣）輸出，嚴禁任何"
-                        + "簡體字與中國大陸用語（软件→軟體、视频→影片、"
-                        + "网络→網路）。";
+                        + "簡體字、中國大陸用語（软件→軟體、视频→影片、"
+                        + "网络→網路）與粵語書面語（唔、嘅、咗、喺、冇）。";
             JSONArray msgs = new JSONArray();
             msgs.put(new JSONObject().put("role", "system").put("content", prompt));
             msgs.put(new JSONObject().put("role", "user").put("content", text));
@@ -1437,7 +1450,9 @@ public class MainActivity extends Activity {
                         parsed.get(i) == null ? "" : parsed.get(i).trim(),
                         targetLang());
                 if ("zh-TW".equals(targetLang())
-                        && TraditionalChinese.containsSimplifiedOnly(line)) {
+                        && (TraditionalChinese.containsSimplifiedOnly(line)
+                                || TraditionalChinese
+                                        .containsCantoneseWritten(line))) {
                     try {
                         line = cloudTranslateKind(lines.get(i), targetLang(),
                                 LANG_NAMES[langSpinner
@@ -1505,7 +1520,15 @@ public class MainActivity extends Activity {
     }
     private String[] httpGetRaw(String url, String key) throws Exception {
         HttpURLConnection c = open(url, "GET", cloudTimeoutMs());
-        if (key != null && !key.trim().isEmpty())
+        boolean index = url != null && url.startsWith(BilibiliCore.INDEX_ENDPOINT);
+        if (index) {
+            // v1.6.22：/models 清單/分項測試同樣帶瀏覽器身分，避免 412
+            // （舊版未設 UA，Dalvik 預設 UA 會被防護擋下）；免金鑰不送假金鑰
+            c.setRequestProperty("User-Agent", BilibiliCore.INDEX_UA);
+            c.setRequestProperty("Referer", BilibiliCore.INDEX_REFERER);
+            c.setRequestProperty("Origin", BilibiliCore.INDEX_ORIGIN);
+            c.setRequestProperty("Accept-Language", "zh-TW,zh;q=0.9");
+        } else if (key != null && !key.trim().isEmpty())
             c.setRequestProperty("Authorization", "Bearer " + key.trim());
         int code = c.getResponseCode();
         InputStream in = code >= 200 && code < 300 ? c.getInputStream() : c.getErrorStream();
@@ -1539,11 +1562,16 @@ public class MainActivity extends Activity {
             String[] r = httpGetRaw(base + "/models", key);
             long ms = System.currentTimeMillis() - t0;
             int code = Integer.parseInt(r[0]);
-            String reach = "✓ 位址可達（HTTP " + code + "，" + ms + "ms）";
+            boolean index = BilibiliCore.isIndexEndpoint(base);
+            String reach = code == 412
+                    ? "✗ " + BilibiliCore.friendlyHttpError(412, "", true)
+                    : "✓ 位址可達（HTTP " + code + "，" + ms + "ms）";
             String keyPart;
-            if (code == 401 || code == 403) keyPart = "✗ 金鑰無效或無權限";
+            if (code == 412) keyPart = "免金鑰（不是金鑰問題）";
+            else if (code == 401 || code == 403) keyPart = "✗ 金鑰無效或無權限";
             else if (code >= 200 && code < 300)
-                keyPart = (key == null || key.trim().isEmpty())
+                keyPart = index ? "✓ 免金鑰可存取（B站 AI 翻譯）"
+                        : (key == null || key.trim().isEmpty())
                         ? "✓ 免金鑰可存取（本地端點）" : "✓ 金鑰有效";
             else keyPart = "? 金鑰無法確認（供應商回 HTTP " + code + "）";
             String modelPart;
@@ -1561,8 +1589,76 @@ public class MainActivity extends Activity {
             return label + "：✗ 位址不可達（" + e.getMessage() + "）｜金鑰/模型無法確認";
         }
     }
+    /** 目前文字翻譯引擎白話名稱（影片頁/設定卡/診斷共用，同一真相）。 */
+    private String currentTranslateEngineName() {
+        if (indexTemplateEnabled() && cloudEnabledFor("video"))
+            return "B站 AI 翻譯（Index-Translate，免費免金鑰）";
+        if (cloudEnabledFor("video"))
+            return "雲端翻譯（" + hostOf(prefs.getString("trEndpoint", ""))
+                    + "／" + prefs.getString("trModel", "") + "）";
+        if (prefs.getBoolean("cloudEnabled", false))
+            return "ML Kit 裝置端（雲端已開但未設定完成，未填前用本地）";
+        return "ML Kit 裝置端（預設，免金鑰）";
+    }
+
+    /** v1.6.22 重新整理②文字翻譯卡片：目前引擎＋啟用/停用狀態。 */
+    private void refreshIndexCard() {
+        ui.post(() -> {
+            if (indexCardInfo != null)
+                indexCardInfo.setText("B站 AI 翻譯（Index-Translate，免費免金鑰）"
+                        + "\n狀態：" + (indexTemplateEnabled()
+                                ? "已啟用" : "未啟用（非預設，按啟用才會送文字到 Bilibili）")
+                        + "\n目前翻譯引擎：" + currentTranslateEngineName()
+                        + "\n文字/圖片會送到 Bilibili 伺服器翻譯，額度與限流"
+                        + "無保證，失敗自動退回 ML Kit。");
+            if (indexEnableBtn != null)
+                indexEnableBtn.setEnabled(!indexTemplateEnabled());
+            if (indexDisableBtn != null)
+                indexDisableBtn.setEnabled(indexTemplateEnabled());
+        });
+    }
+
+    /** 停用 B站 AI 翻譯：還原套用前的翻譯設定（無紀錄回預設並關雲端），
+     *  寫入後讀回驗證，失敗明示不假裝已停用。 */
+    private void disableIndexTemplate() {
+        String prevEp = prefs.getString("prevTrEndpoint", "");
+        String prevModel = prefs.getString("prevTrModel", "");
+        String prevKey = prefs.getString("prevTrKey", "");
+        boolean hasPrev = !prevEp.isEmpty()
+                && !BilibiliCore.isIndexEndpoint(prevEp);
+        String ep = hasPrev ? prevEp : "https://api.openai.com/v1";
+        String model = hasPrev && !prevModel.isEmpty() ? prevModel : "gpt-4o-mini";
+        String key = hasPrev ? prevKey : "";
+        if (providerSpinner != null) providerSpinner.setSelection(0);
+        fTrEndpoint.setText(ep); fTrModel.setText(model); fTrKey.setText(key);
+        if (BilibiliCore.isIndexEndpoint(prefs.getString("ocrEndpoint", ""))) {
+            fOcrEndpoint.setText(""); fOcrModel.setText(""); fOcrKey.setText("");
+        }
+        prefs.edit().putBoolean("indexTemplateEnabled", false)
+                .putInt("providerIdx", 0)
+                .putBoolean("cloudEnabled", hasPrev && cloudReady(ep, key))
+                .apply();
+        saveSettings(); refreshCloudBoxes(); updateSettingsDiag();
+        boolean ok = !prefs.getBoolean("indexTemplateEnabled", true)
+                && ep.equals(prefs.getString("trEndpoint", ""))
+                && model.equals(prefs.getString("trModel", ""));
+        if (ok) {
+            setStatus("已停用 B站 AI 翻譯，翻譯設定已還原並保存。"
+                    + "目前翻譯引擎：" + currentTranslateEngineName() + "。");
+            toast("B站 AI 翻譯已停用");
+        } else {
+            setStatus("⚠ 停用 B站 AI 翻譯保存失敗：設定讀回不一致，"
+                    + "目前翻譯引擎：" + currentTranslateEngineName()
+                    + "。請到進階設定確認翻譯端點後再試。");
+            toast("停用保存失敗，請看狀態說明");
+        }
+        refreshIndexCard();
+    }
+
     /** 一鍵套用 Index 範本：只設翻譯端點與模型（OCR 可選同步標用途），
-     *  不改 STT、不填假金鑰、不自動預設（使用者按了才啟用）。 */
+     *  不改 STT、不填假金鑰、不自動預設（使用者按了才啟用）。
+     *  v1.6.22：先切範本選單再寫欄位（舊版 saveSettings 會用選單舊值
+     *  蓋掉 providerIdx），寫入後讀回驗證，失敗明示不假裝已啟用。 */
     private void confirmApplyIndexTemplate() {
         final CheckBox ocrSync = new CheckBox(this);
         ocrSync.setText("同時套用到 OCR/圖文視覺（用途：截圖辨識＋翻譯，圖片送 Bilibili）");
@@ -1578,6 +1674,19 @@ public class MainActivity extends Activity {
                         + "它不能取得 Bilibili 站內 AI 字幕或影片音訊。")
                 .setView(ocrSync)
                 .setPositiveButton("套用並啟用", (d, w) -> {
+                    // 保存套用前設定，停用時可還原（已是 Index 則不覆蓋）
+                    if (!BilibiliCore.isIndexEndpoint(
+                            prefs.getString("trEndpoint", "")))
+                        prefs.edit()
+                            .putString("prevTrEndpoint",
+                                    prefs.getString("trEndpoint", ""))
+                            .putString("prevTrModel",
+                                    prefs.getString("trModel", ""))
+                            .putString("prevTrKey",
+                                    prefs.getString("trKey", ""))
+                            .apply();
+                    if (providerSpinner != null)
+                        providerSpinner.setSelection(PROVIDER_INDEX);
                     fTrEndpoint.setText(BilibiliCore.INDEX_ENDPOINT);
                     fTrModel.setText(BilibiliCore.INDEX_MODEL);
                     fTrKey.setText("");
@@ -1590,14 +1699,30 @@ public class MainActivity extends Activity {
                             .putBoolean("indexTemplateEnabled", true)
                             .putBoolean("cloudEnabled", true).apply();
                     saveSettings(); refreshCloudBoxes(); updateSettingsDiag();
-                    setStatus("已套用 " + BilibiliCore.INDEX_TEMPLATE_NAME
-                            + "：翻譯端點與模型已設定（免金鑰），雲端翻譯已開啟，"
-                            + (ocrSync.isChecked()
-                                    ? "OCR/圖文視覺已同步（截圖辨識＋翻譯）。"
-                                    : "OCR 未同步。")
-                            + "STT 未更動。失敗會退回 ML Kit。按「Index-Translate "
-                            + "連線測試」可一鍵驗證。");
-                    toast("Index 範本已啟用（免金鑰）");
+                    // 讀回驗證：真的寫入保存才宣稱啟用
+                    boolean ok = indexTemplateEnabled()
+                            && BilibiliCore.INDEX_MODEL.equals(
+                                    prefs.getString("trModel", ""))
+                            && prefs.getBoolean("cloudEnabled", false)
+                            && prefs.getInt("providerIdx", -1) == PROVIDER_INDEX;
+                    if (ok) {
+                        setStatus("已啟用 B站 AI 翻譯（Index-Translate，免費免金鑰）"
+                                + "並保存：翻譯端點與模型已設定，雲端翻譯已開啟，"
+                                + (ocrSync.isChecked()
+                                        ? "OCR/圖文視覺已同步（截圖辨識＋翻譯）。"
+                                        : "OCR 未同步。")
+                                + "STT 未更動。失敗會退回 ML Kit。目前翻譯引擎："
+                                + currentTranslateEngineName()
+                                + "。按「連線測試」可一鍵驗證。");
+                        toast("B站 AI 翻譯已啟用（免金鑰）");
+                    } else {
+                        setStatus("⚠ B站 AI 翻譯套用保存失敗：設定讀回不一致，"
+                                + "尚未啟用，目前翻譯引擎："
+                                + currentTranslateEngineName()
+                                + "。請再按一次啟用，或到進階設定確認翻譯端點。");
+                        toast("套用保存失敗，請看狀態說明");
+                    }
+                    refreshIndexCard();
                 })
                 .setNegativeButton("取消", null)
                 .show();
@@ -1620,7 +1745,8 @@ public class MainActivity extends Activity {
                                 "えっ、マジで？昨日の配信めっちゃ面白かったのに、途中で寝落ちしちゃった")));
                 String out = sendChat(BilibiliCore.INDEX_ENDPOINT, null, body, false);
                 sb.append("文字翻譯：✓ ").append(System.currentTimeMillis() - t0)
-                        .append("ms\n測試句譯文：").append(out);
+                        .append("ms\n測試句譯文：")
+                        .append(TraditionalChinese.normalize(out.trim(), "zh-TW"));
             } catch (Exception e) {
                 sb.append("文字翻譯：✗ ").append(e.getMessage())
                         .append("（公開端點可能限流/暫時不可用，翻譯會退回 ML Kit）");
@@ -1705,7 +1831,9 @@ public class MainActivity extends Activity {
                 String[] r = httpGetRaw(base + "/models", keyF.getText().toString());
                 int code = Integer.parseInt(r[0]);
                 if (code < 200 || code >= 300)
-                    throw new Exception("HTTP " + code + "（金鑰或位址可能不對）");
+                    throw new Exception(BilibiliCore.friendlyHttpError(code,
+                            r[1], base.startsWith(BilibiliCore.INDEX_ENDPOINT))
+                            + "（仍可直接手填模型名）");
                 ArrayList<String> ids = parseModelIds(r[1]);
                 if (ids.isEmpty()) throw new Exception("清單為空或格式不同，請手填模型名");
                 String[] arr = ids.toArray(new String[0]);
@@ -1749,7 +1877,9 @@ public class MainActivity extends Activity {
                             + "文字/圖片送 Bilibili）"
                     : prefs.getString("trKey", "").isEmpty() ? "未填" : "已填（遮罩）")
             + "\n"
-            + "Index 範本：" + (indexTemplateEnabled() ? "已啟用" : "未啟用")
+            + "目前翻譯引擎：" + currentTranslateEngineName() + "\n"
+            + "B站 AI 翻譯（Index-Translate）："
+            + (indexTemplateEnabled() ? "已啟用" : "未啟用（非預設）")
             + "｜雙軌精修字幕：" + (refineEnabled() ? "開（快速軌先顯示，"
                     + "Index 批次精修後替換）" : "關/未啟用範本")
             + "｜實際快速引擎：" + (cloudEnabledFor("video")
@@ -1777,6 +1907,7 @@ public class MainActivity extends Activity {
             if (cloudDiagInfo != null && cloudDiagInfo.getText().toString().isEmpty())
                 cloudDiagInfo.setText(effectiveSettingsText());
         });
+        refreshIndexCard();
     }
     private void refreshCloudBoxes() {
         if (cloudBox != null) cloudBox.setChecked(prefs.getBoolean("cloudEnabled", false));
@@ -1805,7 +1936,7 @@ public class MainActivity extends Activity {
         try {
             JSONObject o = new JSONObject();
             o.put("app", "AITranslator-settings");
-            o.put("version", "1.6.9");
+            o.put("version", "1.6.22");
             o.put("note", "不含任何金鑰/token，匯入後需重新填金鑰");
             for (String k : EXPORT_STR) o.put(k, prefs.getString(k, ""));
             for (String k : EXPORT_INT) o.put(k, prefs.getInt(k, 0));
@@ -2686,7 +2817,14 @@ public class MainActivity extends Activity {
         title.setTextColor(C_TEXT); title.setTypeface(Typeface.DEFAULT_BOLD);
         root.addView(title);
         TextView subtitleHint = new TextView(this);
-        subtitleHint.setText("AI 翻譯・即時辨識翻譯字幕（預設繁體中文）");
+        String versionName = "";
+        try {
+            versionName = getPackageManager()
+                    .getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Exception ignored) {}
+        subtitleHint.setText("AI 翻譯・即時辨識翻譯字幕（預設繁體中文）"
+                + (versionName == null || versionName.isEmpty()
+                        ? "" : "｜v" + versionName));
         subtitleHint.setTextSize(13); subtitleHint.setTextColor(C_MUTED);
         subtitleHint.setPadding(dp(2), dp(2), 0, dp(14));
         root.addView(subtitleHint);
@@ -2994,14 +3132,28 @@ public class MainActivity extends Activity {
         LinearLayout refineRow = new LinearLayout(this);
         refineRow.setGravity(Gravity.CENTER_VERTICAL);
         refineStatusView = infoText(); refineStatusView.setTextSize(12);
-        refineStatusView.setText("雙軌精修：快速軌即時顯示；啟用 Index 範本後"
-                + "背景批次精修替換（進階設定可開關）。");
+        refineStatusView.setText("目前翻譯引擎：ML Kit 裝置端（預設，免金鑰）"
+                + "｜雙軌精修：快速軌即時顯示，啟用 B站 AI 翻譯後背景批次精修替換。");
         refineStatusView.setLayoutParams(new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         Button refineHistBtn = btn("精修紀錄");
         refineHistBtn.setMinWidth(0); refineHistBtn.setMinHeight(dp(48));
+        refineHistBtn.setSingleLine(true);
         refineHistBtn.setOnClickListener(v -> showRefineHistory());
-        refineRow.addView(refineStatusView); refineRow.addView(refineHistBtn);
+        // v1.6.22 播放器附近顯示目前翻譯引擎＋切換入口（捲到②文字翻譯卡）
+        Button engineSwitchBtn = btn("切換翻譯引擎");
+        engineSwitchBtn.setMinWidth(0); engineSwitchBtn.setMinHeight(dp(48));
+        engineSwitchBtn.setSingleLine(true);
+        engineSwitchBtn.setOnClickListener(v -> {
+            setStatus("目前翻譯引擎：" + currentTranslateEngineName()
+                    + "。在下方「② 文字翻譯」可啟用/停用 B站 AI 翻譯，"
+                    + "或進階設定改其他雲端端點/模型/金鑰。");
+            if (mainScroll != null && sharedSection != null)
+                mainScroll.post(() -> mainScroll.smoothScrollTo(0,
+                        Math.max(0, sharedSection.getTop() - dp(60))));
+        });
+        refineRow.addView(refineStatusView); refineRow.addView(engineSwitchBtn);
+        refineRow.addView(refineHistBtn);
         LinearLayout.LayoutParams rrLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -3176,15 +3328,39 @@ public class MainActivity extends Activity {
             @Override public void onNothingSelected(AdapterView<?> p) {}
         });
         sharedSection.addView(langSpinner);
-        sharedSection.addView(label("雲端模型（選用，預設本地）"));
+        sharedSection.addView(label("② 文字翻譯（預設 ML Kit 裝置端，雲端選用）"));
         TextView cloudHint = infoText();
-        cloudHint.setText("本地辨識/翻譯預設免金鑰。開啟雲端後，文字會送到你填的 "
+        cloudHint.setText("本地翻譯預設免金鑰。開啟雲端後，文字會送到你填的 "
             + "OpenAI 相容服務（可能收費、有延遲、注意隱私）；失敗自動退回本地並明示。"
-            + "金鑰只存手機本機、遮罩顯示。位址/模型/金鑰在進階設定「雲端/本地模型」填寫，"
-            + "變更自動套用；Ollama/LM Studio 本地端點免金鑰。");
+            + "金鑰只存手機本機、遮罩顯示。其他供應商位址/模型/金鑰在進階設定"
+            + "「雲端/本地模型」填寫，變更自動套用；Ollama/LM Studio 本地端點免金鑰。");
         sharedSection.addView(cloudHint);
+        // v1.6.22 B站 AI 翻譯卡片直接放在②文字翻譯，不藏進階設定範本選單
+        indexCardInfo = infoText();
+        indexCardInfo.setTextColor(C_TEXT);
+        indexCardInfo.setBackground(rounded(C_CARD, 14, C_STROKE, 1));
+        indexCardInfo.setPadding(dp(14), dp(12), dp(14), dp(12));
+        sharedSection.addView(indexCardInfo);
+        LinearLayout indexBtnRow = new LinearLayout(this);
+        indexEnableBtn = btn("啟用 B站 AI 翻譯（免費免金鑰）");
+        stylePrimary(indexEnableBtn);
+        indexEnableBtn.setOnClickListener(v -> confirmApplyIndexTemplate());
+        indexDisableBtn = btn("停用");
+        indexDisableBtn.setOnClickListener(v -> disableIndexTemplate());
+        Button indexTestBtn = btn("連線測試");
+        indexTestBtn.setOnClickListener(v -> testIndexTemplate());
+        for (Button b : new Button[]{indexEnableBtn, indexDisableBtn,
+                indexTestBtn}) {
+            b.setMinWidth(0); b.setSingleLine(true); b.setMinHeight(dp(52));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            lp.setMarginEnd(dp(8)); lp.topMargin = dp(8);
+            b.setLayoutParams(lp); indexBtnRow.addView(b);
+        }
+        sharedSection.addView(indexBtnRow);
+        refreshIndexCard();
         cloudBox = new CheckBox(this);
-        cloudBox.setText("啟用雲端翻譯（雲端需金鑰，本地端點免金鑰）");
+        cloudBox.setText("啟用雲端翻譯（一般雲端需金鑰；B站 AI 翻譯/本地端點免金鑰）");
         cloudBox.setTextColor(C_TEXT);
         cloudBox.setMinHeight(dp(48));
         cloudBox.setChecked(prefs.getBoolean("cloudEnabled", false));
@@ -3218,7 +3394,7 @@ public class MainActivity extends Activity {
         Button cloudTest = btn("分項測試雲端連線（位址/金鑰/模型）");
         cloudTest.setOnClickListener(v -> testCloudDetailed());
         sharedSection.addView(cloudTest);
-        Button advToggle = btn("進階設定（引擎細節/後端，平常不用動）▾");
+        Button advToggle = btn("進階設定（雲端端點/模型/金鑰・引擎細節，平常不用動）▾");
         LinearLayout.LayoutParams advLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         advLp.topMargin = dp(18); advToggle.setLayoutParams(advLp);
         root.addView(advToggle);
@@ -3227,7 +3403,8 @@ public class MainActivity extends Activity {
         advToggle.setOnClickListener(v -> {
             boolean show = advancedSection.getVisibility() != View.VISIBLE;
             advancedSection.setVisibility(show ? View.VISIBLE : View.GONE);
-            advToggle.setText(show ? "進階設定（引擎細節/後端）▴" : "進階設定（引擎細節/後端，平常不用動）▾");
+            advToggle.setText(show ? "進階設定（雲端端點/模型/金鑰・引擎細節）▴"
+                    : "進階設定（雲端端點/模型/金鑰・引擎細節，平常不用動）▾");
         });
 
 
@@ -3370,11 +3547,19 @@ public class MainActivity extends Activity {
             if (idx == PROVIDER_INDEX) { confirmApplyIndexTemplate(); return; }
             String url = PROVIDER_URLS[idx];
             fSttEndpoint.setText(url); fTrEndpoint.setText(url); fOcrEndpoint.setText(url);
-            prefs.edit().putInt("providerIdx", idx).apply();
-            saveSettings(); updateSettingsDiag();
-            setStatus("已套用範本：" + PROVIDER_NAMES[idx] + "（" + url + "）。"
+            prefs.edit().putInt("providerIdx", idx)
+                    .putBoolean("indexTemplateEnabled", false).apply();
+            saveSettings(); updateSettingsDiag(); refreshIndexCard();
+            boolean ok = url.equals(prefs.getString("trEndpoint", ""))
+                    && prefs.getInt("providerIdx", -1) == idx
+                    && !indexTemplateEnabled();
+            setStatus(ok ? "已套用範本並保存：" + PROVIDER_NAMES[idx]
+                    + "（" + url + "）。B站 AI 翻譯已停用。目前翻譯引擎："
+                    + currentTranslateEngineName() + "。"
                     + (idx >= 2 ? "請把 192.168.1.10 改成你電腦的區網 IP（手機 localhost 是手機自己），"
-                            + "並確認電腦已開啟該服務且允許區網連入。" : "請填金鑰與模型名。"));
+                            + "並確認電腦已開啟該服務且允許區網連入。" : "請填金鑰與模型名。")
+                    : "⚠ 範本套用保存失敗：設定讀回不一致，目前翻譯引擎："
+                    + currentTranslateEngineName() + "。請再試一次。");
         });
         cloudSection.addView(applyProvider);
         cloudSection.addView(label("辨識 STT 端點（語音用，圖文不用）"));
@@ -3903,7 +4088,11 @@ public class MainActivity extends Activity {
     }
 
     private void setRefineStatus(String msg) {
-        ui.post(() -> { if (refineStatusView != null) refineStatusView.setText(msg); });
+        ui.post(() -> {
+            if (refineStatusView != null)
+                refineStatusView.setText("目前翻譯引擎："
+                        + currentTranslateEngineName() + "｜" + msg);
+        });
     }
 
     private void showRefineHistory() {
@@ -4087,6 +4276,12 @@ public class MainActivity extends Activity {
                     : tempSpinner.getSelectedItemPosition())
             .putInt("ocrEngineIdx", ocrEngineSpinner == null ? ocrEngineIdx()
                     : ocrEngineSpinner.getSelectedItemPosition())
+            // v1.6.22：翻譯端點改離 Index 就清啟用旗標，避免之後手填
+            // Index 端點在未經同意下默默重新啟用送文字到 Bilibili
+            .putBoolean("indexTemplateEnabled",
+                    prefs.getBoolean("indexTemplateEnabled", false)
+                            && BilibiliCore.isIndexEndpoint(
+                                    fTrEndpoint.getText().toString().trim()))
             .apply();
         updateSettingsDiag();
     }
