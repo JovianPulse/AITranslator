@@ -96,7 +96,12 @@ public enum SelfTestCore {
             return a == b && !a.isEmpty ? 1 : 0
         }
         func bigrams(_ c: [Character]) -> Set<String> {
-            Set((0..<(c.count - 1)).map { String(c[$0]) + String(c[$0 + 1]) })
+            var out = Set<String>()
+            guard c.count > 1 else { return out }
+            for i in 0..<(c.count - 1) {
+                out.insert(String(c[i]) + String(c[i + 1]))
+            }
+            return out
         }
         let sa = bigrams(ca), sb = bigrams(cb)
         let inter = sa.intersection(sb).count
