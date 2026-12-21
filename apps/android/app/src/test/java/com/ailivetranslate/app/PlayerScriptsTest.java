@@ -14,7 +14,7 @@ public class PlayerScriptsTest {
         assertTrue(js.contains(".bili-mini-mask"));
         assertTrue(js.contains(".bili-mini-close-icon"));
         assertTrue(js.contains("MutationObserver"));
-        assertTrue(js.contains("window.__ailiveBiliLoginAuto=true"));
+        assertTrue(js.contains("var AUTO=true"));
         // 不讀 Cookie、不要求 SESSDATA、不攔截 API 偽造登入
         assertFalse(js.contains("document.cookie"));
         assertFalse(js.contains("SESSDATA"));
@@ -26,7 +26,7 @@ public class PlayerScriptsTest {
 
     @Test public void loginPromptOffScript() {
         String js = PlayerScripts.biliLoginPromptScript(false);
-        assertTrue(js.contains("window.__ailiveBiliLoginAuto=false"));
+        assertTrue(js.contains("var AUTO=false"));
         // 關閉自動關閉時不注入隱藏 tip 的 CSS
         assertTrue(js.contains("st.textContent=AUTO?"));
     }
