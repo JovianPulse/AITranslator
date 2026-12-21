@@ -4,7 +4,7 @@
 圖例：✅ 已完成（建置／沙盒驗證）｜◐ 部分支援（見註）｜❌ 不支援（見原因）｜
 待實測 = 尚未經使用者裝置／真實帳號確認，不等於已確認可用。
 
-| 功能 | Android v1.6.22 prerelease（debug 簽章、split ABI、versionCode 421–424） | Space space-2026.12.21.19 | Windows v1.6.16 preview | Extension v0.7.5（XPI 未簽章） | iOS v0.4.4 unsigned | macOS v0.1.5 universal 未公證 |
+| 功能 | Android v1.6.22 prerelease（debug 簽章、split ABI、versionCode 421–424） | Space space-2026.12.21.19 | Windows v1.6.16 preview | Extension v0.7.6（XPI 未簽章） | iOS v0.4.4 unsigned | macOS v0.1.5 universal 未公證 |
 |---|---|---|---|---|---|---|
 | 四入口（影片→對話→語音→畫面/截圖/文字） | ✅ | ✅ | ✅ | ◐ popup 三入口＋頁面疊加 | ✅ | ✅ 側邊欄＋選單列 |
 | YouTube 播放（官方嵌入） | ✅ | ✅ | ✅ | ✅ 頁面內 | ✅ | ✅ |
@@ -17,6 +17,8 @@
 | Bilibili 搜尋（影片/直播/番劇） | ✅ WBI | ✅ 伺服器 WBI（.13 三類徽章＋統計＋只看可嵌入篩選；搜尋樣本 20 支中 13 支禁止轉載） | ✅ WBI | ✅ popup 搜尋 | ✅ WBI | ✅ WBI |
 | 聊天翻譯（YouTube/Twitch） | ✅ | ✅ | ✅ | ✅ DOM 為主 | ✅ | ✅ |
 | 聊天重播三狀態 | ✅ | ✅ | ✅ | ◐ DOM 判定待真頁面 | ✅ | ✅ 跟隨已接上（待 Mac 真機複測） |
+| 影片留言讀取＋翻譯 | ◐ 六版同步中 | ◐ 六版同步中 | ◐ 六版同步中 | ✅ v0.7.6 DOM 主路徑捲動補翻＋Innertube／B站代理備援，待真頁面 | ◐ 六版同步中 | ◐ 六版同步中 |
+| Bilibili QR 掃碼登入 | ◐ 六版同步中 | ◐ 六版同步中 | ◐ 六版同步中 | ✅ v0.7.6 先偵測已登入/180 秒/poll 狀態機/session 本機遮罩，待真掃碼 | ◐ 六版同步中 | ◐ 六版同步中 |
 | Bilibili 彈幕翻譯 | ✅ 唯讀接入 | ◐ 沙盒出口可能連不上，照實降級 | ✅ WebSocket 實連驗證 | ◐ DOM，待真頁面 | ✅ 唯讀接入 | ✅ 唯讀接入（待真機） |
 | 雙軌精修字幕 | ✅ | ✅ | ✅ | ✅ 經 Windows 代理 | ✅ | ✅ |
 | 搜尋結果翻譯 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
@@ -39,7 +41,7 @@
 | 翻譯延遲優化／診斷 | ✅ 斷句停頓不重複計時、partial 先行快速譯文、快取、精修 6 句／3 秒、管線各段耗時診斷（61 單元測試＋assembleRelease＋分 ABI CI 通過，待真機複測延遲） | ✅ 延遲診斷補齊（探針實走診斷數字），待裝置複測 | ✅ 延遲診斷誠實標示（263 測試 CI 通過），待真機 | ✅ 延遲標示（fixture 測試 CI 通過），待真瀏覽器 | ✅ 延遲診斷＋舊譯文不覆蓋新句（CI 模擬器通過） | ✅ 延遲診斷（CI 通過），待 Mac 實測 |
 | 官方開啟＋麥克風字幕（禁止轉載/不可嵌入替代路） | ◐ 官方頁面模式 | ✅ .14 已交付待真機 | ✅ v1.6.15 嵌入可播同頁 AI 語音翻譯（本頁播放開喇叭→開始 AI 語音翻譯→麥克風聽喇叭、字幕疊播放器）＋v1.6.14：官方頁播放（開喇叭）→回本頁開始聆聽→麥克風聽聲音大字幕；無 WASAPI 系統音訊、不要戴耳機；無聲不送辨識（待真機） | ❌ | ❌ | ❌ |
 | 簽章狀態 | debug 簽章 prerelease（解除安裝舊版、設定與模型重置） | 空間內部署 | preview zip 未簽章 | XPI 未簽章 | unsigned IPA（不能裝真 iPhone） | universal、ad-hoc 簽章、未公證 |
-| 成品位置 | GitHub Release [`android-v1.6.22`](https://github.com/JovianPulse/AITranslator/releases/tag/android-v1.6.22) 分 ABI prerelease（debug 簽章，解除安裝舊版、設定與模型重置） | Muse 空間（space-2026.12.21.19，原始碼不在 repo） | Release [`windows-v1.6.16`](https://github.com/JovianPulse/AITranslator/releases/tag/windows-v1.6.16) preview（修語言參數缺口、自動退路、錯誤白話化，含 v1.6.15 全螢幕有感＋嵌入同頁 AI 語音翻譯（303 測試全過）/v1.6.14 官方開啟麥克風/v1.6.13 嵌入覆寫修正/v1.6.12 全螢幕防卡住；Windows 真機待實測） | Release [`extension-v0.7.5`](https://github.com/JovianPulse/AITranslator/releases/tag/extension-v0.7.5) zip／xpi 各 129,848 bytes | Release [`ios-v0.4.4`](https://github.com/JovianPulse/AITranslator/releases/tag/ios-v0.4.4) unsigned IPA 666,213 bytes | Release [`macos-v0.1.5`](https://github.com/JovianPulse/AITranslator/releases/tag/macos-v0.1.5) universal DMG 1,541,258 bytes＋app.zip 1,110,128 bytes（雲端翻譯設定一致性修正，CI 通過、待 Mac 實測） |
+| 成品位置 | GitHub Release [`android-v1.6.22`](https://github.com/JovianPulse/AITranslator/releases/tag/android-v1.6.22) 分 ABI prerelease（debug 簽章，解除安裝舊版、設定與模型重置） | Muse 空間（space-2026.12.21.19，原始碼不在 repo） | Release [`windows-v1.6.16`](https://github.com/JovianPulse/AITranslator/releases/tag/windows-v1.6.16) preview（修語言參數缺口、自動退路、錯誤白話化，含 v1.6.15 全螢幕有感＋嵌入同頁 AI 語音翻譯（303 測試全過）/v1.6.14 官方開啟麥克風/v1.6.13 嵌入覆寫修正/v1.6.12 全螢幕防卡住；Windows 真機待實測） | Release [`extension-v0.7.6`](https://github.com/JovianPulse/AITranslator/releases/tag/extension-v0.7.6) zip／xpi 各 152,201 bytes（留言讀取＋翻譯、登入死按鈕修正、Bilibili QR 掃碼登入；fixture CI 通過，待真瀏覽器） | Release [`ios-v0.4.4`](https://github.com/JovianPulse/AITranslator/releases/tag/ios-v0.4.4) unsigned IPA 666,213 bytes | Release [`macos-v0.1.5`](https://github.com/JovianPulse/AITranslator/releases/tag/macos-v0.1.5) universal DMG 1,541,258 bytes＋app.zip 1,110,128 bytes（雲端翻譯設定一致性修正，CI 通過、待 Mac 實測） |
 
 ## 共同邊界
 

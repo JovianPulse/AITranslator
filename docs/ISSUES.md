@@ -318,11 +318,13 @@ macOS v0.1.3 未公證（皆已被上方本輪版號取代）。
 | 登入發言未內建 | 低 | 複製貼上為主 | 需要時再評估自建 Client ID |
 | preview 未正式簽章／未切正式版 | 低 | 已知 | 真機通過後再決定 |
 
-## Extension v0.7.5（XPI 未簽章，zip／xpi 各 129,848 bytes）
+## Extension v0.7.6（XPI 未簽章，zip／xpi 各 152,201 bytes）
 
 | Issue | 嚴重度 | 狀態 | 下一步 |
 |---|---|---|---|
-| 本輪已修：全螢幕字幕疊加移入全螢幕元素、登入提示說明、延遲標示、workflow 版號把關 | 高 | fixture 測試 CI 通過，待真瀏覽器 | 真瀏覽器複測全螢幕疊加與登入提示說明 |
+| 本輪新增：影片留言讀取＋翻譯（DOM 主路徑捲動補翻、Innertube／B站公開評論經 Windows 本地代理備援、留言關閉明示、Twitch 不適用） | 高 | fixture 測試 CI 通過，待真瀏覽器 | 真頁面複測留言 DOM／Innertube／B站代理 |
+| 本輪已修：登入死按鈕（Firefox sendMessage promise 未接）＋Bilibili QR 掃碼登入（先偵測已登入、180 秒、poll 狀態機、session 本機遮罩不匯出、非官方文件端點明示） | 高 | fixture 測試 CI 通過，待真瀏覽器掃碼 | 真瀏覽器掃碼登入/登出複測 |
+| 前輪已修：全螢幕字幕疊加移入全螢幕元素、登入提示說明、延遲標示、workflow 版號把關 | 高 | fixture 測試 CI 通過，待真瀏覽器 | 真瀏覽器複測全螢幕疊加與登入提示說明 |
 | XPI 未簽章，Firefox Android 不能直接安裝 | 中 | 已知，AMO 簽章僅評估未授權 | 使用者決定時走 AMO unlisted 簽章 |
 | 真實頁面 DOM 選擇器（聊天／彈幕／搜尋／填框）未驗證 | 中 | fixture 測試通過 | 真瀏覽器實測 YouTube／Twitch／Bilibili 頁面 |
 | Index-Translate 直連被 WAF 412，需 Windows 本地版代理 | 低 | 已實作代理路徑 | 真機驗證代理延遲 |
