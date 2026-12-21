@@ -627,6 +627,25 @@ public enum ChatAuthCore {
         }
     }
 
+    // 裝置名依平台：macOS 複製核心時文案不可寫「手機」。
+    public static var deviceNoun: String {
+        #if os(macOS)
+        return "這台 Mac"
+        #else
+        return "你手機"
+        #endif
+    }
+    // Google 用戶端類型說明（設定頁與引導共用）：iOS 與 macOS 版
+    // 都用「iOS」類型用戶端＋Bundle ID＋PKCE＋reversed client ID
+    // 回呼（無 secret）；桌面類型＋loopback 是 Windows／Android 版
+    // 的路，填到本版會登入失敗。macOS 不是選「桌面應用程式」。
+    public static var googleClientTypeNote: String {
+        "Google 用戶端要選「iOS」類型並填 Bundle ID \(bundleId)"
+        + "（無 Client Secret、不用填 redirect URI）；不要選"
+        + "「桌面應用程式」（那是電腦桌面版 loopback 登入用的，"
+        + "填到本版會登入失敗）。"
+    }
+
     public static func wizardSteps(platform: String) -> [WizardStep] {
         if platform == "google" {
             return [
@@ -655,14 +674,14 @@ public enum ChatAuthCore {
                              ("權限 scope（核對用）", googleScope)]),
                 WizardStep(
                     title: "建立 OAuth 用戶端 ID（iOS 類型）",
-                    body: "1. 按下方按鈕開啟「憑證」頁。\n2. 按「建立憑證」→「OAuth 用戶端 ID」。\n3. 應用程式類型選「iOS」，這一步選錯會登入失敗（不要選桌面應用程式，那是電腦版用的）。\n4. 名稱貼下面複製的值。\n5. Bundle ID 欄位貼下面複製的值（本 App 的識別碼，必須一字不差）。\n6. 按建立，畫面會顯示 Client ID，下一步貼回 App。\n\niOS 類型沒有 Client Secret，不用填 redirect URI，App 登入後會自動跳回來。",
+                    body: "1. 按下方按鈕開啟「憑證」頁。\n2. 按「建立憑證」→「OAuth 用戶端 ID」。\n3. 應用程式類型選「iOS」，這一步選錯會登入失敗（不要選桌面應用程式；macOS 版也一樣選「iOS」類型＋本 App 的 Bundle ID）。\n4. 名稱貼下面複製的值。\n5. Bundle ID 欄位貼下面複製的值（本 App 的識別碼，必須一字不差）。\n6. 按建立，畫面會顯示 Client ID，下一步貼回 App。\n\niOS 類型沒有 Client Secret，不用填 redirect URI，App 登入後會自動跳回來。",
                     openLabel: "開啟憑證頁",
                     openURL: "https://console.cloud.google.com/apis/credentials",
                     copies: [("用戶端名稱", "愛翻譯聊天發言"),
                              ("Bundle ID", bundleId)]),
                 WizardStep(
                     title: "把 Client ID 貼回來",
-                    body: "把上一步畫面顯示的 Client ID 貼到下面欄位，按「儲存」。\n\nClient ID 通常以 .apps.googleusercontent.com 結尾。只存在你手機裡，不會上傳，也不要貼給任何人。",
+                    body: "把上一步畫面顯示的 Client ID 貼到下面欄位，按「儲存」。\n\nClient ID 通常以 .apps.googleusercontent.com 結尾。只存在\(deviceNoun)裡，不會上傳，也不要貼給任何人。",
                     input: 1),
                 WizardStep(
                     title: "登入＋測試連線",
@@ -691,11 +710,11 @@ public enum ChatAuthCore {
                 copies: [("權限 scope（核對用）", twitchScope)]),
             WizardStep(
                 title: "把 Client ID 貼回來",
-                body: "把 Client ID 貼到下面欄位，按「儲存」。\n\n只存在你手機裡，不會上傳。",
+                body: "把 Client ID 貼到下面欄位，按「儲存」。\n\n只存在\(deviceNoun)裡，不會上傳。",
                 input: 2),
             WizardStep(
                 title: "登入＋測試連線",
-                body: "1. 按「登入 Twitch」，App 會顯示代碼並開啟 twitch.tv/activate。\n2. 輸入代碼授權（只要求送聊天訊息的權限，搜尋共用這個登入、不需額外權限）。\n3. 回到 App 按「測試連線」確認登入有效。\n\n完成後就能在聊天面板直接送出訊息，搜尋也會改走官方完整搜尋（可分頁）；免登入複製貼上也還是可以用。登出會清除手機裡保存的登入 token。",
+                body: "1. 按「登入 Twitch」，App 會顯示代碼並開啟 twitch.tv/activate。\n2. 輸入代碼授權（只要求送聊天訊息的權限，搜尋共用這個登入、不需額外權限）。\n3. 回到 App 按「測試連線」確認登入有效。\n\n完成後就能在聊天面板直接送出訊息，搜尋也會改走官方完整搜尋（可分頁）；免登入複製貼上也還是可以用。登出會清除\(deviceNoun)裡保存的登入 token。",
                 input: 3),
         ]
     }

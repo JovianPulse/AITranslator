@@ -29,6 +29,7 @@ public final class SystemAudioRecognizer: NSObject, ObservableObject {
     private var task: SFSpeechRecognitionTask?
     private var localeCode: String = "ja-JP"
     private var lastFinal: String = ""
+    private var taskStartedAt = Date.distantPast
 
     public func start(localeCode: String) async {
         stop()
@@ -81,6 +82,11 @@ public final class SystemAudioRecognizer: NSObject, ObservableObject {
             tickTask = Task { @MainActor [weak self] in
                 while let self = self, self.isRunning {
                     try? await Task.sleep(nanoseconds: 250_000_000)
+                    // SFSpeechRecognizer 約 1 分鐘上限：分段重啟
+                    // （先前只靠 error/final 重啟，長時間直播會停字）。
+                    if Date().timeIntervalSince(self.taskStartedAt) > 50 {
+                        self.beginRecognition()
+                    }
                     for seg in self.segmenter.tick(
                         now: Date().timeIntervalSince1970) {
                         self.emit(seg)
@@ -125,6 +131,9 @@ public final class SystemAudioRecognizer: NSObject, ObservableObject {
     }
     private func beginRecognition() {
         guard let recognizer else { return }
+        request?.endAudio()
+        task?.cancel()
+        taskStartedAt = Date()
         let req = SFSpeechAudioBufferRecognitionRequest()
         req.shouldReportPartialResults = true
         request = req
@@ -203,6 +212,12 @@ extension SystemAudioRecognizer: SCStreamOutput {
         Task { @MainActor in
             // 錯誤頁／暫停／靜音：音量過低不送辨識，避免幻覺。
             if self.audioGate.shouldFeed(rms: rms) {
+                if self.silentSince != nil {
+                    // 聲音回來：狀態文字也要恢復（先前永遠停在
+                    // 「音量接近 0」，使用者以為還沒恢復）。
+                    self.statusText = "系統音訊字幕擷取中"
+                        + "（ScreenCaptureKit → Apple Speech，本機辨識）"
+                }
                 self.silentSince = nil
                 self.request?.appendAudioSampleBuffer(sampleBuffer)
             } else {

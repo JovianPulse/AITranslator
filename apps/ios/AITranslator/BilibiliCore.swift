@@ -1154,11 +1154,39 @@ public enum BilibiliCore {
 
 
     // 登入邊界文案（搜尋／影片／設定共用，單一真相來源）。
-    public static let loginBoundaryNote =
+    // 系統音訊名稱依平台（iOS ReplayKit／macOS ScreenCaptureKit），
+    // 複製核心時不可把 iOS 文案原樣帶到 macOS。
+    public static var systemAudioName: String {
+        #if os(macOS)
+        return "ScreenCaptureKit 系統音訊字幕"
+        #else
+        return "ReplayKit 系統音訊字幕"
+        #endif
+    }
+    public static var loginBoundaryNote: String {
         "Bilibili 登入邊界：官方開放平台 OAuth 需合作審核，"
         + "沒有給一般第三方 App 的公開登入；本 App 不實作主站 "
         + "Cookie 登入、不要求你貼 SESSDATA、不讀播放器 Cookie。"
         + "搜尋與公開資訊免登入；會員／付費／地區內容以官方播放器"
         + "如實顯示為準，不繞過。官方 CC／AI 字幕軌匿名多半取得不到"
-        + "（需登入），此時請用下方 ReplayKit 系統音訊字幕。"
+        + "（需登入），此時請用" + systemAudioName + "。"
+    }
+    // 播放器內若導向 Bilibili 登入頁（passport／login），App 攔下
+    // 不在播放器裡開登入視窗（登入 session 也解鎖不了官方字幕軌，
+    // 且容易卡在登入牆看不到下一步）；改顯示白話提示＋官方開啟備援。
+    public static func isBilibiliLoginURL(_ urlString: String) -> Bool {
+        guard let url = URL(string: urlString),
+              let host = url.host?.lowercased(),
+              host == "bilibili.com" || host.hasSuffix(".bilibili.com")
+        else { return false }
+        if host.hasPrefix("passport.") { return true }
+        let path = url.path.lowercased()
+        return path.contains("/login") || path.contains("signin")
+    }
+    public static var loginRedirectPrompt: String {
+        "播放器試圖開啟 Bilibili 登入頁，已攔下不在 App 內登入："
+        + "本 App 不做主站 Cookie 登入（登入也解鎖不了官方字幕軌）。"
+        + "下一步：按「在 Bilibili 開啟」到官方頁面確認會員／地區／"
+        + "付費狀態，或改用" + systemAudioName + "翻譯播放聲音。"
+    }
 }

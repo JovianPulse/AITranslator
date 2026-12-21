@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 import Security
 import AVFoundation
 import Speech
@@ -143,6 +144,74 @@ public enum PipelineCopy {
 }
 
 
+
+// ---------- 翻譯延遲診斷（iOS／macOS 同步） ----------
+// 「翻譯略延遲」要能分清是斷句等待、排隊還是後端本身慢：記錄
+// 每次單句翻譯的總耗時（自送出到譯文回來，含 Index 併發 1 排隊）
+// 與近 20 次平均，介面顯示在系統音訊字幕旁。只記耗時不記內容。
+public struct TranslationLatencyStats {
+    public private(set) var samples: [Double] = []
+    public private(set) var lastSeconds: Double = 0
+    public private(set) var lastPurpose: String = ""
+    public private(set) var failures: Int = 0
+    public init() {}
+    public var averageSeconds: Double {
+        samples.isEmpty ? 0
+            : samples.reduce(0, +) / Double(samples.count)
+    }
+    public mutating func record(seconds: Double, purpose: String,
+                                success: Bool) {
+        lastSeconds = max(0, seconds)
+        lastPurpose = purpose
+        if success {
+            samples.append(lastSeconds)
+            if samples.count > 20 {
+                samples.removeFirst(samples.count - 20)
+            }
+        } else {
+            failures += 1
+        }
+    }
+    public var summary: String {
+        if samples.isEmpty && failures == 0 {
+            return "翻譯延遲：尚無紀錄（翻譯第一句後顯示耗時）"
+        }
+        var text = "翻譯延遲：上一句（\(lastPurpose)）"
+            + String(format: "%.1f", lastSeconds) + " 秒"
+        if !samples.isEmpty {
+            text += "・近 \(samples.count) 句平均 "
+                + String(format: "%.1f", averageSeconds) + " 秒"
+        }
+        if failures > 0 { text += "・失敗 \(failures) 次" }
+        if averageSeconds >= 4 {
+            text += "（偏慢：多半是雲端後端／Index 排隊，"
+                + "可換後端或關雙軌精修）"
+        }
+        return text
+    }
+}
+
+@MainActor
+public final class TranslationDiagnostics: ObservableObject {
+    public static let shared = TranslationDiagnostics()
+    @Published public private(set) var summary: String =
+        TranslationLatencyStats().summary
+    private var stats = TranslationLatencyStats()
+    public init() {}
+    public func record(seconds: Double,
+                       purpose: BilibiliCore.IndexPurpose,
+                       success: Bool) {
+        let label: String
+        switch purpose {
+        case .chat: label = "聊天"
+        case .subtitle: label = "字幕"
+        case .image: label = "圖文"
+        }
+        stats.record(seconds: seconds, purpose: label,
+                     success: success)
+        summary = stats.summary
+    }
+}
 
 // ---------- 無聲／幻覺字幕門檻（iOS／macOS 同步） ----------
 // 播放器錯誤頁／暫停／DRM 靜音時音量接近 0，Apple Speech 仍可能
@@ -803,9 +872,21 @@ public struct TranslationService {
                           purpose: BilibiliCore.IndexPurpose = .chat,
                           context: [String] = [])
         async throws -> String {
-        let raw = try await translateRaw(
-            text, sourceLang: sourceLang, targetLang: targetLang,
-            purpose: purpose, context: context)
+        let startedAt = Date()
+        let raw: String
+        do {
+            raw = try await translateRaw(
+                text, sourceLang: sourceLang, targetLang: targetLang,
+                purpose: purpose, context: context)
+        } catch {
+            await TranslationDiagnostics.shared.record(
+                seconds: Date().timeIntervalSince(startedAt),
+                purpose: purpose, success: false)
+            throw error
+        }
+        await TranslationDiagnostics.shared.record(
+            seconds: Date().timeIntervalSince(startedAt),
+            purpose: purpose, success: true)
         // 目標繁體中文：所有後端結果統一簡→繁＋台灣詞彙（原文不轉）
         return TraditionalChinese.normalize(
             raw, targetLang: targetLang ?? settings.targetLang)

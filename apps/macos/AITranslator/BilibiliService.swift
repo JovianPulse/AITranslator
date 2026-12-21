@@ -394,8 +394,8 @@ public final class DanmakuClient {
                 let msg = (error as? LocalizedError)?
                     .errorDescription ?? error.localizedDescription
                 onStatus?("Bilibili 彈幕接不到，照實降級：\(msg)"
-                    + "彈幕仍可在官方播放器內看，翻譯字幕用系統"
-                    + "音訊（ReplayKit）。")
+                    + "彈幕仍可在官方播放器內看，翻譯字幕用"
+                    + BilibiliCore.systemAudioName + "。")
             }
         }
     }

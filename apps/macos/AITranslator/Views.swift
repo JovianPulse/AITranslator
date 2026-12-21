@@ -73,6 +73,9 @@ struct LanguagePicker: View {
 
 final class PlayerBridge {
     weak var webView: WKWebView?
+    // 已載入 embed HTML：版面切換重用 WKWebView 時避免重載播放器。
+    var lastHTML: String = ""
+    var onLoginRedirect: (() -> Void)?
     func currentTimeSeconds() async -> Double? {
         guard let webView else { return nil }
         let result = try? await webView.evaluateJavaScript(
@@ -89,24 +92,45 @@ struct WebEmbedView: NSViewRepresentable {
     let bridge: PlayerBridge
 
     func makeNSView(context: Context) -> WKWebView {
+        if let existing = bridge.webView {
+            existing.navigationDelegate = context.coordinator
+            return existing
+        }
         let config = WKWebViewConfiguration()
         config.mediaTypesRequiringUserActionForPlayback = []
         let webView = WKWebView(frame: .zero, configuration: config)
+        webView.navigationDelegate = context.coordinator
         bridge.webView = webView
         return webView
     }
 
     func updateNSView(_ webView: WKWebView, context: Context) {
         bridge.webView = webView
-        if context.coordinator.lastHTML != html {
-            context.coordinator.lastHTML = html
+        webView.navigationDelegate = context.coordinator
+        if bridge.lastHTML != html {
+            bridge.lastHTML = html
             webView.loadHTMLString(
                 html, baseURL: URL(string: "https://localhost/"))
         }
     }
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
-    final class Coordinator { var lastHTML: String = "" }
+    func makeCoordinator() -> Coordinator { Coordinator(bridge: bridge) }
+    final class Coordinator: NSObject, WKNavigationDelegate {
+        let bridge: PlayerBridge
+        init(bridge: PlayerBridge) { self.bridge = bridge }
+        // Bilibili 登入導向攔截：不在播放器裡開登入視窗。
+        func webView(_ webView: WKWebView,
+                     decidePolicyFor navigationAction: WKNavigationAction,
+                     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            if let url = navigationAction.request.url?.absoluteString,
+               BilibiliCore.isBilibiliLoginURL(url) {
+                decisionHandler(.cancel)
+                bridge.onLoginRedirect?()
+                return
+            }
+            decisionHandler(.allow)
+        }
+    }
 }
 
 func embedHTML(youtubeId: String?, twitchChannel: String?,
@@ -157,9 +181,17 @@ final class ChatViewModel: ObservableObject {
     @Published var messages: [DisplayChatMessage] = []
     @Published var statusText: String = "尚未連接聊天"
     @Published var kindLabel: String = ""
+    @Published var kind: ChatKind = .unknown
+    @Published var replayLoadedCount: Int = 0
+    @Published var replayLoadedTo: String = "—"
+    @Published var replayExhausted: Bool = false
+    @Published var paused: Bool = false {
+        didSet { connection.setReplayPaused(paused) }
+    }
+    private var translationCache: [String: String] = [:]
 
     private let settings: SettingsStore
-    private let connection = ChatConnection()
+    let connection = ChatConnection()
     private let danmaku = DanmakuClient()
     private var seenKeys: [String: Int] = [:]
     private var refineBuffer: [(id: String, text: String)] = []
@@ -174,7 +206,27 @@ final class ChatViewModel: ObservableObject {
             Task { @MainActor in self?.statusText = text }
         }
         connection.onKind = { [weak self] kind in
-            Task { @MainActor in self?.kindLabel = kind.label }
+            Task { @MainActor in
+                self?.kind = kind
+                self?.kindLabel = kind.label
+                if kind == .none { self?.messages = [] }
+            }
+        }
+        connection.onReplayLoaded = { [weak self] msgs in
+            Task { @MainActor in
+                guard let self = self else { return }
+                self.replayLoadedCount = msgs.count
+                self.replayLoadedTo = self.connection.replayLoadedToText
+                self.replayExhausted = self.connection.replayExhausted
+            }
+        }
+        connection.onReplayReset = { [weak self] msgs in
+            Task { @MainActor in
+                guard let self = self else { return }
+                self.messages = []
+                self.seenKeys = [:]
+                for m in msgs { self.ingest(m) }
+            }
         }
         danmaku.onMessage = { [weak self] user, text in
             Task { @MainActor in
@@ -191,6 +243,9 @@ final class ChatViewModel: ObservableObject {
     func startYouTube(videoId: String) {
         stop()
         messages = []
+        paused = false
+        replayLoadedCount = 0
+        replayExhausted = false
         connection.startYouTube(videoId: videoId,
                                 followMode: settings.replayFollow)
     }
@@ -204,6 +259,7 @@ final class ChatViewModel: ObservableObject {
     func startBilibili(roomId: Int64) {
         stop()
         messages = []
+        kind = .bilibili
         kindLabel = ChatKind.bilibili.label
         danmaku.start(roomId: roomId)
     }
@@ -213,8 +269,13 @@ final class ChatViewModel: ObservableObject {
         danmaku.stop()
     }
 
-    func updatePlayerTime(seconds: Double) {
-        connection.updatePlayerTime(ms: Int64(seconds * 1000), known: true)
+    func updatePlayerTime(seconds: Double?) {
+        if let seconds = seconds {
+            connection.updatePlayerTime(
+                ms: Int64(seconds * 1000), known: true)
+        } else {
+            connection.updatePlayerTime(ms: -1, known: false)
+        }
     }
 
     private func ingest(_ msg: ChatMessage) {
@@ -233,10 +294,22 @@ final class ChatViewModel: ObservableObject {
               !LiveChatCore.isTargetLang(detected, settings.targetLang)
         else { return }
         let id = display.id
+        // 譯文快取：重播 seek 重顯示／刷屏同句不重送後端，
+        // 減少排隊延遲與免費額度消耗。
+        if let cached = translationCache[key] {
+            if let idx = messages.firstIndex(where: { $0.id == id }) {
+                messages[idx].translated = cached
+            }
+            return
+        }
         Task {
             let service = TranslationService(settings: settings)
             if let out = try? await service.translate(
                 msg.text, purpose: .chat) {
+                if translationCache.count > 500 {
+                    translationCache.removeAll()
+                }
+                translationCache[key] = out
                 if let idx = messages.firstIndex(where: { $0.id == id }) {
                     messages[idx].translated = out
                 }
@@ -292,7 +365,23 @@ struct VideoView: View {
     @State private var draftText: String = ""
     @State private var draftResult: String = ""
     @State private var draftToneIdx: Int = 1
+    // Bilibili 分 P／番劇選集（先前 macOS 只能播第一集／指定集，
+    // 無選單可換集）與目前影片識別（換集／彈幕開關重載用）。
+    @State private var biliPages: [BilibiliCore.BiliPage] = []
+    @State private var biliEpisodes: [BilibiliCore.BiliEpisode] = []
+    @State private var biliBvid: String? = nil
+    @State private var biliAid: Int64? = nil
+    @State private var biliCid: Int64? = nil
+    @State private var biliPage: Int = 1
+    @State private var biliEpId: Int64? = nil
+    @State private var biliBlocked: Bool = false
+    @State private var biliTitle: String = ""
+    @State private var loadedYtId: String? = nil
+    @State private var subtitleSeq: Int = 0
+    @State private var overlayPanelOn: Bool = false
+    @ObservedObject private var latency = TranslationDiagnostics.shared
     private let bridge = PlayerBridge()
+    private let overlayPanel = SubtitleOverlayPanel()
 
     init() {
         _chat = StateObject(wrappedValue: ChatViewModel(
@@ -353,14 +442,97 @@ struct VideoView: View {
                             }
                         }
                     }
-                    Toggle("Bilibili 彈幕", isOn: $settings.biliDanmaku)
+                    Toggle("Bilibili 彈幕", isOn: Binding(
+                        get: { settings.biliDanmaku },
+                        set: { settings.biliDanmaku = $0
+                               refreshBiliEmbed() }))
                         .toggleStyle(.checkbox)
+                    Button(overlayPanelOn
+                           ? "關閉字幕浮動視窗" : "字幕浮動視窗") {
+                        overlayPanelOn.toggle()
+                        if overlayPanelOn {
+                            overlayPanel.show(
+                                original: subtitleOriginal,
+                                translated: subtitleLine)
+                        } else {
+                            overlayPanel.hide()
+                        }
+                    }
+                    .help("永遠置頂的小視窗顯示翻譯字幕；播放器全螢幕時也看得到")
+                    Button("視窗全螢幕") {
+                        NSApp.keyWindow?.toggleFullScreen(nil)
+                    }
+                    .help("App 視窗全螢幕（字幕疊加保留）；播放器自己的全螢幕由系統接管，請改用字幕浮動視窗")
+                }
+                if biliBlocked {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("🔒 這支內容可能需要 Bilibili 登入／會員，或禁止轉載")
+                            .font(.subheadline).bold()
+                        Text("App 不做主站 Cookie 登入、不要求貼 SESSDATA，"
+                             + "登入也解鎖不了官方字幕軌；播放器若跳登入頁"
+                             + "會被攔下並顯示這裡。下一步：按「在 Bilibili "
+                             + "開啟」到官方頁面確認，或改用系統音訊字幕"
+                             + "（ScreenCaptureKit）翻譯播放聲音。")
+                            .font(.footnote)
+                    }
+                    .padding(8)
+                    .background(Color.orange.opacity(0.12))
+                    .cornerRadius(10)
+                }
+                if !biliTitle.isEmpty {
+                    Text(biliTitle).font(.headline).lineLimit(2)
+                }
+                if biliPages.count > 1 {
+                    HStack(spacing: 6) {
+                        Text("分 P：").font(.caption)
+                            .foregroundColor(.secondary)
+                        Picker("分 P", selection: Binding(
+                            get: { biliPage },
+                            set: { page in
+                                if let p = biliPages.first(
+                                    where: { $0.page == page }) {
+                                    selectBiliPage(p)
+                                }
+                            })) {
+                            ForEach(biliPages) { page in
+                                Text(page.part.isEmpty
+                                     ? "P\(page.page)"
+                                     : "P\(page.page) \(page.part)")
+                                    .tag(page.page)
+                            }
+                        }
+                        .labelsHidden().frame(maxWidth: 320)
+                    }
+                }
+                if biliEpisodes.count > 1 {
+                    HStack(spacing: 6) {
+                        Text("選集（共 \(biliEpisodes.count) 集）：")
+                            .font(.caption).foregroundColor(.secondary)
+                        Picker("選集", selection: Binding(
+                            get: { biliEpId ?? -1 },
+                            set: { epId in
+                                if let ep = biliEpisodes.first(
+                                    where: { $0.epId == epId }) {
+                                    selectBiliEpisode(ep)
+                                }
+                            })) {
+                            ForEach(biliEpisodes) { ep in
+                                Text(ep.badge.isEmpty
+                                     ? ep.title
+                                     : "\(ep.title)（\(ep.badge)）")
+                                    .tag(ep.epId)
+                            }
+                        }
+                        .labelsHidden().frame(maxWidth: 360)
+                    }
                 }
                 Text(systemAudio.statusText).font(.footnote)
                     .foregroundColor(.secondary)
                 if !systemAudio.segmentDiagnostic.isEmpty {
                     Text(systemAudio.segmentDiagnostic).font(.caption).foregroundColor(.secondary)
                 }
+                Text(latency.summary).font(.caption)
+                    .foregroundColor(.secondary)
                 if !systemAudio.transcript.isEmpty {
                     Text("辨識中：\(systemAudio.transcript)")
                         .font(.footnote).lineLimit(2)
@@ -373,7 +545,7 @@ struct VideoView: View {
                     }
                 }
                 BoundaryNote(text: PipelineCopy.twoStepNote(settings.backendType) + PipelineCopy.textOnlyPathsNote + "影片沒有官方字幕時，雲端翻譯無法辨識語音：下一步是啟動系統音訊字幕（ScreenCaptureKit 擷取播放聲音 → ① Apple Speech 辨識 → ② 翻譯；需螢幕錄製權限），或改看官方字幕／聊天翻譯。")
-                BoundaryNote(text: "字幕來源：系統音訊擷取（ScreenCaptureKit，需螢幕錄製權限）＋Apple Speech 本機辨識、播放器內官方字幕（CC）、聊天／彈幕翻譯。Bilibili 官方字幕軌匿名多半需主站登入才回傳，App 如實明示、不要求貼 Cookie。會員／地區／付費限制不繞過；播放器全螢幕由系統接管時無法疊加翻譯字幕。macOS 版不能直接連 Muse。")
+                BoundaryNote(text: "字幕來源：系統音訊擷取（ScreenCaptureKit，需螢幕錄製權限）＋Apple Speech 本機辨識、播放器內官方字幕（CC）、聊天／彈幕翻譯。Bilibili 官方字幕軌匿名多半需主站登入才回傳，App 如實明示、不要求貼 Cookie。會員／地區／付費限制不繞過；播放器全螢幕由系統接管時請用字幕浮動視窗或視窗全螢幕保留疊加。macOS 版不能直接連 Muse。")
                 SearchSection(onPick: { url in
                     linkText = url
                     loadLink(url)
@@ -393,6 +565,33 @@ struct VideoView: View {
                 Text(chat.statusText).font(.footnote)
                     .foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                if chat.kind == .replay {
+                    HStack(spacing: 8) {
+                        Picker("重播模式", selection: Binding(
+                            get: { settings.replayFollow },
+                            set: { follow in
+                                settings.replayFollow = follow
+                                chat.connection.setReplayFollowMode(follow)
+                            })) {
+                            Text("跟隨播放進度").tag(true)
+                            Text("全部載入瀏覽").tag(false)
+                        }
+                        .pickerStyle(.segmented).labelsHidden()
+                        if !settings.replayFollow
+                            && !chat.replayExhausted {
+                            Button("載入更多") {
+                                chat.connection.replayLoadMore()
+                            }
+                        }
+                        Button(chat.paused ? "▶ 繼續跟隨" : "⏸ 暫停跟隨") {
+                            chat.paused.toggle()
+                        }
+                    }
+                    Text("聊天重播：已載入 \(chat.replayLoadedCount) 則"
+                         + "（到影片 \(chat.replayLoadedTo)）"
+                         + (chat.replayExhausted ? "・已到聊天結尾" : ""))
+                        .font(.caption).foregroundColor(.secondary)
+                }
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 8) {
@@ -457,20 +656,88 @@ struct VideoView: View {
             .frame(minWidth: 320, maxWidth: 420)
         }
         .onAppear {
+            bridge.onLoginRedirect = {
+                biliBlocked = true
+                statusText = BilibiliCore.loginRedirectPrompt
+            }
             systemAudio.onFinalLine = { line, context, _ in
                 subtitleOriginal = line
+                subtitleSeq += 1
+                let seq = subtitleSeq
                 Task {
                     let service = TranslationService(settings: settings)
-                    if let out = try? await service.translate(
-                        line, purpose: .subtitle, context: context) {
-                        subtitleLine = out
-                    } else {
-                        subtitleLine = line
+                    let out = try? await service.translate(
+                        line, purpose: .subtitle, context: context)
+                    // 舊句譯文晚回來不覆蓋新句（延遲感來源）。
+                    guard seq == subtitleSeq else { return }
+                    subtitleLine = out ?? line
+                    if overlayPanelOn {
+                        overlayPanel.show(original: subtitleOriginal,
+                                          translated: subtitleLine)
                     }
                 }
             }
         }
-        .onDisappear { chat.stop() }
+        .task { await playerTimeLoop() }
+        .onDisappear {
+            chat.stop()
+            overlayPanel.hide()
+            overlayPanelOn = false
+        }
+    }
+
+    // 每秒讀播放器進度供聊天重播跟隨／seek 對齊（先前 macOS
+    // 有進度橋與連線層支援，卻沒有任何地方呼叫，介面跟隨失效）。
+    private func playerTimeLoop() async {
+        while !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard chat.kind == .replay, loadedYtId != nil else {
+                continue
+            }
+            chat.updatePlayerTime(
+                seconds: await bridge.currentTimeSeconds())
+        }
+    }
+
+    private func refreshBiliEmbed() {
+        guard platformLabel == "Bilibili", !biliBlocked else { return }
+        if let src = BilibiliCore.embedURL(
+            bvid: biliBvid, aid: biliAid, cid: biliCid,
+            page: biliPage, danmaku: settings.biliDanmaku) {
+            embed = embedHTML(youtubeId: nil, twitchChannel: nil,
+                              biliSrc: src)
+        }
+    }
+
+    private func selectBiliPage(_ page: BilibiliCore.BiliPage) {
+        biliPage = page.page
+        biliCid = page.cid
+        refreshBiliEmbed()
+        statusText = "已切換到 P\(page.page)"
+            + (page.part.isEmpty ? "" : " \(page.part)")
+            + "（官方外鏈播放器）。"
+    }
+
+    private func selectBiliEpisode(_ ep: BilibiliCore.BiliEpisode) {
+        biliEpId = ep.epId
+        biliBvid = ep.bvid.isEmpty ? nil : ep.bvid
+        biliAid = ep.aid > 0 ? ep.aid : nil
+        biliCid = ep.cid > 0 ? ep.cid : nil
+        biliPage = 1
+        biliTitle = ep.title
+        biliBlocked = biliBvid == nil && biliAid == nil
+        if biliBlocked {
+            embed = nil
+            if systemAudio.isRunning { systemAudio.stop() }
+            statusText = "此集查不到可嵌入的影片編號（bvid／aid），"
+                + "官方播放器會顯示錯誤頁，故不載入。下一步：按"
+                + "「在 Bilibili 開啟」到官方頁面觀看（地區／會員／"
+                + "付費以官方為準，App 不繞過），字幕辨識不啟動。"
+            return
+        }
+        refreshBiliEmbed()
+        statusText = "已載入番劇 \(ep.title)（官方外鏈播放器；"
+            + "地區／會員限制由官方如實顯示）。"
     }
 
     private func speechLocale(_ code: String) -> String {
@@ -508,6 +775,9 @@ struct VideoView: View {
         }
         if let id = LiveChatCore.youtubeId(text) {
             platformLabel = "YouTube"
+            loadedYtId = id
+            biliBlocked = false; biliPages = []; biliEpisodes = []
+            biliTitle = ""
             embed = embedHTML(youtubeId: id, twitchChannel: nil)
             statusText = "已載入 YouTube 官方嵌入播放器；聊天連接中…"
             chat.startYouTube(videoId: id)
@@ -515,6 +785,9 @@ struct VideoView: View {
         }
         if let channel = LiveChatCore.twitchChannel(text) {
             platformLabel = "Twitch"
+            loadedYtId = nil
+            biliBlocked = false; biliPages = []; biliEpisodes = []
+            biliTitle = ""
             embed = embedHTML(youtubeId: nil, twitchChannel: channel)
             statusText = "已載入 Twitch 官方嵌入播放器；聊天連接中…"
             chat.startTwitch(channel: channel)
@@ -525,6 +798,10 @@ struct VideoView: View {
 
     private func loadBilibili(_ link: BiliLink) {
         platformLabel = "Bilibili"
+        loadedYtId = nil
+        biliBlocked = false; biliPages = []; biliEpisodes = []
+        biliBvid = nil; biliAid = nil; biliCid = nil
+        biliPage = 1; biliEpId = nil; biliTitle = ""
         biliLoadToken += 1
         let token = biliLoadToken
         biliOpenURL = link.isLive ? nil : link.canonicalURL
@@ -547,6 +824,14 @@ struct VideoView: View {
                         .shared.videoPlayback(
                             bvid: bvid, aid: aid, requestedPage: page)
                     guard token == biliLoadToken else { return }
+                    biliPages = info?.pages ?? []
+                    biliTitle = info?.title ?? ""
+                    biliBvid = info?.bvid.isEmpty == false
+                        ? info?.bvid : bvid
+                    biliAid = (info?.aid ?? 0) > 0 ? info?.aid : aid
+                    biliCid = verdict.selectedCid
+                    biliPage = verdict.selectedPage
+                    biliBlocked = !verdict.canEmbed
                     if verdict.canEmbed {
                         embed = embedHTML(
                             youtubeId: nil, twitchChannel: nil,
@@ -602,26 +887,28 @@ struct VideoView: View {
                             seasonId: id, episodeId: nil)
                     } else { return }
                     guard token == biliLoadToken else { return }
-                    // ep 連結要播指定集，不可誤播第一集。
+                    biliEpisodes = info.episodes
+                    // ep 連結要播指定集，不可誤播第一集；其後可用
+                    // 上方選集選單換集（先前 macOS 無選集選單）。
                     let ep = info.episodes.first {
                         $0.epId == wantedEp
                     } ?? info.episodes.first
-                    if let ep = ep,
-                       ep.bvid.isEmpty == false || ep.aid > 0 {
-                        embed = embedHTML(
-                            youtubeId: nil, twitchChannel: nil,
-                            biliSrc: BilibiliCore.embedURL(
-                                bvid: ep.bvid.isEmpty ? nil : ep.bvid,
-                                aid: ep.aid > 0 ? ep.aid : nil,
-                                cid: ep.cid > 0 ? ep.cid : nil, page: 1,
-                                danmaku: settings.biliDanmaku))
-                        statusText = "已載入番劇《\(info.title)》"
-                            + "\(ep.title)（官方外鏈播放器；地區／會員"
-                            + "限制由官方如實顯示）。"
-                            + (info.restrictionNote.map { " " + $0 }
-                               ?? "")
+                    if let ep = ep {
+                        selectBiliEpisode(ep)
+                        if !info.title.isEmpty {
+                            biliTitle = "\(info.title)・\(ep.title)"
+                        }
+                        if !biliBlocked {
+                            statusText = "已載入番劇《\(info.title)》"
+                                + "\(ep.title)（官方外鏈播放器；地區／"
+                                + "會員限制由官方如實顯示；可用上方選集"
+                                + "選單換集）。"
+                                + (info.restrictionNote.map { " " + $0 }
+                                   ?? "")
+                        }
                     } else {
                         embed = nil
+                        biliBlocked = true
                         if systemAudio.isRunning { systemAudio.stop() }
                         statusText = "番劇解析不到可嵌入的集數（可能"
                             + "地區限制、需會員或禁止外鏈），不繞過。"
@@ -631,6 +918,7 @@ struct VideoView: View {
                 } catch {
                     guard token == biliLoadToken else { return }
                     embed = nil
+                    biliBlocked = true
                     statusText = "番劇解析失敗："
                         + "\(error.localizedDescription)"
                         + "下一步：按「在 Bilibili 開啟」確認地區／"
@@ -652,6 +940,67 @@ struct VideoView: View {
             }
         }
     }
+}
+
+// ---------- 字幕浮動視窗（全螢幕疊加替代路） ----------
+// 播放器自己的全螢幕由系統接管、App 疊不了字幕；浮動面板
+// 永遠置頂且可出現在全螢幕 Space 上（fullScreenAuxiliary），
+// 使用者把播放器全螢幕時仍看得到翻譯字幕。面板不搶焦點、
+// 可拖動；關閉即隱藏，不留常駐視窗。
+@MainActor
+final class SubtitleOverlayPanel {
+    private var panel: NSPanel?
+    private let label = NSTextField(wrappingLabelWithString: "")
+
+    func show(original: String, translated: String) {
+        let text = [original, translated]
+            .filter { !$0.isEmpty }.joined(separator: "\n")
+        label.stringValue = text.isEmpty
+            ? "（等待字幕…系統音訊字幕啟動後顯示在這裡）" : text
+        if panel == nil {
+            let p = NSPanel(
+                contentRect: NSRect(x: 0, y: 0, width: 640, height: 96),
+                styleMask: [.titled, .closable, .resizable,
+                            .nonactivatingPanel],
+                backing: .buffered, defer: false)
+            p.title = "愛翻譯字幕"
+            p.level = .floating
+            p.collectionBehavior = [.canJoinAllSpaces,
+                                    .fullScreenAuxiliary]
+            p.isReleasedWhenClosed = false
+            p.hidesOnDeactivate = false
+            label.font = .boldSystemFont(ofSize: 20)
+            label.textColor = .white
+            label.alignment = .center
+            label.maximumNumberOfLines = 3
+            let bg = NSView()
+            bg.wantsLayer = true
+            bg.layer?.backgroundColor =
+                NSColor.black.withAlphaComponent(0.72).cgColor
+            label.translatesAutoresizingMaskIntoConstraints = false
+            bg.addSubview(label)
+            NSLayoutConstraint.activate([
+                label.leadingAnchor.constraint(
+                    equalTo: bg.leadingAnchor, constant: 14),
+                label.trailingAnchor.constraint(
+                    equalTo: bg.trailingAnchor, constant: -14),
+                label.topAnchor.constraint(
+                    equalTo: bg.topAnchor, constant: 10),
+                label.bottomAnchor.constraint(
+                    equalTo: bg.bottomAnchor, constant: -10),
+            ])
+            p.contentView = bg
+            if let screen = NSScreen.main {
+                let f = screen.visibleFrame
+                p.setFrameOrigin(NSPoint(
+                    x: f.midX - 320, y: f.minY + 48))
+            }
+            panel = p
+        }
+        panel?.orderFrontRegardless()
+    }
+
+    func hide() { panel?.orderOut(nil) }
 }
 
 // ---------- 搜尋（YouTube／Twitch／Bilibili） ----------
@@ -1194,20 +1543,62 @@ struct SettingsView: View {
                             text: $settings.ytApiKey)
                 HStack {
                     Button("Google 登入") {
-                        Task { try? await auth.googleLogin() }
+                        Task {
+                            do {
+                                try await auth.googleLogin()
+                            } catch {
+                                // 先前錯誤被 try? 吞掉，按了沒反應
+                                // 也看不到原因；改如實顯示下一步。
+                                auth.statusText = "Google 登入失敗："
+                                    + ((error as? LocalizedError)?
+                                        .errorDescription
+                                       ?? error.localizedDescription)
+                            }
+                        }
                     }
                     Button("Twitch 登入") {
                         Task {
-                            try? await auth.twitchLogin { _, _ in }
+                            do {
+                                try await auth.twitchLogin { code, uri in
+                                    // 先前代碼被空 closure 吞掉，
+                                    // 使用者根本看不到要輸入的代碼。
+                                    auth.statusText =
+                                        "Twitch 登入代碼：\(code)"
+                                        + "（已開啟 \(uri)，輸入代碼"
+                                        + "授權後自動完成）"
+                                    if let url = URL(string: uri) {
+                                        NSWorkspace.shared.open(url)
+                                    }
+                                }
+                            } catch {
+                                auth.statusText = "Twitch 登入失敗："
+                                    + ((error as? LocalizedError)?
+                                        .errorDescription
+                                       ?? error.localizedDescription)
+                            }
+                        }
+                    }
+                    Button("測試連線（Google）") {
+                        Task {
+                            let r = await auth.testConnection("google")
+                            auth.statusText = r.message
+                        }
+                    }
+                    Button("測試連線（Twitch）") {
+                        Task {
+                            let r = await auth.testConnection("twitch")
+                            auth.statusText = r.message
                         }
                     }
                 }
                 Text(auth.statusText).font(.footnote)
                     .foregroundColor(.secondary)
-                BoundaryNote(text: "登入只用於發言與 Twitch 官方搜尋；配額與身分記在你自己的專案／帳號。Bilibili 登入不實作：官方 OAuth 非主站登入，不能解鎖字幕／會員。")
+                    .fixedSize(horizontal: false, vertical: true)
+                BoundaryNote(text: ChatAuthCore.googleClientTypeNote)
+                BoundaryNote(text: "登入只用於發言與 Twitch 官方搜尋；配額與身分記在你自己的專案／帳號。讀聊天不用登入，免登入複製貼上發言也可用。Bilibili 登入不實作：官方 OAuth 非主站登入，不能解鎖字幕／會員。")
             }
             Section("關於") {
-                Text("愛翻譯（AI 翻譯）macOS v0.1.3（修正 Bilibili 播放錯誤與幻覺字幕：播放前查狀態、禁止轉載／刪除等明示＋「在 Bilibili 開啟」備援、不載錯誤頁；無聲不送辨識、低信心幻覺丟棄。沿用 v0.1.2 修正雲端翻譯下載提示）")
+                Text("愛翻譯（AI 翻譯）macOS v0.1.4（問題盤點修正：聊天重播跟隨接上播放進度＋模式切換、番劇選集／分 P 選單、字幕浮動視窗全螢幕疊加、Bilibili 登入導向攔截＋提示卡、Google 用戶端類型說明與登入錯誤／Twitch 代碼顯示、翻譯延遲診斷與譯文快取、系統音訊狀態恢復與辨識分段重啟。沿用 v0.1.3 修正 Bilibili 播放錯誤與幻覺字幕：播放前查狀態、禁止轉載／刪除等明示＋「在 Bilibili 開啟」備援、不載錯誤頁；無聲不送辨識、低信心幻覺丟棄。沿用 v0.1.2 修正雲端翻譯下載提示）")
                 BoundaryNote(text: "macOS 版不能直接連 Muse。系統音訊字幕需螢幕錄製權限；ad-hoc 簽章未公證，更新後權限可能需重新授權。金鑰只存 Keychain、遮罩顯示、不進匯出。")
             }
         }

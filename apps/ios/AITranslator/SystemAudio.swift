@@ -38,6 +38,8 @@ public final class SystemAudioService: ObservableObject {
     private var audioGate = AudioGate()
     @Published public var segmentDiagnostic = ""
     private var translatedLines: [String] = []
+    // 翻譯序號：後端慢時舊句譯文晚回來不可覆蓋新句（延遲感來源）。
+    private var translateSeq = 0
     private var lastSubtitleAt = Date.distantPast
     private var subtitleQueue: [String] = []
     private var darwinObserver: UnsafeMutableRawPointer?
@@ -219,12 +221,16 @@ public final class SystemAudioService: ObservableObject {
         }
         let service = TranslationService(settings: settings)
         let source = sourceLang
+        translateSeq += 1
+        let seq = translateSeq
         Task { @MainActor in
             do {
                 let out = try await service.translate(
                     text, sourceLang: source,
                     targetLang: settings.targetLang,
                     purpose: .subtitle, context: seg.context)
+                // 已有更新的句子送翻：這句過時，丟棄不覆蓋。
+                guard seq == translateSeq else { return }
                 // 字幕穩定：最短停留 1.2 秒、最多兩行、語意斷行、
                 // 移除強制句尾句點（逐字稿 transcript 保留完整標點）
                 let wait = SubtitleWrap.minDwellSeconds
@@ -240,6 +246,7 @@ public final class SystemAudioService: ObservableObject {
                 translated = translatedLines.suffix(2)
                     .joined(separator: "\n")
             } catch {
+                guard seq == translateSeq else { return }
                 translated = "翻譯失敗：\(error.localizedDescription)"
             }
         }
@@ -292,6 +299,7 @@ struct BroadcastPickerView: UIViewRepresentable {
 struct SystemAudioSection: View {
     @EnvironmentObject var settings: SettingsStore
     @StateObject private var service = SystemAudioService()
+    @ObservedObject private var latency = TranslationDiagnostics.shared
     @State private var sourceLang: String = "ja"
 
     var body: some View {
@@ -325,6 +333,7 @@ struct SystemAudioSection: View {
             if !service.segmentDiagnostic.isEmpty {
                 Text(service.segmentDiagnostic).font(.caption).foregroundColor(.secondary)
             }
+            Text(latency.summary).font(.caption).foregroundColor(.secondary)
             if service.isCapturing || service.receivedSamples > 0 {
                 Text("已接收 \(service.receivedSamples / 16000) 秒音訊・丟棄 \(service.droppedSamples) 樣本（落後覆寫會誠實顯示）")
                     .font(.caption).foregroundColor(.secondary)

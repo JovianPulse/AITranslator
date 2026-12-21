@@ -422,6 +422,12 @@ final class ChatViewModel: ObservableObject {
 // 聊天重播跟隨／seek 對齊靠它（與 Android 版相同作法）。
 final class PlayerBridge {
     weak var webView: WKWebView?
+    // 已載入的 embed HTML：版面切換（直向／橫向／App 內全螢幕）
+    // 重用同一 WKWebView 時靠它避免重載播放器（重載會中斷播放、
+    // 聊天重播進度歸零，是全螢幕整合不順的根因之一）。
+    var lastHTML: String = ""
+    // 播放器導向 Bilibili 登入頁時通知介面顯示提示（已攔下）。
+    var onLoginRedirect: (() -> Void)?
 
     func currentTimeSeconds() async -> Double? {
         guard let webView = webView else { return nil }
@@ -455,27 +461,47 @@ struct WebEmbedView: UIViewRepresentable {
     let bridge: PlayerBridge
 
     func makeUIView(context: Context) -> WKWebView {
+        // 重用既有 WKWebView：旋轉／展開全螢幕不重載播放器。
+        if let existing = bridge.webView {
+            existing.navigationDelegate = context.coordinator
+            return existing
+        }
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.scrollView.isScrollEnabled = false
+        webView.navigationDelegate = context.coordinator
         bridge.webView = webView
         return webView
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {
         bridge.webView = webView
-        if context.coordinator.lastHTML != html {
-            context.coordinator.lastHTML = html
+        webView.navigationDelegate = context.coordinator
+        if bridge.lastHTML != html {
+            bridge.lastHTML = html
             webView.loadHTMLString(html, baseURL: URL(string: "https://localhost/"))
         }
     }
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    final class Coordinator {
-        var lastHTML: String = ""
+    func makeCoordinator() -> Coordinator { Coordinator(bridge: bridge) }
+    final class Coordinator: NSObject, WKNavigationDelegate {
+        let bridge: PlayerBridge
+        init(bridge: PlayerBridge) { self.bridge = bridge }
+        // Bilibili 登入導向攔截：不在播放器裡開登入視窗，
+        // 取消導向並讓介面顯示白話提示＋下一步。
+        func webView(_ webView: WKWebView,
+                     decidePolicyFor navigationAction: WKNavigationAction,
+                     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            if let url = navigationAction.request.url?.absoluteString,
+               BilibiliCore.isBilibiliLoginURL(url) {
+                decisionHandler(.cancel)
+                bridge.onLoginRedirect?()
+                return
+            }
+            decisionHandler(.allow)
+        }
     }
 }
 
@@ -546,6 +572,9 @@ final class BiliSubtitleViewModel: ObservableObject {
     @Published var reportedTimeText: String?
     @Published var currentFast: String = ""
     @Published var refineStatus: String = ""
+    // 官方字幕軌需登入（匿名取得不到）：介面顯示登入提示卡，
+    // 不只藏在狀態小字裡。
+    @Published var needsLoginForSubtitles: Bool = false
     private var refined: [String: String] = [:]
     private var refineDegraded = false
 
@@ -579,6 +608,7 @@ final class BiliSubtitleViewModel: ObservableObject {
         refineStatus = ""
         refined = [:]
         refineDegraded = false
+        needsLoginForSubtitles = false
         status = note
     }
 
@@ -591,6 +621,7 @@ final class BiliSubtitleViewModel: ObservableObject {
                     .subtitleTracks(bvid: bvid, cid: cid)
                 guard gen == loadGeneration else { return }
                 if found.isEmpty {
+                    needsLoginForSubtitles = true
                     status = "官方字幕軌匿名取得不到（Bilibili 多半需登入"
                         + "才回傳 CC／AI 字幕軌）。App 不要求貼 SESSDATA、"
                         + "不讀 Cookie；請用下方「系統音訊字幕（ReplayKit）」"
@@ -858,6 +889,9 @@ struct VideoView: View {
     @State private var composeStatus: String = ""
     @State private var composeBusy: Bool = false
     @State private var previewPair: (original: String, translated: String)?
+    // App 內全螢幕：播放器填滿畫面、翻譯字幕／聊天疊加保留
+    // （WKWebView 系統全螢幕由 iOS 接管、疊不了字幕的替代路）。
+    @State private var playerExpanded: Bool = false
 
     init(settings: SettingsStore) {
         _auth = StateObject(wrappedValue: ChatAuthService(settings: settings))
@@ -866,7 +900,9 @@ struct VideoView: View {
     var body: some View {
         NavigationStack {
             GeometryReader { geo in
-                if verticalSizeClass == .compact && embed != nil {
+                if playerExpanded && embed != nil {
+                    expandedBody(geo: geo)
+                } else if verticalSizeClass == .compact && embed != nil {
                     landscapeBody(geo: geo)
                 } else {
                     portraitBody
@@ -876,7 +912,16 @@ struct VideoView: View {
             .onAppear {
                 chat.configure(settings: settings)
                 biliSubs.configure(settings: settings)
+                bridge.onLoginRedirect = {
+                    biliInfoText = BilibiliCore.loginRedirectPrompt
+                    errorText = BilibiliCore.loginRedirectPrompt
+                }
             }
+            .toolbar(playerExpanded ? .hidden : .automatic,
+                     for: .navigationBar)
+            .toolbar(playerExpanded ? .hidden : .automatic,
+                     for: .tabBar)
+            .statusBarHidden(playerExpanded)
             .task { await playerTimeLoop() }
             .sheet(item: Binding(
                 get: { showWizard.map { WizardPlatform(id: $0) } },
@@ -971,6 +1016,17 @@ struct VideoView: View {
                                     ? "關閉 Bilibili 彈幕"
                                     : "開啟 Bilibili 彈幕")
             }
+            if embed != nil {
+                Button(playerExpanded ? "退出全螢幕" : "App 內全螢幕") {
+                    playerExpanded.toggle()
+                    requestOrientation(landscape: playerExpanded)
+                }
+                .buttonStyle(.bordered)
+                .frame(minHeight: 44)
+                .accessibilityLabel(playerExpanded
+                                    ? "退出 App 內全螢幕"
+                                    : "App 內全螢幕（保留翻譯字幕疊加）")
+            }
             Spacer()
             Text(settings.subtitleVisible
                  ? "翻譯字幕顯示中" : "翻譯字幕已隱藏（聊天不受影響）")
@@ -996,6 +1052,31 @@ struct VideoView: View {
             .frame(width: geo.size.width * 0.40)
         }
         .padding(.horizontal, 8)
+    }
+
+    // App 內全螢幕：黑底填滿、播放器置中、控制列在下方，
+    // 翻譯字幕與聊天疊加照常（playerArea 內建）。與系統全螢幕
+    // 不同，這裡 App 介面還在，所以字幕疊加不會消失；播放器
+    // 重用同一 WKWebView，展開／退出不重載、不中斷播放。
+    private func expandedBody(geo: GeometryProxy) -> some View {
+        VStack(spacing: 6) {
+            playerArea
+                .frame(maxWidth: geo.size.width,
+                       maxHeight: geo.size.height - 64)
+            playerControls
+        }
+        .padding(.horizontal, 8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.black)
+    }
+
+    private func requestOrientation(landscape: Bool) {
+        guard let scene = UIApplication.shared.connectedScenes
+            .first(where: { $0.activationState == .foregroundActive })
+            as? UIWindowScene else { return }
+        scene.requestGeometryUpdate(
+            .iOS(interfaceOrientations: landscape
+                 ? .landscape : .portrait)) { _ in }
     }
 
     private var linkRow: some View {
@@ -1120,6 +1201,21 @@ struct VideoView: View {
             if !biliInfoText.isEmpty {
                 Text(biliInfoText).font(.footnote)
                     .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if biliBlocked || biliSubs.needsLoginForSubtitles {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("🔒 這支內容可能需要 Bilibili 登入／會員")
+                        .font(.subheadline).bold()
+                    Text("App 不做主站 Cookie 登入、不要求貼 SESSDATA，"
+                         + "登入也解鎖不了官方字幕軌；播放器若跳登入頁"
+                         + "會被攔下並顯示這裡。下一步：按下方「在 "
+                         + "Bilibili 開啟」到官方頁面確認，或用下方"
+                         + "系統音訊字幕（ReplayKit）翻譯播放聲音。")
+                        .font(.footnote)
+                }
+                .padding(8)
+                .background(Color.orange.opacity(0.12))
+                .cornerRadius(10)
             }
             if let link = biliLink, !link.isLive,
                let url = URL(string: link.canonicalURL) {
@@ -3224,7 +3320,7 @@ struct SettingsView: View {
                     Button("逐步引導設定 Twitch 登入發言") {
                         wizardPlatform = "twitch"
                     }
-                    BoundaryNote(text: "iOS 的 Google 用戶端要選「iOS」類型並填 Bundle ID \(ChatAuthCore.bundleId)（無 Client Secret）；Twitch 用裝置代碼登入。登入與測試連線在引導最後一步。")
+                    BoundaryNote(text: ChatAuthCore.googleClientTypeNote + "Twitch 用裝置代碼登入。登入與測試連線在引導最後一步。")
                 }
                 Section("搜尋進階設定（官方 API 金鑰備援）") {
                     SecureField("YouTube Data API 金鑰（\(maskedSecret(settings.ytApiKey))）",
@@ -3249,7 +3345,7 @@ struct SettingsView: View {
                     BoundaryNote(text: BilibiliCore.loginBoundaryNote)
                 }
                 Section("邊界與版本") {
-                    BoundaryNote(text: "愛翻譯 iOS 原型 v0.4.3（修正 Bilibili 播放錯誤與幻覺字幕：播放前以公開 view API 查狀態，已刪除／編號錯誤／地區／登入限制白話明示＋下一步＋「在 Bilibili 開啟」備援，不載官方錯誤頁；嵌入帶 aid＋bvid＋該分 P cid＋page；無聲／音量過低不送辨識、低信心重複幻覺丟棄。沿用 v0.4.2 修正雲端翻譯下載提示：分清 ① 語音轉文字（Apple Speech，系統語音辨識資產不是翻譯模型）與 ② 文字翻譯（雲端翻譯不需下載模型）；Vision OCR 免下載；官方字幕／聊天／彈幕／搜尋／純文字不被辨識提示擋住。沿用 v0.4.1 雙軌精修／搜尋翻譯／彈幕草稿、v0.4.0 Bilibili／Index-Translate 範本（新增 Bilibili 影片／直播／番劇搜尋與官方播放器、彈幕開關、官方字幕軌翻譯同步、可選 Index-Translate 免費公開翻譯範本（非預設）。沿用 v0.3.0 ReplayKit 系統音訊骨架（真機廣播需簽章＋iPhone，未驗證）、v0.2.2 Twitch 搜尋兩層、v0.2.1 字幕開關／頁面順序、v0.2.0 聊天重播三狀態、發言三條路、免金鑰搜尋、聊天疊加）。未簽章版無法直接裝真 iPhone。")
+                    BoundaryNote(text: "愛翻譯 iOS 原型 v0.4.4（問題盤點修正：App 內全螢幕保留翻譯字幕／聊天疊加、旋轉與展開不重載播放器、Bilibili 登入導向攔截＋登入提示卡、翻譯延遲診斷、舊譯文不覆蓋新句。沿用 v0.4.3 修正 Bilibili 播放錯誤與幻覺字幕：播放前以公開 view API 查狀態，已刪除／編號錯誤／地區／登入限制白話明示＋下一步＋「在 Bilibili 開啟」備援，不載官方錯誤頁；嵌入帶 aid＋bvid＋該分 P cid＋page；無聲／音量過低不送辨識、低信心重複幻覺丟棄。沿用 v0.4.2 修正雲端翻譯下載提示：分清 ① 語音轉文字（Apple Speech，系統語音辨識資產不是翻譯模型）與 ② 文字翻譯（雲端翻譯不需下載模型）；Vision OCR 免下載；官方字幕／聊天／彈幕／搜尋／純文字不被辨識提示擋住。沿用 v0.4.1 雙軌精修／搜尋翻譯／彈幕草稿、v0.4.0 Bilibili／Index-Translate 範本（新增 Bilibili 影片／直播／番劇搜尋與官方播放器、彈幕開關、官方字幕軌翻譯同步、可選 Index-Translate 免費公開翻譯範本（非預設）。沿用 v0.3.0 ReplayKit 系統音訊骨架（真機廣播需簽章＋iPhone，未驗證）、v0.2.2 Twitch 搜尋兩層、v0.2.1 字幕開關／頁面順序、v0.2.0 聊天重播三狀態、發言三條路、免金鑰搜尋、聊天疊加）。未簽章版無法直接裝真 iPhone。")
                     BoundaryNote(text: "會員限定／私人聊天讀不到，不繞 DRM、會員或地區限制。")
                     BoundaryNote(text: "未簽章 IPA 無法直接裝真 iPhone，需 Apple Developer 簽章／TestFlight；本原型未真機實測（開發者沒有 iPhone），僅模擬器建置與單元測試。")
                 }
