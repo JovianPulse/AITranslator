@@ -1,10 +1,10 @@
 # 愛翻譯（AI 翻譯）六版 Feature 矩陣
 
-更新：2026-12-21（本輪五項修正六版皆已修：Android v1.6.20 使用者同意後完成；各版待使用者裝置實測）。
+更新：2026-12-21（本輪三實測問題——Bilibili 登入提示、全螢幕字幕疊加、翻譯延遲——六版皆已修並發 prerelease／preview，待使用者裝置複測；前輪五項修正亦已修）。目前六版皆為 prerelease／preview／unsigned／未公證／XPI 未簽章，非正式版；正式版待使用者確認（門檻見文末「正式版門檻」）。
 圖例：✅ 已完成（建置／沙盒驗證）｜◐ 部分支援（見註）｜❌ 不支援（見原因）｜
 待實測 = 尚未經使用者裝置／真實帳號確認，不等於已確認可用。
 
-| 功能 | Android v1.6.20 | Space space-2026.12.21.6 | Windows v1.6.9 preview | Extension v0.7.4 | iOS v0.4.3 unsigned | macOS v0.1.3 未公證 |
+| 功能 | Android v1.6.21 prerelease（debug 簽章、split ABI、versionCode 411–414） | Space space-2026.12.21.7 | Windows v1.6.10 preview | Extension v0.7.5（XPI 未簽章） | iOS v0.4.4 unsigned | macOS v0.1.4 universal 未公證 |
 |---|---|---|---|---|---|---|
 | 四入口（影片→對話→語音→畫面/截圖/文字） | ✅ | ✅ | ✅ | ◐ popup 三入口＋頁面疊加 | ✅ | ✅ 側邊欄＋選單列 |
 | YouTube 播放（官方嵌入） | ✅ | ✅ | ✅ | ✅ 頁面內 | ✅ | ✅ |
@@ -16,7 +16,7 @@
 | Twitch 搜尋 | ✅ 公開目錄＋官方登入 Helix | ✅ 同左 | ✅ 同左 | ✅ 頁面 DOM＋目錄＋Helix | ✅ 公開目錄＋Helix | ✅ 公開目錄＋Helix |
 | Bilibili 搜尋（影片/直播/番劇） | ✅ WBI | ✅ 伺服器 WBI | ✅ WBI | ✅ popup 搜尋 | ✅ WBI | ✅ WBI |
 | 聊天翻譯（YouTube/Twitch） | ✅ | ✅ | ✅ | ✅ DOM 為主 | ✅ | ✅ |
-| 聊天重播三狀態 | ✅ | ✅ | ✅ | ◐ DOM 判定待真頁面 | ✅ | ◐ 連線層支援，介面跟隨待真機 |
+| 聊天重播三狀態 | ✅ | ✅ | ✅ | ◐ DOM 判定待真頁面 | ✅ | ✅ 跟隨已接上（待 Mac 真機複測） |
 | Bilibili 彈幕翻譯 | ✅ 唯讀接入 | ◐ 沙盒出口可能連不上，照實降級 | ✅ WebSocket 實連驗證 | ◐ DOM，待真頁面 | ✅ 唯讀接入 | ✅ 唯讀接入（待真機） |
 | 雙軌精修字幕 | ✅ | ✅ | ✅ | ✅ 經 Windows 代理 | ✅ | ✅ |
 | 搜尋結果翻譯 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
@@ -32,8 +32,11 @@
 | Index-Translate 繁體台灣輸出（prompt＋簡轉繁後處理＋殘留偵測） | ✅ 已修 | ✅ 已修 | ✅ 已修 | ✅ 已修 | ✅ 已修 | ✅ 已修 |
 | 字尾不強制加句點顯示 | ✅ 已修（移除強制句點） | ✅ 已修（移除強制句點） | ✅ 已修（移除強制句點） | ✅ 已修（移除強制句點） | ✅ 已修（移除強制句點） | ✅ 已修（移除強制句點） |
 | Bilibili 嵌入錯誤判定（no_reprint 禁止轉載／官方參數／幻覺字幕把關） | ◐ 已修狀態判定／官方格式／幻覺把關；禁止轉載改載官方頁面＋桌面 UA 相容（僅 Bilibili），真機播放待實測 | ✅ 已修狀態判定／官方格式／幻覺把關 | ✅ 已修狀態判定／官方格式／幻覺把關 | ✅ 已修狀態判定／官方格式／幻覺把關 | ◐ 已修狀態判定／官方格式／幻覺把關；行動 UA mbplayer 路徑與桌面 UA 取捨待真機／使用者決定 | ✅ 已修狀態判定／官方格式／幻覺把關 |
-| 簽章狀態 | debug 簽章 prerelease | 空間內部署 | preview zip 未簽章 | XPI 未簽章 | unsigned IPA | ad-hoc 簽章、未公證 |
-| 成品位置 | GitHub Release `android-v1.6.20` 分 ABI prerelease | Muse 空間 | Release `windows-v1.6.9` | Release `extension-v0.7.4` | Release `ios-v0.4.3` | Release `macos-v0.1.3` DMG＋app.zip |
+| 全螢幕字幕／聊天疊加 | ✅ 我方全螢幕網頁全屏鋪滿＋字幕疊加＋返回鍵（待真機複測） | ✅ 容器全螢幕（含字幕）同框，探針實走，待裝置複測 | ✅ 本頁全螢幕字幕聊天疊加（三平台移除 iframe allowfullscreen），待真機 | ✅ 字幕疊加移入全螢幕元素，待真瀏覽器 | ✅ App 內全螢幕＋旋轉不重載（CI 模擬器，不能裝真 iPhone） | ✅ 字幕浮動視窗全螢幕可見，待 Mac 實測 |
+| Bilibili 登入提示處理 | ◐ 官方頁登入提示自動關閉（記住偏好／可切顯示手動登入；不讀傳 Cookie、不代登入）＋嵌入／官方頁播放方式切換，待真機複測；嵌入內提示跨來源無法自動關閉（已知限制，後路切官方頁） | ◐ 登入提示說明（探針實走），待裝置複測；嵌入內無法自動關閉 | ◐ 登入提示說明，待真機；嵌入內無法自動關閉 | ◐ 登入提示說明，待真瀏覽器；嵌入內無法自動關閉 | ◐ 登入導向攔截提示卡（CI 模擬器） | ◐ 登入攔截提示卡，待 Mac 實測 |
+| 翻譯延遲優化／診斷 | ✅ 斷句停頓不重複計時、partial 先行快速譯文、快取、精修 6 句／3 秒、管線各段耗時診斷（61 單元測試＋assembleRelease＋分 ABI CI 通過，待真機複測延遲） | ✅ 延遲診斷補齊（探針實走診斷數字），待裝置複測 | ✅ 延遲診斷誠實標示（263 測試 CI 通過），待真機 | ✅ 延遲標示（fixture 測試 CI 通過），待真瀏覽器 | ✅ 延遲診斷＋舊譯文不覆蓋新句（CI 模擬器通過） | ✅ 延遲診斷（CI 通過），待 Mac 實測 |
+| 簽章狀態 | debug 簽章 prerelease（解除安裝舊版、設定與模型重置） | 空間內部署 | preview zip 未簽章 | XPI 未簽章 | unsigned IPA（不能裝真 iPhone） | universal、ad-hoc 簽章、未公證 |
+| 成品位置 | GitHub Release [`android-v1.6.21`](https://github.com/JovianPulse/AITranslator/releases/tag/android-v1.6.21) 分 ABI prerelease（arm64-v8a 29,401,627 bytes） | Muse 空間（space-2026.12.21.7，原始碼不在 repo） | Release [`windows-v1.6.10`](https://github.com/JovianPulse/AITranslator/releases/tag/windows-v1.6.10) preview zip 273,399 bytes | Release [`extension-v0.7.5`](https://github.com/JovianPulse/AITranslator/releases/tag/extension-v0.7.5) zip／xpi 各 129,848 bytes | Release [`ios-v0.4.4`](https://github.com/JovianPulse/AITranslator/releases/tag/ios-v0.4.4) unsigned IPA 666,213 bytes | Release [`macos-v0.1.4`](https://github.com/JovianPulse/AITranslator/releases/tag/macos-v0.1.4) universal DMG 1,487,461 bytes＋app.zip |
 
 ## 共同邊界
 
@@ -46,3 +49,21 @@
 - Bilibili 嵌入：部分影片 `no_reprint=1` 禁止轉載，主站可播但官方嵌入會拒絕（例：`BV19AngzXEaF`；熱門抽樣 8 支有 3 支 `no_reprint=1`），須明示狀態而非誤判為一般播放失敗；嵌入參數需完整（`isOutside`／`aid`／`cid`／`p` 等官方格式），Mobile UA 載桌面播放器可能回錯誤片，字幕需幻覺把關。iOS 行動 UA mbplayer 路徑與桌面 UA 取捨待真機／使用者決定。
 - Space 程式不在 repo（Muse artifact），本表依其空間內版號與已知
   邊界記錄；改 Space 本體需另行處理。
+
+- Bilibili 登入提示：官方頁路徑可自動關閉／攔截提示並記住偏好（Android），
+  其餘各版以說明／提示卡引導；**嵌入播放器內的登入提示屬跨來源內容，
+  我方無法自動關閉（已知限制）**，後路是切換到官方頁播放。六版皆不讀傳
+  Cookie、不代登入、不繞會員／地區／付費／DRM。
+- macOS v0.1.4 另補：聊天重播跟隨接上、番劇選集／多 P 選單、Google
+  client type 說明與登入錯誤／裝置代碼顯示修正（CI 通過，待 Mac 實測）。
+- Extension v0.7.5 另加 workflow 版號把關；Space space-2026.12.21.7 另修
+  設定邊界文案。
+
+## 正式版門檻（目前皆 prerelease，待使用者確認）
+
+目前六版皆為 prerelease／preview／unsigned／未公證／XPI 未簽章，
+**尚未切正式版**。切正式版前待使用者確認，至少包含：Android 正式
+keystore（現 debug 簽章，安裝需解除安裝舊版）、各版真機／真瀏覽器／
+Mac 複測通過、iOS 簽章（Apple Developer／TestFlight，現 unsigned 不能
+裝真 iPhone）、macOS 公證（現未公證）、插件 AMO 簽章（現 XPI 未簽章）。
+使用者未確認前不切正式版、不刪既有 Release。
