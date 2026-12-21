@@ -213,7 +213,7 @@ public class V1623Test {
                 + "\"author\":{\"displayName\":\"@tester\","
                 + "\"isCreator\":true},"
                 + "\"toolbar\":{\"likeCountNotliked\":\"1.2萬\","
-                + "\"replyCount\":\"3\"}}}}}]}}}");
+                + "\"replyCount\":\"3\"}}}}]}}}");
         CommentsCore.Page page = CommentsCore.parseYouTubeNext(resp);
         assertEquals(1, page.comments.size());
         CommentsCore.Comment c = page.comments.get(0);
