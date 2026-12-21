@@ -14,6 +14,8 @@ import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.provider.MediaStore;
+import android.content.ContentValues;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -299,6 +301,7 @@ public class MainActivity extends Activity {
     private int stageIndex = -1;
     private ViewGroup.LayoutParams stageLpSaved;
     private Button fullscreenBtn;
+    private Button flipBtn; // v1.6.23 全螢幕翻面
     private Button subtitleToggleBtn, subtitleToggleBtn2;
     private boolean subtitleVisible = true;
     private FrameLayout fullscreenContainer;
@@ -316,6 +319,17 @@ public class MainActivity extends Activity {
     private LinearLayout internalSection, micSection, streamSection, sharedSection;
     private TextView modeHint, micPermInfo, streamInfo, hardwareInfo, readyInfo, diagSummary, recInfo;
     private TextView onnxSummary, stepsView;
+    // v1.6.23 一鍵本地模型自我測試
+    private Button selfTestBtn, selfTestCancelBtn;
+    private TextView selfTestResult;
+    private volatile boolean selfTestRunning = false;
+    private volatile boolean selfTestCancel = false;
+    // v1.6.23 登入進行中狀態（防死按鈕：重複按有即時回饋）
+    private volatile boolean googleLoginInProgress = false;
+    private volatile boolean twitchLoginInProgress = false;
+    private volatile String googleLoginUrl = "";
+    private volatile java.net.ServerSocket googleLoginServer;
+    private TextView biliQrStatus;
     private Button[] featureBtns;
     private Button recBtn;
     private LinearLayout voiceSection, textSection;
@@ -1425,9 +1439,14 @@ public class MainActivity extends Activity {
     private java.util.List<String> indexBatchTranslate(
             java.util.List<String> lines, String kind, String context)
             throws Exception {
-        String prompt = BilibiliCore.indexPrompt(kind, targetLang(),
-                LANG_NAMES[langSpinner.getSelectedItemPosition()],
-                prefs.getString("glossary", ""), null)
+        return indexBatchTranslate(lines, kind, context, targetLang(),
+                LANG_NAMES[langSpinner.getSelectedItemPosition()]);
+    }
+    private java.util.List<String> indexBatchTranslate(
+            java.util.List<String> lines, String kind, String context,
+            String targetCode, String targetName) throws Exception {
+        String prompt = BilibiliCore.indexPrompt(kind, targetCode,
+                targetName, prefs.getString("glossary", ""), null)
                 + (context == null || context.isEmpty() ? ""
                         : "前文（僅供理解上下文，不要輸出）：「" + context + "」。")
                 + "輸入是編號逐行文字，只輸出相同編號與行數的譯文，"
@@ -1448,15 +1467,14 @@ public class MainActivity extends Activity {
             for (int i = 0; i < parsed.size(); i++) {
                 String line = TraditionalChinese.normalize(
                         parsed.get(i) == null ? "" : parsed.get(i).trim(),
-                        targetLang());
-                if ("zh-TW".equals(targetLang())
+                        targetCode);
+                if ("zh-TW".equals(targetCode)
                         && (TraditionalChinese.containsSimplifiedOnly(line)
                                 || TraditionalChinese
                                         .containsCantoneseWritten(line))) {
                     try {
-                        line = cloudTranslateKind(lines.get(i), targetLang(),
-                                LANG_NAMES[langSpinner
-                                        .getSelectedItemPosition()],
+                        line = cloudTranslateKind(lines.get(i), targetCode,
+                                targetName,
                                 kind, null);
                     } catch (Exception ignored) {}
                 }
@@ -1467,8 +1485,8 @@ public class MainActivity extends Activity {
         // 行數/編號不一致：逐句重試（併發仍 1），任一句失敗整批退回
         java.util.List<String> retry = new ArrayList<>();
         for (String line : lines) {
-            String one = cloudTranslateKind(line, targetLang(),
-                    LANG_NAMES[langSpinner.getSelectedItemPosition()], kind, null);
+            String one = cloudTranslateKind(line, targetCode,
+                    targetName, kind, null);
             if (one == null || one.trim().isEmpty()) return null;
             retry.add(one.trim());
         }
@@ -2984,7 +3002,7 @@ public class MainActivity extends Activity {
             if (r.isEmpty()) toast("還沒有最近連結，播放過一次就會記住");
             else { urlInput.setText(r); updateReadyInfo(); chatOnUrl(r); }
         });
-        clearBtn.setOnClickListener(v -> { urlInput.setText(""); currentUrl = ""; playingYtId = null; biliRef = null; if (biliBar != null) biliBar.setVisibility(View.GONE); chatStop("已清除連結，聊天翻譯停止"); chatSourceLabel = "尚未連線"; setWebDesktopUa(false); clearChatDisplay(); chatRefreshStatus(); updateReadyInfo(); });
+        clearBtn.setOnClickListener(v -> { urlInput.setText(""); currentUrl = ""; playingYtId = null; biliRef = null; if (biliBar != null) biliBar.setVisibility(View.GONE); chatStop("已清除連結，聊天翻譯停止"); chatSourceLabel = "尚未連線"; commentsOnUrl(""); setWebDesktopUa(false); clearChatDisplay(); chatRefreshStatus(); updateReadyInfo(); });
         for (Button b : new Button[]{pasteBtn, recentBtn, clearBtn}) {
             b.setMinWidth(0); b.setSingleLine(true);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
@@ -3010,6 +3028,30 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams recLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         recLp.topMargin = dp(8); recBtn.setLayoutParams(recLp);
         root.addView(recBtn); speechModelViews.add(recBtn);
+        // v1.6.23 一鍵本地模型自我測試（①語音轉文字區，不藏進階設定）：
+        // 內建已知答案合成音走完整管線，不需麥克風、不改設定、可取消。
+        selfTestBtn = btn("🧪 一鍵測試本地模型（免麥克風）");
+        stylePrimary(selfTestBtn);
+        selfTestBtn.setMinHeight(dp(56));
+        selfTestBtn.setOnClickListener(v -> startSelfTest());
+        LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        stLp.topMargin = dp(8); selfTestBtn.setLayoutParams(stLp);
+        root.addView(selfTestBtn); speechModelViews.add(selfTestBtn);
+        selfTestCancelBtn = btn("取消自我測試");
+        selfTestCancelBtn.setVisibility(View.GONE);
+        selfTestCancelBtn.setOnClickListener(v -> {
+            selfTestCancel = true;
+            selfTestResult.setText("取消中…（目前步驟結束後停止）");
+        });
+        root.addView(selfTestCancelBtn); speechModelViews.add(selfTestCancelBtn);
+        selfTestResult = infoText(); selfTestResult.setTextColor(C_TEXT);
+        selfTestResult.setText("自我測試：用內建已知答案測試音（日文一句"
+                + "，SenseVoice/Zipformer 另加中文一句）檢查目前選定的"
+                + "裝置模型是否下載就緒→載入→辨識對照→翻譯繁中，"
+                + "每步顯示狀態與耗時。不需麥克風、不改設定。");
+        root.addView(selfTestResult); speechModelViews.add(selfTestResult);
 
         // 播放器 + 字幕疊加
         stage = new FrameLayout(this);
@@ -3162,6 +3204,7 @@ public class MainActivity extends Activity {
         buildBiliBar(root);
 
         buildChatUi(root); // v1.6.9 聊天室翻譯面板（影片入口專屬，不擋字幕/播放）
+        buildCommentsUi(root); // v1.6.23 影片留言讀取＋翻譯（摺疊，不擋播放器首屏）
 
         status = new TextView(this); status.setTextSize(14);
         status.setTextColor(0xFFC7D2E8); status.setLineSpacing(0, 1.25f);
@@ -3781,6 +3824,34 @@ public class MainActivity extends Activity {
         oauthSection.addView(oauthRow2);
         oauthStatus = infoText(); oauthStatus.setTextColor(C_TEXT);
         oauthSection.addView(oauthStatus);
+        // v1.6.23 Bilibili QR 掃碼登入（非官方文件端點明示；session
+        // Keystore 加密存本機，不進匯出/log/診斷）
+        oauthSection.addView(label("Bilibili 登入（QR 掃碼）"));
+        TextView biliQrGuide = infoText();
+        biliQrGuide.setText("用途：官方 CC/AI 字幕軌取得、留言/彈幕發言"
+                + "（預覽確認才送）、帳號名稱顯示。掃碼登入走 Bilibili "
+                + "passport 非官方文件端點，可能因 B站調整失效；"
+                + "會員/地區/付費只用你帳號本身權限，不繞過。"
+                + "同支手機掃不到自己螢幕：QR 畫面有跳 B站 App、"
+                + "存相簿掃描、另一裝置掃碼三路。");
+        oauthSection.addView(biliQrGuide);
+        LinearLayout biliQrRow = new LinearLayout(this);
+        Button biliQrLogin = btn("Bilibili QR 掃碼登入");
+        stylePrimary(biliQrLogin);
+        biliQrLogin.setOnClickListener(v -> startBiliQrLogin());
+        Button biliQrLogout = btn("登出 Bilibili");
+        biliQrLogout.setOnClickListener(v -> logoutBili());
+        for (Button b : new Button[]{biliQrLogin, biliQrLogout}) {
+            b.setMinWidth(0);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            lp.setMarginEnd(dp(8)); lp.topMargin = dp(8); b.setLayoutParams(lp);
+            biliQrRow.addView(b);
+        }
+        oauthSection.addView(biliQrRow);
+        biliQrStatus = infoText(); biliQrStatus.setTextColor(C_TEXT);
+        oauthSection.addView(biliQrStatus);
+        refreshBiliQrStatus();
 
         // ---- 設定匯出/匯入/恢復預設/實際生效診斷（v1.6.7）----
         LinearLayout settingsSection = section(advancedSection);
@@ -4411,6 +4482,7 @@ public class MainActivity extends Activity {
         }
         if (fullscreenBtn != null) fullscreenBtn.bringToFront();
         if (subtitleToggleBtn != null) subtitleToggleBtn.bringToFront();
+        if (flipBtn != null) flipBtn.bringToFront();
         renderOverlayChat();
     }
 
@@ -4445,7 +4517,12 @@ public class MainActivity extends Activity {
         isFullscreen = true;
         customView = cv; customCallback = cb;
         prevOrientation = getRequestedOrientation();
-        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+        // v1.6.23 翻面：記住橫向方向（LANDSCAPE/REVERSE_LANDSCAPE），
+        // 退出還原 prevOrientation；configChanges 已含 orientation，
+        // 翻面不重建 Activity、不重載播放器。
+        setRequestedOrientation(prefs.getBoolean("fullscreenReverse", false)
+                ? ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
+                : ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);
         fullscreenContainer = new FrameLayout(this);
         fullscreenContainer.setBackgroundColor(Color.BLACK);
         ViewGroup decor = (ViewGroup) getWindow().getDecorView();
@@ -4492,6 +4569,7 @@ public class MainActivity extends Activity {
             }
         }
         attachOverlayChat();
+        attachFlipBtn();
         fullscreenBtn.setText("✕ 退出全螢幕");
         applyImmersive(true);
         if (cv == null) {
@@ -6093,6 +6171,7 @@ public class MainActivity extends Activity {
 
     // 貼連結播放時自動辨識平台並連公開聊天（影片入口專屬）。
     private void chatOnUrl(String url) {
+        commentsOnUrl(url); // v1.6.23 留言來源跟隨連結（展開才載入）
         if (chatSection == null) return;
         if (!chatEnabled()) {
             chatSetState("聊天翻譯已關閉（面板右上開關可開啟）");
@@ -6761,7 +6840,9 @@ public class MainActivity extends Activity {
         JSONObject tok = loadToken(platform);
         if (tok == null) return "未登入";
         long exp = tok.optLong("expiresAt", 0);
-        return "已登入（token " + ChatAuth.mask(tok.optString("access", ""))
+        String account = prefs.getString("account_" + platform, "");
+        return "已登入" + (account.isEmpty() ? "" : "（帳號 " + account + "）")
+                + "（token " + ChatAuth.mask(tok.optString("access", ""))
                 + (exp > System.currentTimeMillis() ? "，有效中" : "，已過期將自動刷新")
                 + "）";
     }
@@ -6852,10 +6933,20 @@ public class MainActivity extends Activity {
         });
     }
 
-    // 發言框旁的設定入口：依目前平台開對應引導精靈；無平台時先選平台。
+    // 發言框旁的設定入口：已設定未登入直接登入（即時回饋，不繞精靈）；
+    // 未設定開引導精靈；已登入開精靈最後一步測試/登出；無平台先選。
     private void openChatAuthSetup() {
         String platform = chatSendPlatform();
-        if (platform != null) { openChatAuthWizard(platform); return; }
+        if (platform != null) {
+            if (chatAuthConfigured(platform)
+                    && !chatAuthLoggedIn(platform)) {
+                if ("google".equals(platform)) googleLogin();
+                else twitchLogin();
+                return;
+            }
+            openChatAuthWizard(platform);
+            return;
+        }
         new AlertDialog.Builder(this)
                 .setTitle("設定登入發言")
                 .setMessage("讀聊天不用登入；發言需要你自己的免費 OAuth 用戶端，"
@@ -6944,7 +7035,8 @@ public class MainActivity extends Activity {
     }
 
     private void logoutPlatform(String platform) {
-        prefs.edit().remove("secure_token_" + platform).apply();
+        prefs.edit().remove("secure_token_" + platform)
+                .remove("account_" + platform).apply();
         toast(("google".equals(platform) ? "Google" : "Twitch") + " 已登出，token 已清除");
         refreshOauthUi();
     }
@@ -7301,13 +7393,22 @@ public class MainActivity extends Activity {
                     ? "登入 Google／YouTube" : "登入 Twitch");
             stylePrimary(login);
             login.setOnClickListener(v -> {
+                result.setText("登入處理中…（下方/彈窗會顯示進度，"
+                        + "授權完成回到 App 後按「測試連線」）");
                 if ("google".equals(wizardPlatform)) googleLogin();
                 else twitchLogin();
-                result.setText("已開啟授權，授權完成回到 App 後按「測試連線」。");
             });
             Button test = btn("測試連線");
             test.setOnClickListener(v -> testChatAuth(wizardPlatform, result, doneBox));
-            for (Button b : new Button[]{login, test}) {
+            Button logout = btn("登出（清除 token）");
+            logout.setVisibility(chatAuthLoggedIn(wizardPlatform)
+                    ? View.VISIBLE : View.GONE);
+            logout.setOnClickListener(v -> {
+                logoutPlatform(wizardPlatform);
+                result.setText("已登出，token 已清除。");
+                logout.setVisibility(View.GONE);
+            });
+            for (Button b : new Button[]{login, test, logout}) {
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -7419,25 +7520,157 @@ public class MainActivity extends Activity {
         }, "chat-auth-test").start();
     }
 
+    // v1.6.23 登入即時回饋：狀態同時寫 oauthStatus＋chatAuthStatus＋
+    // toast/對話框。舊版失敗只寫進階設定裡的 oauthStatus（常被收合或
+    // 被精靈對話框遮住），Twitch 按下後網路回應前完全無回饋，Google
+    // 重複按撞 loopback 埠占用也只寫隱藏狀態＝使用者看起來「沒反應」。
+    private void setLoginStatus(String text) {
+        ui.post(() -> {
+            if (oauthStatus != null) oauthStatus.setText(text);
+            if (chatAuthStatus != null) chatAuthStatus.setText(text);
+        });
+    }
+
+    private void showLoginError(String platform, String rawError) {
+        String msg = ChatAuth.friendlyLoginError(platform, rawError);
+        setLoginStatus(msg);
+        ui.post(() -> {
+            if (isFinishing()) return;
+            new AlertDialog.Builder(this)
+                    .setTitle(("google".equals(platform)
+                            ? "Google／YouTube" : "Twitch") + " 登入未完成")
+                    .setMessage(msg)
+                    .setPositiveButton("重新登入", (d, w) -> {
+                        if ("google".equals(platform)) googleLogin();
+                        else twitchLogin();
+                    })
+                    .setNeutralButton("開啟引導精靈",
+                            (d, w) -> openChatAuthWizard(platform))
+                    .setNegativeButton("先用免登入複製貼上", null)
+                    .show();
+        });
+    }
+
+    private void showLoginBadFormat(String platform) {
+        String msg = ChatAuth.loginBadFormatText(platform);
+        setLoginStatus(msg);
+        new AlertDialog.Builder(this)
+                .setTitle("Client ID 格式可能不對")
+                .setMessage(msg + "\n\n仍要試著登入，或先開引導精靈核對？")
+                .setPositiveButton("去修正（引導精靈）",
+                        (d, w) -> openChatAuthWizard(platform))
+                .setNeutralButton("仍要登入", (d, w) -> {
+                    if ("google".equals(platform)) googleLoginForced();
+                    else twitchLoginForced();
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    // 登入成功後 best-effort 取帳號名稱顯示（失敗不影響登入狀態）
+    private void fetchAccountName(String platform) {
+        new Thread(() -> {
+            try {
+                String token = validAccessToken(platform);
+                if (token == null) return;
+                String name = "";
+                if ("twitch".equals(platform)) {
+                    HttpURLConnection c = open(
+                            "https://id.twitch.tv/oauth2/validate", "GET", 15000);
+                    c.setRequestProperty("Authorization", "OAuth " + token);
+                    String[] r = readHttp(c);
+                    if ("200".equals(r[0]))
+                        name = new JSONObject(r[1]).optString("login", "");
+                } else {
+                    String[] r = httpJson(
+                            "https://www.googleapis.com/youtube/v3/channels"
+                                    + "?part=snippet&mine=true",
+                            "GET", null, token, null);
+                    if ("200".equals(r[0])) {
+                        JSONArray items = new JSONObject(r[1])
+                                .optJSONArray("items");
+                        if (items != null && items.length() > 0) {
+                            JSONObject sn = items.optJSONObject(0) == null
+                                    ? null : items.optJSONObject(0)
+                                            .optJSONObject("snippet");
+                            if (sn != null) name = sn.optString("title", "");
+                        }
+                    }
+                }
+                if (!name.isEmpty()) {
+                    prefs.edit().putString("account_" + platform, name).apply();
+                    ui.post(this::refreshOauthUi);
+                }
+            } catch (Exception ignored) {}
+        }, "account-name").start();
+    }
+
     // Google 登入：loopback + PKCE，系統瀏覽器授權（不用 WebView）
     private void googleLogin() {
         saveOauthSettings();
         String clientId = prefs.getString("googleClientId", "");
         String secret = secureGet("googleClientSecret");
-        if (clientId.isEmpty() || secret == null || secret.isEmpty()) {
-            toast("尚未設定，開啟逐步引導");
+        int decision = ChatAuth.loginDecision("google", clientId,
+                secret != null && !secret.isEmpty(), googleLoginInProgress);
+        if (decision == ChatAuth.LOGIN_IN_PROGRESS) {
+            toast("Google 登入進行中：已開啟瀏覽器授權，"
+                    + "完成後會自動回到 App");
+            setLoginStatus("Google 登入進行中：等待瀏覽器授權完成…"
+                    + "（沒看到授權頁可按下方重開）");
+            new AlertDialog.Builder(this)
+                    .setTitle("Google 登入進行中")
+                    .setMessage("已開啟瀏覽器授權，等待你完成授權後"
+                            + "自動回到 App。沒看到授權頁可重新開啟；"
+                            + "不想登入可取消本次。")
+                    .setPositiveButton("重新開啟授權頁",
+                            (d, w) -> openUrl(googleLoginUrl))
+                    .setNeutralButton("取消本次登入", (d, w) -> {
+                        googleLoginInProgress = false;
+                        try {
+                            if (googleLoginServer != null)
+                                googleLoginServer.close();
+                        } catch (Exception ignored) {}
+                        toast("已取消本次 Google 登入");
+                    })
+                    .setNegativeButton("繼續等待", null)
+                    .show();
+            return;
+        }
+        if (decision == ChatAuth.LOGIN_NEED_SETUP) {
+            toast("尚未設定 Client ID，開啟逐步引導（7 步）");
+            setLoginStatus("尚未設定 Google Client ID/Secret："
+                    + "已開啟逐步引導精靈，照步驟建立自己的免費用戶端；"
+                    + "不想設定可用免登入複製貼上發言。");
             openChatAuthWizard("google");
             return;
         }
+        if (decision == ChatAuth.LOGIN_BAD_FORMAT) {
+            showLoginBadFormat("google");
+            return;
+        }
+        googleLoginForced();
+    }
+
+    private void googleLoginForced() {
+        String clientId = prefs.getString("googleClientId", "");
+        String secret = secureGet("googleClientSecret");
+        if (clientId.isEmpty() || secret == null || secret.isEmpty()) {
+            openChatAuthWizard("google");
+            return;
+        }
+        googleLoginInProgress = true;
         String verifier = ChatAuth.newCodeVerifier();
         String state = ChatAuth.newState();
         String url = ChatAuth.googleAuthUrl(clientId,
                 ChatAuth.codeChallenge(verifier), state);
-        if (oauthStatus != null) oauthStatus.setText(
-                "已開啟瀏覽器授權 Google，授權後會自動回到 App 完成登入…");
+        googleLoginUrl = url;
+        toast("開啟瀏覽器授權 Google…");
+        setLoginStatus("已開啟瀏覽器授權 Google，授權後會自動回到 App "
+                + "完成登入…（取消授權會在此顯示原因）");
         new Thread(() -> {
             try (java.net.ServerSocket server =
                          new java.net.ServerSocket(ChatAuth.LOOPBACK_PORT)) {
+                googleLoginServer = server;
                 server.setSoTimeout(300000);
                 ui.post(() -> openUrl(url));
                 try (java.net.Socket sock = server.accept()) {
@@ -7467,16 +7700,18 @@ public class MainActivity extends Activity {
                     saveToken("google", new JSONObject(r[1]), null);
                     ui.post(() -> {
                         toast("Google/YouTube 登入成功");
+                        setLoginStatus("Google/YouTube 登入成功，"
+                                + "現在可在聊天面板直接發言。");
                         refreshOauthUi();
                     });
+                    fetchAccountName("google");
                 }
             } catch (Exception e) {
-                ui.post(() -> {
-                    if (oauthStatus != null) oauthStatus.setText(
-                            "Google 登入失敗：" + e.getMessage()
-                                    + "。下一步：確認 Client ID 類型為「桌面應用程式」、"
-                                    + "同意畫面已加測試使用者，再重新登入。");
-                });
+                if (googleLoginInProgress)
+                    showLoginError("google", e.getMessage());
+            } finally {
+                googleLoginInProgress = false;
+                googleLoginServer = null;
             }
         }, "oauth-google").start();
     }
@@ -7485,11 +7720,34 @@ public class MainActivity extends Activity {
     private void twitchLogin() {
         saveOauthSettings();
         String clientId = prefs.getString("twitchClientId", "");
-        if (clientId.isEmpty()) {
-            toast("尚未設定，開啟逐步引導");
+        int decision = ChatAuth.loginDecision("twitch", clientId, true,
+                twitchLoginInProgress);
+        if (decision == ChatAuth.LOGIN_IN_PROGRESS) {
+            toast("Twitch 登入進行中：代碼已顯示，"
+                    + "在 twitch.tv/activate 輸入後自動完成");
+            return;
+        }
+        if (decision == ChatAuth.LOGIN_NEED_SETUP) {
+            toast("尚未設定 Client ID，開啟逐步引導（5 步）");
+            setLoginStatus("尚未設定 Twitch Client ID："
+                    + "已開啟逐步引導精靈，照步驟建立自己的免費用戶端；"
+                    + "不想設定可用免登入複製貼上發言。");
             openChatAuthWizard("twitch");
             return;
         }
+        if (decision == ChatAuth.LOGIN_BAD_FORMAT) {
+            showLoginBadFormat("twitch");
+            return;
+        }
+        twitchLoginForced();
+    }
+
+    private void twitchLoginForced() {
+        String clientId = prefs.getString("twitchClientId", "");
+        if (clientId.isEmpty()) { openChatAuthWizard("twitch"); return; }
+        twitchLoginInProgress = true;
+        toast("向 Twitch 取得登入代碼中…");
+        setLoginStatus("Twitch 登入進行中：取得裝置代碼中…");
         new Thread(() -> {
             try {
                 String[] r = httpForm("https://id.twitch.tv/oauth2/device",
@@ -7506,9 +7764,18 @@ public class MainActivity extends Activity {
                 long deadline = System.currentTimeMillis()
                         + d.optLong("expires_in", 1800) * 1000L;
                 ui.post(() -> {
-                    if (oauthStatus != null) oauthStatus.setText(
-                            "Twitch 登入代碼：" + userCode
-                                    + "（已開啟 twitch.tv/activate，輸入代碼授權後自動完成）");
+                    setLoginStatus("Twitch 登入代碼：" + userCode
+                            + "（已開啟 twitch.tv/activate，"
+                            + "輸入代碼授權後自動完成）");
+                    new AlertDialog.Builder(this)
+                            .setTitle("Twitch 登入代碼")
+                            .setMessage("代碼：" + userCode
+                                    + "\n\n已開啟 twitch.tv/activate，"
+                                    + "輸入代碼並授權後，App 會自動完成登入。")
+                            .setPositiveButton("開啟 twitch.tv/activate",
+                                    (dd, w) -> openUrl(verify))
+                            .setNegativeButton("知道了", null)
+                            .show();
                     openUrl(verify);
                 });
                 while (System.currentTimeMillis() < deadline) {
@@ -7519,8 +7786,11 @@ public class MainActivity extends Activity {
                         saveToken("twitch", new JSONObject(tr[1]), null);
                         ui.post(() -> {
                             toast("Twitch 登入成功");
+                            setLoginStatus("Twitch 登入成功，"
+                                    + "現在可在聊天面板直接發言。");
                             refreshOauthUi();
                         });
+                        fetchAccountName("twitch");
                         return;
                     }
                     if (!tr[1].contains("authorization_pending")
@@ -7530,11 +7800,9 @@ public class MainActivity extends Activity {
                 }
                 throw new Exception("device code 已過期，請重新登入");
             } catch (Exception e) {
-                ui.post(() -> {
-                    if (oauthStatus != null) oauthStatus.setText(
-                            "Twitch 登入失敗：" + e.getMessage()
-                                    + "。下一步：確認 Client ID 正確後重新登入。");
-                });
+                showLoginError("twitch", e.getMessage());
+            } finally {
+                twitchLoginInProgress = false;
             }
         }, "oauth-twitch").start();
     }
@@ -8322,6 +8590,7 @@ public class MainActivity extends Activity {
     private TextView biliInfo;
     private Button biliDanmakuBtn, biliLivePlayerBtn;
     private Button biliFsBtn, biliLoginBtn, biliModeBtn;
+    private Button biliQrBtn, biliTrackBtn; // v1.6.23 QR 登入/官方字幕軌
     private boolean biliLiveH5 = true;
     private volatile java.net.Socket biliSocket;
     private String wbiMixin = "";
@@ -8410,7 +8679,42 @@ public class MainActivity extends Activity {
             row2.addView(b);
         }
         biliBar.addView(row2);
+        // v1.6.23 第三列：QR 登入/帳號、官方字幕軌（長按調整同步±5秒）
+        LinearLayout row3 = new LinearLayout(this);
+        biliQrBtn = btn("B站 QR 登入");
+        biliQrBtn.setOnClickListener(v -> {
+            if (biliLoggedIn()) {
+                new AlertDialog.Builder(this)
+                        .setTitle("Bilibili 帳號")
+                        .setMessage("已登入（帳號 " + biliUname() + "）。"
+                                + "可用官方字幕軌、留言/彈幕發言"
+                                + "（預覽確認才送）。")
+                        .setPositiveButton("登出（清除 session）",
+                                (d, w) -> logoutBili())
+                        .setNegativeButton("取消", null)
+                        .show();
+            } else {
+                startBiliQrLogin();
+            }
+        });
+        biliTrackBtn = btn("官方字幕軌");
+        biliTrackBtn.setOnClickListener(v -> showBiliSubtitleTracks());
+        biliTrackBtn.setOnLongClickListener(v -> {
+            biliCueOffsetMs += 5000;
+            toast("官方字幕同步 +5 秒（目前偏移 "
+                    + (biliCueOffsetMs / 1000) + " 秒）");
+            return true;
+        });
+        for (Button b : new Button[]{biliQrBtn, biliTrackBtn}) {
+            b.setMinWidth(0); b.setMinHeight(dp(48));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            lp.setMarginEnd(dp(8)); lp.topMargin = dp(6); b.setLayoutParams(lp);
+            row3.addView(b);
+        }
+        biliBar.addView(row3);
         updateBiliBarButtons();
+        refreshBiliQrStatus();
         // 橫向選集列用水平捲動容器
         android.widget.HorizontalScrollView hsv =
                 new android.widget.HorizontalScrollView(this);
@@ -8518,6 +8822,7 @@ public class MainActivity extends Activity {
     }
 
     private void playBilibili(BilibiliCore.Ref ref) {
+        stopBiliCues();
         biliRef = ref;
         biliMode = "embed";
         playingYtId = null;
@@ -8527,11 +8832,13 @@ public class MainActivity extends Activity {
         biliChips.removeAllViews();
         String loginNote = "登入提示：官方頁自動關閉（下方可切換、記住"
                 + "偏好）；嵌入內若出現登入提示擋住，切「播放方式："
-                + "官方頁面」。全螢幕按右上或下方「⛶ 全螢幕」。"
-                + "Bilibili 官方字幕需登入帳號才提供，愛翻譯不代登入"
-                + "（官方 OAuth 非主站登入，不能解鎖字幕/會員；不要求貼 "
-                + "SESSDATA、不讀 Cookie）。翻譯字幕用內部音訊辨識（預設），"
-                + "按下方開始翻譯；官方播放器無可靠進度回報，字幕以擷取時鐘為準。";
+                + "官方頁面」。全螢幕按右上或下方「⛶ 全螢幕」，"
+                + "全螢幕內可翻面。"
+                + "官方字幕需登入才提供：按下方「B站 QR 登入」掃碼登入"
+                + "後可用「官方字幕軌」（passport 非官方文件端點，"
+                + "session 加密存本機；不要求貼 SESSDATA）。"
+                + "不登入可用內部音訊辨識字幕，按下方開始翻譯；"
+                + "官方播放器無可靠進度回報，字幕以擷取時鐘為準。";
         if (ref.isLive()) {
             loadBiliEmbed(ref);
             biliInfo.setText("Bilibili 直播房間 " + ref.roomId
@@ -9074,23 +9381,36 @@ public class MainActivity extends Activity {
         String toneName = "polite".equals(tone) ? "禮貌"
                 : "casual".equals(tone) ? "口語"
                 : "fan".equals(tone) ? "粉絲應援" : "一般";
-        new AlertDialog.Builder(this)
+        boolean canSend = biliLoggedIn() && biliRef != null
+                && biliRef.isLive();
+        AlertDialog.Builder builder = new AlertDialog.Builder(this)
                 .setTitle("發言草稿預覽（" + tgtName + "・" + toneName + "）")
                 .setMessage("原文：" + original + "\n譯文：" + translated
                         + "\n引擎：" + engine
-                        + "\n\n愛翻譯不自動送出、不擷取 Cookie："
-                        + "複製後到 Bilibili 官方 App/頁面貼上送出。")
-                .setPositiveButton("複製譯文", (d, w) -> {
-                    copyToClipboard("聊天譯文", translated);
-                    toast("已複製譯文，到 Bilibili 貼上送出");
-                })
-                .setNeutralButton("複製並開啟 Bilibili", (d, w) -> {
-                    copyToClipboard("聊天譯文", translated);
-                    if (biliRef != null) openUrl(biliRef.canonicalUrl());
-                    toast("已複製譯文，貼上後送出");
-                })
-                .setNegativeButton("取消", null)
-                .show();
+                        + (canSend
+                                ? "\n\n已 QR 登入（帳號 " + biliUname()
+                                        + "）：按「送出彈幕」才真的送出，"
+                                        + "不自動送；也可複製到官方 App。"
+                                : "\n\n未登入 Bilibili：複製後到官方 "
+                                        + "App/頁面貼上送出；或按下方"
+                                        + "「B站 QR 登入」後可直接送彈幕。"))
+                .setNegativeButton("取消", null);
+        if (canSend) {
+            builder.setPositiveButton("送出彈幕（已預覽）",
+                    (d, w) -> sendBiliDanmaku(translated));
+            builder.setNeutralButton("複製譯文", (d, w) -> {
+                copyToClipboard("聊天譯文", translated);
+                toast("已複製譯文，到 Bilibili 貼上送出");
+            });
+        } else {
+            builder.setPositiveButton("複製譯文", (d, w) -> {
+                copyToClipboard("聊天譯文", translated);
+                toast("已複製譯文，到 Bilibili 貼上送出");
+            });
+            builder.setNeutralButton("B站 QR 登入",
+                    (d, w) -> startBiliQrLogin());
+        }
+        builder.show();
     }
 
     private void collapseSearchAndShowStage() {
@@ -11432,6 +11752,1751 @@ public class MainActivity extends Activity {
             if (stream != null) { try { stream.release(); } catch (Throwable ignored) {} }
             if (recognizer != null) { try { recognizer.release(); } catch (Throwable ignored) {} }
         }
+    }
+
+    // ---------- v1.6.23 全螢幕翻面 ----------
+    // 沉浸全螢幕內「翻面」按鈕：LANDSCAPE ↔ REVERSE_LANDSCAPE 切換，
+    // 記住方向（fullscreenReverse），退出還原進入前方向。Activity
+    // configChanges 含 orientation，翻面不重建、不重載播放器；字幕/
+    // 聊天疊加保留（寬度以長邊計算，翻面後不變）。
+    private void attachFlipBtn() {
+        if (fullscreenContainer == null) return;
+        if (flipBtn == null) {
+            flipBtn = new Button(this);
+            flipBtn.setText("⇋ 翻面");
+            flipBtn.setTextSize(13); flipBtn.setAllCaps(false);
+            flipBtn.setTextColor(Color.WHITE);
+            flipBtn.setBackground(rounded(Color.argb(160, 5, 10, 24), 10, 0, 0));
+            flipBtn.setMinWidth(0); flipBtn.setMinHeight(dp(48));
+            flipBtn.setContentDescription("翻面（切換橫向方向）");
+            flipBtn.setPadding(dp(12), dp(6), dp(12), dp(6));
+            flipBtn.setStateListAnimator(null);
+            flipBtn.setElevation(dp(24));
+            flipBtn.setOnClickListener(v -> toggleFullscreenFlip());
+        }
+        if (flipBtn.getParent() != null)
+            ((ViewGroup) flipBtn.getParent()).removeView(flipBtn);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        lp.setMargins(0, dp(8), 0, 0);
+        fullscreenContainer.addView(flipBtn, lp);
+        flipBtn.bringToFront();
+        if (fullscreenBtn != null) fullscreenBtn.bringToFront();
+        if (subtitleToggleBtn != null) subtitleToggleBtn.bringToFront();
+    }
+
+    private void toggleFullscreenFlip() {
+        boolean reverse = !prefs.getBoolean("fullscreenReverse", false);
+        prefs.edit().putBoolean("fullscreenReverse", reverse).apply();
+        setRequestedOrientation(reverse
+                ? ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
+                : ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);
+        toast(reverse ? "已翻面（反向橫向，已記住）"
+                : "已翻面（正向橫向，已記住）");
+        // 翻面後疊加層寬度/字幕位置重算，確保不重疊不被切
+        ui.postDelayed(() -> {
+            if (!isFullscreen) return;
+            if (overlayChatView != null
+                    && overlayChatView.getParent() != null) {
+                detachOverlayChat();
+                attachOverlayChat();
+            }
+            attachFlipBtn();
+            applyImmersive(true);
+        }, 350);
+    }
+
+    // ---------- v1.6.23 一鍵本地模型自我測試 ----------
+    // 內建已知答案合成音（assets PCM）走完整管線：就緒檢查→載入→
+    // 辨識對照→目前翻譯引擎翻繁中。每步狀態與耗時，失敗停該步白話
+    // 說明＋下一步，原始錯誤收診斷詳情（結果區尾段）。不需麥克風、
+    // 不改設定、可取消；辨識進行中拒絕（不衝突）。翻譯未設定明示
+    // 跳過，不誤判模型故障。
+    private void startSelfTest() {
+        if (selfTestRunning) { toast("自我測試進行中"); return; }
+        if (internalActive || deviceActive || recording || streamActive
+                || convRecordingSide >= 0) {
+            selfTestResult.setText(SelfTestCore.verdictText(
+                    SelfTestCore.VERDICT_BUSY)
+                    + "\n下一步：按停止翻譯後再按一鍵測試。");
+            toast("辨識進行中，先停止再測試");
+            return;
+        }
+        selfTestRunning = true;
+        selfTestCancel = false;
+        selfTestBtn.setEnabled(false);
+        selfTestCancelBtn.setVisibility(View.VISIBLE);
+        final int engine = engineIdx();
+        final ModelPack pack = packForEngine(engine);
+        new Thread(() -> {
+            StringBuilder log = new StringBuilder();
+            String diag = "";
+            int verdict;
+            try {
+                log.append("自我測試：").append(pack.shortName)
+                        .append("（目前選定裝置模型）\n");
+                // 步驟 1 就緒
+                long t0 = System.currentTimeMillis();
+                boolean ready = modelPackReady(pack);
+                log.append("① 模型就緒：").append(ready
+                        ? "已下載 ✓（" + pack.sizeText() + "）"
+                        : "未下載（約 " + pack.sizeText() + "）")
+                        .append("（").append(msSince(t0)).append("）\n");
+                selfTestShow(log);
+                if (!ready) {
+                    verdict = SelfTestCore.VERDICT_NOT_READY;
+                    log.append("判定：").append(SelfTestCore.verdictText(verdict))
+                            .append("\n下一步：按上方「下載語音辨識模型」下載 ")
+                            .append(pack.shortName).append("（約 ")
+                            .append(pack.sizeText())
+                            .append("），下載完成再按一鍵測試。");
+                    selfTestShow(log);
+                    return;
+                }
+                if (selfTestCancel) {
+                    log.append("判定：").append(SelfTestCore.verdictText(
+                            SelfTestCore.VERDICT_CANCELLED));
+                    selfTestShow(log);
+                    return;
+                }
+                // 步驟 2+3 載入＋辨識（日文必測；SenseVoice/Zipformer 加中文）
+                boolean jaPass = false, zhPass = false, zhTested = false;
+                String jaText = "";
+                long loadMs = -1;
+                try {
+                    long t1 = System.currentTimeMillis();
+                    jaText = selfTestRecognize(engine, pack, "ja",
+                            SelfTestCore.JA_ASSET);
+                    loadMs = System.currentTimeMillis() - t1;
+                    jaPass = SelfTestCore.recognizePass(
+                            SelfTestCore.JA_EXPECTED, jaText);
+                    log.append("② 載入＋辨識（日文測試音）：")
+                            .append(jaPass ? "通過 ✓" : "未通過 ✗")
+                            .append("（含載入共 ").append(loadMs).append("ms）\n")
+                            .append("　預期：").append(SelfTestCore.JA_EXPECTED)
+                            .append("\n　辨識：")
+                            .append(jaText.isEmpty() ? "（空白）" : jaText)
+                            .append("\n　相似度：")
+                            .append(String.format(Locale.ROOT, "%.0f%%",
+                                    SelfTestCore.similarity(
+                                            SelfTestCore.JA_EXPECTED, jaText)
+                                            * 100))
+                            .append("\n");
+                    selfTestShow(log);
+                    if (engine != ENGINE_MOONSHINE && !selfTestCancel) {
+                        zhTested = true;
+                        long t2 = System.currentTimeMillis();
+                        String zhText = selfTestRecognize(engine, pack, "zh",
+                                SelfTestCore.ZH_ASSET);
+                        zhPass = SelfTestCore.recognizePass(
+                                SelfTestCore.ZH_EXPECTED, zhText);
+                        log.append("② 載入＋辨識（中文測試音）：")
+                                .append(zhPass ? "通過 ✓" : "未通過 ✗")
+                                .append("（").append(msSince(t2)).append("）\n")
+                                .append("　預期：").append(SelfTestCore.ZH_EXPECTED)
+                                .append("\n　辨識：")
+                                .append(zhText.isEmpty() ? "（空白）" : zhText)
+                                .append("\n　相似度：")
+                                .append(String.format(Locale.ROOT, "%.0f%%",
+                                        SelfTestCore.similarity(
+                                                SelfTestCore.ZH_EXPECTED, zhText)
+                                                * 100))
+                                .append("\n");
+                        selfTestShow(log);
+                    }
+                } catch (Throwable t) {
+                    diag = String.valueOf(t);
+                    log.append("② 載入＋辨識：失敗 ✗\n")
+                            .append("下一步：模型檔可能損壞或記憶體不足。"
+                                    + "到進階設定刪除 ").append(pack.shortName)
+                            .append(" 後重新下載，再按一鍵測試；"
+                                    + "或改選其他 CPU 引擎。\n");
+                    verdict = SelfTestCore.verdict(true, false, 0);
+                    log.append("判定：").append(SelfTestCore.verdictText(verdict));
+                    selfTestShow(log, diag);
+                    return;
+                }
+                if (selfTestCancel) {
+                    log.append("判定：").append(SelfTestCore.verdictText(
+                            SelfTestCore.VERDICT_CANCELLED));
+                    selfTestShow(log);
+                    return;
+                }
+                boolean recognizePass = jaPass || (zhTested && zhPass);
+                if (!recognizePass) {
+                    log.append("下一步：辨識結果與已知答案差距過大。"
+                            + "先確認選的引擎與來源語言相符；"
+                            + "仍失敗請刪除模型重新下載，或換 SenseVoice 再測。\n");
+                    verdict = SelfTestCore.verdict(true, false, 0);
+                    log.append("判定：").append(SelfTestCore.verdictText(verdict));
+                    selfTestShow(log);
+                    return;
+                }
+                // 步驟 4 翻譯（目前引擎翻繁中；未設定明示跳過）
+                int translateState = 0;
+                String srcForTranslate = jaPass ? jaText : SelfTestCore.JA_EXPECTED;
+                long t3 = System.currentTimeMillis();
+                try {
+                    String out = selfTestTranslate(srcForTranslate);
+                    if (out == null) {
+                        log.append("③ 翻譯繁中：未設定/未執行（跳過，"
+                                + "不判定翻譯）\n");
+                        translateState = 0;
+                    } else if (out.trim().isEmpty()) {
+                        log.append("③ 翻譯繁中：失敗 ✗（無譯文，")
+                                .append(msSince(t3)).append("）\n")
+                                .append("下一步：檢查②文字翻譯引擎設定，"
+                                        + "或切換 ML Kit/B站 AI 翻譯再測。\n");
+                        translateState = 2;
+                    } else {
+                        log.append("③ 翻譯繁中（")
+                                .append(currentTranslateEngineName())
+                                .append("）：通過 ✓（").append(msSince(t3))
+                                .append("）\n　譯文：").append(out.trim())
+                                .append("\n");
+                        translateState = 1;
+                    }
+                } catch (Exception e) {
+                    diag = String.valueOf(e);
+                    log.append("③ 翻譯繁中：失敗 ✗（").append(msSince(t3))
+                            .append("）\n")
+                            .append("下一步：翻譯引擎連線/設定問題，"
+                                    + "不是語音模型故障。檢查②文字翻譯"
+                                    + "（雲端金鑰/網路），或切換 ML Kit 再測。\n");
+                    translateState = 2;
+                }
+                verdict = SelfTestCore.verdict(true, true, translateState);
+                log.append("判定：").append(SelfTestCore.verdictText(verdict));
+                selfTestShow(log, diag);
+            } finally {
+                selfTestRunning = false;
+                ui.post(() -> {
+                    if (selfTestBtn != null) selfTestBtn.setEnabled(true);
+                    if (selfTestCancelBtn != null)
+                        selfTestCancelBtn.setVisibility(View.GONE);
+                });
+            }
+        }, "self-test").start();
+    }
+
+    private String msSince(long t0) {
+        return (System.currentTimeMillis() - t0) + "ms";
+    }
+
+    private void selfTestShow(StringBuilder log) { selfTestShow(log, ""); }
+
+    private void selfTestShow(StringBuilder log, String diag) {
+        final String text = log.toString()
+                + (diag == null || diag.isEmpty() ? ""
+                        : "\n診斷詳情（原始錯誤）：" + diag);
+        ui.post(() -> {
+            if (selfTestResult != null) selfTestResult.setText(text);
+        });
+    }
+
+    private float[] loadSelfTestPcm(String asset) throws Exception {
+        try (InputStream in = getAssets().open(asset)) {
+            ByteArrayOutputStream o = new ByteArrayOutputStream();
+            byte[] b = new byte[16384]; int n;
+            while ((n = in.read(b)) > 0) o.write(b, 0, n);
+            byte[] raw = o.toByteArray();
+            float[] samples = new float[raw.length / 2];
+            for (int i = 0; i < samples.length; i++) {
+                int v = (raw[i * 2] & 0xff) | (raw[i * 2 + 1] << 8);
+                samples[i] = v / 32768f;
+            }
+            return samples;
+        }
+    }
+
+    /** 自建 recognizer 實例辨識測試音（不共用對話/直播實例，不衝突）。 */
+    private String selfTestRecognize(int engine, ModelPack pack,
+                                     String lang, String asset)
+            throws Exception {
+        float[] samples = loadSelfTestPcm(asset);
+        if (engine == ENGINE_ZIPFORMER) {
+            File decoder = prepareZipformerDecoder(zipformerLangId(lang));
+            OnlineTransducerModelConfig transducer =
+                    new OnlineTransducerModelConfig();
+            transducer.setEncoder(onnxLocalFile(pack,
+                    "zipformer8-encoder.int8.onnx").getAbsolutePath());
+            transducer.setDecoder(decoder.getAbsolutePath());
+            transducer.setJoiner(onnxLocalFile(pack,
+                    "zipformer8-joiner.int8.onnx").getAbsolutePath());
+            OnlineModelConfig mc = new OnlineModelConfig();
+            mc.setTransducer(transducer);
+            mc.setTokens(onnxLocalFile(pack, "zipformer8-tokens.txt")
+                    .getAbsolutePath());
+            mc.setNumThreads(PERF_THREADS[perfIdx()]);
+            mc.setProvider("cpu"); mc.setDebug(false);
+            FeatureConfig feat = new FeatureConfig();
+            feat.setSampleRate(16000); feat.setFeatureDim(80);
+            OnlineRecognizerConfig cfg = new OnlineRecognizerConfig();
+            cfg.setFeatConfig(feat); cfg.setModelConfig(mc);
+            cfg.setEnableEndpoint(false);
+            cfg.setDecodingMethod("greedy_search");
+            OnlineRecognizer recognizer = new OnlineRecognizer(null, cfg);
+            OnlineStream stream = recognizer.createStream("");
+            try {
+                // 100ms 分幀餵入（整段一次餵入串流模型會漏字）
+                for (int i = 0; i < samples.length && !selfTestCancel;
+                        i += 1600) {
+                    int len = Math.min(1600, samples.length - i);
+                    float[] frame = new float[len];
+                    System.arraycopy(samples, i, frame, 0, len);
+                    stream.acceptWaveform(frame, 16000);
+                    while (recognizer.isReady(stream))
+                        recognizer.decode(stream);
+                }
+                float[] tail = new float[16000];
+                stream.acceptWaveform(tail, 16000);
+                while (recognizer.isReady(stream)) recognizer.decode(stream);
+                OnlineRecognizerResult r = recognizer.getResult(stream);
+                return stripZipformerTags(r == null ? "" : r.getText());
+            } finally {
+                try { stream.release(); } catch (Throwable ignored) {}
+                try { recognizer.release(); } catch (Throwable ignored) {}
+            }
+        }
+        OfflineModelConfig mc = new OfflineModelConfig();
+        if (engine == ENGINE_SENSEVOICE) {
+            OfflineSenseVoiceModelConfig sv =
+                    new OfflineSenseVoiceModelConfig();
+            sv.setModel(onnxLocalFile(pack, "sensevoice-model.int8.onnx")
+                    .getAbsolutePath());
+            sv.setLanguage(senseVoiceLangFor(lang));
+            sv.setUseInverseTextNormalization(true);
+            mc.setSenseVoice(sv);
+            mc.setTokens(onnxLocalFile(pack, "sensevoice-tokens.txt")
+                    .getAbsolutePath());
+        } else {
+            OfflineMoonshineModelConfig ms =
+                    new OfflineMoonshineModelConfig();
+            ms.setEncoder(onnxLocalFile(pack,
+                    "moonshine-base-ja-encoder.ort").getAbsolutePath());
+            ms.setMergedDecoder(onnxLocalFile(pack,
+                    "moonshine-base-ja-decoder-merged.ort").getAbsolutePath());
+            mc.setMoonshine(ms);
+            mc.setTokens(onnxLocalFile(pack, "moonshine-base-ja-tokens.txt")
+                    .getAbsolutePath());
+        }
+        mc.setNumThreads(PERF_THREADS[perfIdx()]);
+        mc.setProvider("cpu"); mc.setDebug(false);
+        OfflineRecognizerConfig cfg = new OfflineRecognizerConfig();
+        cfg.setModelConfig(mc);
+        OfflineRecognizer recognizer = new OfflineRecognizer(null, cfg);
+        OfflineStream stream = recognizer.createStream();
+        try {
+            stream.acceptWaveform(samples, 16000);
+            recognizer.decode(stream);
+            OfflineRecognizerResult r = recognizer.getResult(stream);
+            String text = r == null || r.getText() == null
+                    ? "" : r.getText().trim();
+            return text.replaceAll("<\\|[^|]*\\|>", "").trim();
+        } finally {
+            try { stream.release(); } catch (Throwable ignored) {}
+            try { recognizer.release(); } catch (Throwable ignored) {}
+        }
+    }
+
+    /**
+     * 目前翻譯引擎翻繁中（同步等待，自我測試執行緒呼叫）。
+     * 回 null＝翻譯未設定（雲端已開但未填且不退回本地等），明示跳過。
+     */
+    private String selfTestTranslate(String jaText) throws Exception {
+        if (cloudEnabledFor("video") && fallbackIdx() != 1) {
+            try {
+                return cloudTranslateKind(jaText, "zh-TW", "繁體中文",
+                        "plain", null);
+            } catch (Exception e) {
+                if (fallbackIdx() == 2) throw e;
+                // 退回 ML Kit 繼續驗證
+            }
+        } else if (prefs.getBoolean("cloudEnabled", false)
+                && fallbackIdx() == 2
+                && !cloudEnabledFor("video")) {
+            return null; // 雲端未設定完成且設定不退回本地：未設定明示
+        }
+        // ML Kit 裝置端 ja→zh（同步等模型下載＋翻譯，上限 60 秒）
+        final String[] out = new String[1];
+        final Exception[] err = new Exception[1];
+        final java.util.concurrent.CountDownLatch latch =
+                new java.util.concurrent.CountDownLatch(1);
+        Translator tr = Translation.getClient(new TranslatorOptions.Builder()
+                .setSourceLanguage(mlLang("ja"))
+                .setTargetLanguage(mlLang("zh-TW")).build());
+        tr.downloadModelIfNeeded(new DownloadConditions.Builder().build())
+                .addOnSuccessListener(v -> tr.translate(jaText)
+                        .addOnSuccessListener(o -> {
+                            out[0] = TraditionalChinese.convert(o);
+                            latch.countDown();
+                        })
+                        .addOnFailureListener(e -> {
+                            err[0] = e; latch.countDown();
+                        }))
+                .addOnFailureListener(e -> {
+                    err[0] = e; latch.countDown();
+                });
+        if (!latch.await(60, java.util.concurrent.TimeUnit.SECONDS))
+            throw new Exception("ML Kit 翻譯逾時（語言模型下載或翻譯太久）");
+        try { tr.close(); } catch (Exception ignored) {}
+        if (err[0] != null) throw err[0];
+        return out[0];
+    }
+
+    // ---------- v1.6.23 影片留言讀取＋翻譯 ----------
+    // YouTube 自寫最小 Innertube（continuation/排序/回覆串），Bilibili
+    // 公開評論介面（oid=aid、熱門/最新、offset 分頁、回覆串）。
+    // 留言區在播放器下方摺疊，展開才載入，不擋首屏；載入失敗不影響
+    // 播放與字幕。翻譯走目前引擎批次快取去重；原文已繁中不重翻、
+    // 簡體轉繁；無翻譯引擎只顯示原文並明示。Twitch 明示不適用。
+    private LinearLayout commentsSection, commentsBody, commentsList;
+    private TextView commentsStatus;
+    private Button commentsCollapseBtn, commentsSortBtn, commentsMoreBtn,
+            commentsLangBtn, commentsOfficialBtn;
+    private EditText commentsInput;
+    private boolean commentsCollapsed = true;
+    private int commentsDisplayMode = 0; // 0 譯文＋原文 1 只原文 2 只譯文
+    private int commentsSort = 0;        // 0 熱門 1 最新
+    private String commentsKey = "";     // yt:<id> / bili:<bvid|aid> / tw / none
+    private String commentsYtId = null;
+    private BilibiliCore.Ref commentsBiliRef = null;
+    private String commentsYtApiKey = "", commentsYtVer = "";
+    private String commentsNextToken = "", commentsHotToken = "",
+            commentsNewToken = "";
+    private String commentsBiliOffset = "";
+    private long commentsBiliAid = 0;
+    private volatile int commentsGen = 0;
+    private volatile boolean commentsLoading = false;
+    private boolean commentsLoadedOnce = false;
+    private final ArrayList<CommentRow> commentRows = new ArrayList<>();
+    private final LinkedHashMap<String, String> commentsCache =
+            new LinkedHashMap<>();
+
+    private static final class CommentRow {
+        CommentsCore.Comment c;
+        String translated = null;
+        String note = "";
+        TextView view;
+        LinearLayout repliesBox;
+        Button repliesBtn;
+        boolean repliesLoaded = false;
+        int replyPage = 1;
+        String replyNextToken = "";
+        final ArrayList<CommentRow> replyRows = new ArrayList<>();
+    }
+
+    private void buildCommentsUi(LinearLayout root) {
+        commentsSection = new LinearLayout(this);
+        commentsSection.setOrientation(LinearLayout.VERTICAL);
+        commentsSection.setBackground(rounded(C_CARD, 14, C_STROKE, 1));
+        commentsSection.setPadding(dp(12), dp(10), dp(12), dp(10));
+        LinearLayout.LayoutParams secLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        secLp.topMargin = dp(12);
+        commentsSection.setLayoutParams(secLp);
+        LinearLayout head = new LinearLayout(this);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = new TextView(this);
+        title.setText("🗨 影片留言（翻譯）");
+        title.setTextSize(15); title.setTextColor(C_TEXT);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        commentsCollapseBtn = btn("展開留言");
+        commentsCollapseBtn.setMinWidth(0); commentsCollapseBtn.setMinHeight(dp(48));
+        commentsCollapseBtn.setOnClickListener(v -> {
+            commentsCollapsed = !commentsCollapsed;
+            refreshCommentsVisibility();
+            if (!commentsCollapsed && !commentsLoadedOnce) loadComments(true);
+        });
+        head.addView(title); head.addView(commentsCollapseBtn);
+        commentsSection.addView(head);
+        commentsBody = new LinearLayout(this);
+        commentsBody.setOrientation(LinearLayout.VERTICAL);
+        commentsSection.addView(commentsBody);
+        commentsStatus = infoText(); commentsStatus.setTextColor(C_TEXT);
+        commentsStatus.setTextSize(13);
+        commentsStatus.setText("貼上 YouTube／Bilibili 影片連結後，"
+                + "展開留言讀取並翻譯（不影響播放與字幕）。");
+        commentsBody.addView(commentsStatus);
+        LinearLayout row = new LinearLayout(this);
+        commentsSortBtn = btn("排序：熱門");
+        commentsSortBtn.setOnClickListener(v -> {
+            commentsSort = commentsSort == 0 ? 1 : 0;
+            commentsSortBtn.setText(commentsSort == 0
+                    ? "排序：熱門" : "排序：最新");
+            loadComments(true);
+        });
+        commentsLangBtn = btn("顯示：譯文＋原文");
+        commentsLangBtn.setOnClickListener(v -> {
+            commentsDisplayMode = (commentsDisplayMode + 1) % 3;
+            commentsLangBtn.setText(commentsDisplayMode == 0
+                    ? "顯示：譯文＋原文"
+                    : commentsDisplayMode == 1 ? "顯示：只原文"
+                    : "顯示：只譯文");
+            for (CommentRow r : commentRows) renderCommentRow(r);
+        });
+        Button refreshBtn = btn("重新整理");
+        refreshBtn.setOnClickListener(v -> loadComments(true));
+        commentsOfficialBtn = btn("在官方開啟");
+        commentsOfficialBtn.setOnClickListener(v -> {
+            String u = commentsYtId != null
+                    ? "https://www.youtube.com/watch?v=" + commentsYtId
+                    : commentsBiliRef != null
+                            ? commentsBiliRef.canonicalUrl() : "";
+            if (u.isEmpty()) toast("先貼上 YouTube／Bilibili 影片連結");
+            else openUrl(u);
+        });
+        for (Button b : new Button[]{commentsSortBtn, commentsLangBtn,
+                refreshBtn, commentsOfficialBtn}) {
+            b.setMinWidth(0); b.setMinHeight(dp(48)); b.setSingleLine(true);
+            b.setTextSize(12);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            lp.setMarginEnd(dp(6)); lp.topMargin = dp(6); b.setLayoutParams(lp);
+            row.addView(b);
+        }
+        commentsBody.addView(row);
+        commentsList = new LinearLayout(this);
+        commentsList.setOrientation(LinearLayout.VERTICAL);
+        commentsBody.addView(commentsList);
+        commentsMoreBtn = btn("載入更多留言");
+        commentsMoreBtn.setVisibility(View.GONE);
+        commentsMoreBtn.setOnClickListener(v -> loadComments(false));
+        commentsBody.addView(commentsMoreBtn);
+        // Bilibili 留言發送（QR 登入後；預覽確認才送，不自動送）
+        LinearLayout sendRow = new LinearLayout(this);
+        commentsInput = field("寫留言（Bilibili 登入後可送出）", false);
+        commentsInput.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Button sendBtn = btn("預覽送出");
+        sendBtn.setMinWidth(dp(96));
+        sendBtn.setOnClickListener(v -> biliCommentPreview());
+        sendRow.addView(commentsInput); sendRow.addView(sendBtn);
+        commentsBody.addView(sendRow);
+        root.addView(commentsSection);
+        videoOnlyViews.add(commentsSection);
+        refreshCommentsVisibility();
+    }
+
+    private void refreshCommentsVisibility() {
+        if (commentsBody != null)
+            commentsBody.setVisibility(commentsCollapsed
+                    ? View.GONE : View.VISIBLE);
+        if (commentsCollapseBtn != null)
+            commentsCollapseBtn.setText(commentsCollapsed
+                    ? "展開留言" : "收合留言");
+    }
+
+    /** 連結變更時更新留言來源（不自動載入，展開才載，不擋首屏）。 */
+    private void commentsOnUrl(String url) {
+        if (commentsSection == null) return;
+        String ytId = LiveChat.youtubeId(url);
+        String twCh = ytId == null ? LiveChat.twitchChannel(url) : null;
+        BilibiliCore.Ref bili = (ytId == null && twCh == null)
+                ? BilibiliCore.parse(url) : null;
+        String key;
+        if (ytId != null) key = "yt:" + ytId;
+        else if (bili != null && !bili.isLive())
+            key = "bili:" + (bili.bvid.isEmpty() ? bili.aid : bili.bvid)
+                    + ":" + bili.epId;
+        else if (twCh != null) key = "tw:" + twCh;
+        else if (bili != null) key = "bili-live";
+        else key = "none";
+        if (key.equals(commentsKey)) return;
+        commentsKey = key;
+        commentsGen++;
+        commentsLoadedOnce = false;
+        commentsYtId = ytId;
+        commentsBiliRef = bili;
+        commentsNextToken = ""; commentsHotToken = ""; commentsNewToken = "";
+        commentsBiliOffset = ""; commentsBiliAid = 0;
+        commentRows.clear();
+        if (commentsList != null) commentsList.removeAllViews();
+        if (commentsMoreBtn != null) commentsMoreBtn.setVisibility(View.GONE);
+        String status;
+        if (ytId != null)
+            status = "YouTube 留言：展開後讀取熱門留言並翻譯"
+                    + "（免登入公開留言；留言關閉/會員限定會明示）。";
+        else if (bili != null && !bili.isLive())
+            status = "Bilibili 留言：展開後讀取熱門留言並翻譯"
+                    + "（公開評論介面，匿名唯讀，不讀 Cookie）。";
+        else if (twCh != null)
+            status = "Twitch 沒有影片留言區（留言不適用）："
+                    + "即時聊天在上方聊天室面板翻譯。";
+        else if (bili != null)
+            status = "Bilibili 直播沒有影片留言區：彈幕在上方聊天室面板翻譯。";
+        else
+            status = "貼上 YouTube／Bilibili 影片連結後，"
+                    + "展開留言讀取並翻譯（不影響播放與字幕）。";
+        if (commentsStatus != null) commentsStatus.setText(status);
+        if (!commentsCollapsed
+                && (ytId != null || (bili != null && !bili.isLive())))
+            loadComments(true);
+    }
+
+    private void loadComments(boolean firstPage) {
+        if (commentsLoading) { toast("留言載入中"); return; }
+        if (commentsYtId == null && commentsBiliRef == null) {
+            commentsStatus.setText(commentsKey.startsWith("tw:")
+                    ? "Twitch 沒有影片留言區（留言不適用）："
+                            + "即時聊天在上方聊天室面板翻譯。"
+                    : "先貼上 YouTube／Bilibili 影片連結再展開留言。");
+            return;
+        }
+        if (commentsBiliRef != null && commentsBiliRef.isLive()) {
+            commentsStatus.setText("Bilibili 直播沒有影片留言區："
+                    + "彈幕在上方聊天室面板翻譯。");
+            return;
+        }
+        commentsLoading = true;
+        commentsLoadedOnce = true;
+        final int gen = commentsGen;
+        commentsStatus.setText(firstPage ? "留言載入中…"
+                : "載入更多留言中…");
+        new Thread(() -> {
+            try {
+                CommentsCore.Page page = commentsYtId != null
+                        ? fetchYouTubeComments(firstPage)
+                        : fetchBilibiliComments(firstPage);
+                ui.post(() -> {
+                    commentsLoading = false;
+                    if (gen != commentsGen) return;
+                    applyCommentsPage(page, firstPage);
+                });
+            } catch (Exception e) {
+                ui.post(() -> {
+                    commentsLoading = false;
+                    if (gen != commentsGen) return;
+                    commentsStatus.setText(e.getMessage()
+                            + "\n（留言載入失敗不影響播放與字幕）");
+                    if (commentsMoreBtn != null && !firstPage)
+                        commentsMoreBtn.setVisibility(View.VISIBLE);
+                });
+            }
+        }, "comments").start();
+    }
+
+    private CommentsCore.Page fetchYouTubeComments(boolean firstPage)
+            throws Exception {
+        String token;
+        if (firstPage) {
+            // 排序切換且已有 token 時直接用排序 token，不重抓觀看頁
+            String sortToken = commentsSort == 0
+                    ? commentsHotToken : commentsNewToken;
+            if (!sortToken.isEmpty() && !commentsYtApiKey.isEmpty()) {
+                token = sortToken;
+            } else {
+                String[] watch = chatHttp("https://www.youtube.com/watch?v="
+                        + commentsYtId, "GET", null);
+                if (!"200".equals(watch[0]))
+                    throw new Exception("YouTube 留言讀取失敗（HTTP "
+                            + watch[0] + "），播放與字幕不受影響。"
+                            + "下一步：稍後重新整理，或按「在官方開啟」看留言。");
+                String key = regexGroup(watch[1],
+                        "\"INNERTUBE_API_KEY\":\"([^\"]+)\"");
+                String ver = regexGroup(watch[1],
+                        "\"INNERTUBE_CLIENT_VERSION\":\"([^\"]+)\"");
+                JSONObject initial = extractYtInitialData(watch[1]);
+                if (key == null || initial == null)
+                    throw new Exception("YouTube 留言入口解析失敗"
+                            + "（可能被 consent/機器人檢查擋下），"
+                            + "播放與字幕不受影響。下一步：稍後重新整理，"
+                            + "或按「在官方開啟」看留言。");
+                commentsYtApiKey = key;
+                commentsYtVer = ver == null ? "2.20240101.00.00" : ver;
+                CommentsCore.Page entry =
+                        CommentsCore.parseYouTubeWatch(initial);
+                if (entry.disabled) return entry;
+                token = entry.nextContinuation;
+                // 預設熱門；選最新時第一頁回應表頭才有最新 token，
+                // 先取熱門頁拿 sort token 再切（apply 時自動續切）。
+            }
+        } else {
+            token = commentsNextToken;
+            if (token.isEmpty())
+                throw new Exception("沒有更多留言了。");
+        }
+        CommentsCore.Page page = ytCommentsNext(token);
+        if (firstPage && commentsSort == 1
+                && !page.sortNewToken.isEmpty()
+                && page.sortNewToken.equals(commentsNewToken)
+                && !token.equals(page.sortNewToken)) {
+            // 剛拿到最新排序 token：切到最新再回傳
+            page = ytCommentsNext(page.sortNewToken);
+        }
+        return page;
+    }
+
+    private CommentsCore.Page ytCommentsNext(String token) throws Exception {
+        JSONObject ctx = new JSONObject().put("client", new JSONObject()
+                .put("clientName", "WEB").put("clientVersion", commentsYtVer)
+                .put("hl", "zh-TW").put("gl", "TW"));
+        JSONObject req = new JSONObject().put("context", ctx)
+                .put("continuation", token);
+        String[] r = chatHttp("https://www.youtube.com/youtubei/v1/next?key="
+                + commentsYtApiKey, "POST", req);
+        if (!"200".equals(r[0]))
+            throw new Exception("YouTube 留言讀取失敗（HTTP " + r[0]
+                    + ("429".equals(r[0]) ? "，要求放慢請求" : "")
+                    + "），播放與字幕不受影響。下一步：稍後重新整理，"
+                    + "或按「在官方開啟」看留言。");
+        return CommentsCore.parseYouTubeNext(new JSONObject(r[1]));
+    }
+
+    private CommentsCore.Page fetchBilibiliComments(boolean firstPage)
+            throws Exception {
+        if (commentsBiliAid == 0) {
+            BilibiliCore.Ref ref = commentsBiliRef;
+            if (ref != null && !ref.aid.isEmpty()
+                    && !"0".equals(ref.aid)) {
+                commentsBiliAid = Long.parseLong(ref.aid);
+            } else if (ref != null && !ref.bvid.isEmpty()) {
+                LinkedHashMap<String, String> params = new LinkedHashMap<>();
+                params.put("bvid", ref.bvid);
+                JSONObject root = biliSignedGet(
+                        "https://api.bilibili.com/x/web-interface/wbi/view",
+                        params);
+                BilibiliCore.ViewInfo info = BilibiliCore.parseView(root);
+                if (!info.aid.isEmpty() && !"0".equals(info.aid))
+                    commentsBiliAid = Long.parseLong(info.aid);
+            } else if (ref != null
+                    && (ref.kind == BilibiliCore.KIND_EP
+                            || ref.kind == BilibiliCore.KIND_SS)) {
+                String q = !ref.epId.isEmpty() ? "ep_id=" + ref.epId
+                        : "season_id=" + ref.ssId;
+                JSONObject root = biliGetJson("https://api.bilibili.com"
+                        + "/pgc/view/web/season?" + q);
+                BilibiliCore.ViewInfo info = BilibiliCore.parseSeason(root);
+                if (!info.parts.isEmpty()
+                        && !info.parts.get(0).aid.isEmpty())
+                    commentsBiliAid = Long.parseLong(info.parts.get(0).aid);
+            }
+            if (commentsBiliAid == 0)
+                throw new Exception("取不到這支 Bilibili 影片的 aid，"
+                        + "留言無法讀取（播放與字幕不受影響）。"
+                        + "下一步：按「在官方開啟」到官方頁看留言。");
+        }
+        StringBuilder url = new StringBuilder(
+                "https://api.bilibili.com/x/v2/reply/main?type=1&oid=")
+                .append(commentsBiliAid)
+                .append("&mode=").append(commentsSort == 0 ? 3 : 2)
+                .append("&ps=20");
+        if (!firstPage && !commentsBiliOffset.isEmpty()) {
+            String pagination = new JSONObject()
+                    .put("offset", commentsBiliOffset).toString();
+            url.append("&pagination_str=")
+                    .append(URLEncoder.encode(pagination, "UTF-8"));
+        }
+        JSONObject root;
+        try {
+            root = biliGetJson(url.toString());
+        } catch (Exception e) {
+            int http = e.getMessage() != null
+                    && e.getMessage().contains("412") ? 412 : 0;
+            throw new Exception(CommentsCore.bilibiliErrorText(
+                    http, 0, e.getMessage()));
+        }
+        CommentsCore.Page page = CommentsCore.parseBilibiliMain(root);
+        if (page.apiCode != 0 && page.comments.isEmpty())
+            throw new Exception(CommentsCore.bilibiliErrorText(
+                    200, page.apiCode, page.apiMessage));
+        return page;
+    }
+
+    private void applyCommentsPage(CommentsCore.Page page, boolean firstPage) {
+        if (page.disabled) {
+            commentsStatus.setText(page.disabledReason);
+            commentsMoreBtn.setVisibility(View.GONE);
+            if (firstPage) {
+                commentRows.clear();
+                commentsList.removeAllViews();
+            }
+            return;
+        }
+        if (!page.sortHotToken.isEmpty()) commentsHotToken = page.sortHotToken;
+        if (!page.sortNewToken.isEmpty()) commentsNewToken = page.sortNewToken;
+        commentsNextToken = page.nextContinuation;
+        commentsBiliOffset = page.nextOffset;
+        if (firstPage) {
+            commentRows.clear();
+            commentsList.removeAllViews();
+        }
+        ArrayList<CommentRow> added = new ArrayList<>();
+        for (CommentsCore.Comment c : page.comments) {
+            CommentRow row = new CommentRow();
+            row.c = c;
+            row.replyNextToken = c.replyContinuation;
+            commentRows.add(row);
+            added.add(row);
+            commentsList.addView(buildCommentRowView(row, 0));
+        }
+        boolean hasMore = commentsYtId != null
+                ? !commentsNextToken.isEmpty()
+                : !page.isEnd && !commentsBiliOffset.isEmpty();
+        commentsMoreBtn.setVisibility(hasMore ? View.VISIBLE : View.GONE);
+        String count = page.countText.isEmpty()
+                ? (page.totalCount >= 0
+                        ? CommentsCore.formatCount(page.totalCount) + " 則留言"
+                        : "")
+                : page.countText;
+        commentsStatus.setText((commentsYtId != null
+                ? "YouTube 留言" : "Bilibili 留言")
+                + (count.isEmpty() ? "" : "（" + count + "）")
+                + "｜排序：" + (commentsSort == 0 ? "熱門" : "最新")
+                + "｜已顯示 " + commentRows.size() + " 則"
+                + "｜翻譯引擎：" + currentTranslateEngineName()
+                + (hasMore ? "｜可載入更多" : "｜已到最後"));
+        translateCommentRows(added);
+    }
+
+    private View buildCommentRowView(CommentRow row, int indentDp) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(indentDp), dp(6), dp(2), dp(6));
+        TextView tv = new TextView(this);
+        tv.setTextSize(14); tv.setTextColor(C_TEXT);
+        tv.setLineSpacing(0, 1.3f);
+        tv.setTextIsSelectable(true);
+        row.view = tv;
+        box.addView(tv);
+        renderCommentRow(row);
+        if (row.c.replyCount > 0 || !row.c.previewReplies.isEmpty()) {
+            row.repliesBtn = btn("展開回覆（"
+                    + (row.c.replyCountText.isEmpty()
+                            ? row.c.previewReplies.size()
+                            : row.c.replyCountText) + "）");
+            row.repliesBtn.setMinHeight(dp(48));
+            row.repliesBtn.setTextSize(12);
+            row.repliesBtn.setOnClickListener(v -> toggleCommentReplies(row));
+            box.addView(row.repliesBtn);
+        }
+        row.repliesBox = new LinearLayout(this);
+        row.repliesBox.setOrientation(LinearLayout.VERTICAL);
+        row.repliesBox.setVisibility(View.GONE);
+        box.addView(row.repliesBox);
+        return box;
+    }
+
+    private void renderCommentRow(CommentRow row) {
+        if (row.view == null) return;
+        CommentsCore.Comment c = row.c;
+        StringBuilder head = new StringBuilder();
+        if (c.pinned) head.append("📌置頂 ");
+        if (c.creator) head.append("⭐創作者 ");
+        head.append(c.author.isEmpty() ? "（匿名）" : c.author);
+        String time = c.timeText;
+        if (time.isEmpty() && c.ctimeSec > 0) {
+            time = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm",
+                    Locale.TAIWAN).format(new java.util.Date(c.ctimeSec * 1000L));
+        }
+        if (!time.isEmpty()) head.append("・").append(time);
+        if (!c.likeText.isEmpty()) head.append("・👍 ").append(c.likeText);
+        String body;
+        if (commentsDisplayMode == 1 || row.translated == null) {
+            body = c.text;
+        } else if (commentsDisplayMode == 2) {
+            body = row.translated;
+        } else {
+            body = row.translated + "\n（原文：" + c.text + "）";
+        }
+        row.view.setText(head + "\n" + body
+                + (row.note.isEmpty() ? "" : "\n" + row.note));
+    }
+
+    private void toggleCommentReplies(CommentRow row) {
+        boolean show = row.repliesBox.getVisibility() != View.VISIBLE;
+        row.repliesBox.setVisibility(show ? View.VISIBLE : View.GONE);
+        row.repliesBtn.setText(show ? "收合回覆" : "展開回覆（"
+                + (row.c.replyCountText.isEmpty()
+                        ? row.c.previewReplies.size()
+                        : row.c.replyCountText) + "）");
+        if (!show || row.repliesLoaded) return;
+        row.repliesLoaded = true;
+        // Bilibili 預覽回覆先顯示，再載入完整串
+        ArrayList<CommentRow> added = new ArrayList<>();
+        for (CommentsCore.Comment sub : row.c.previewReplies) {
+            CommentRow sr = new CommentRow();
+            sr.c = sub;
+            row.replyRows.add(sr);
+            added.add(sr);
+            row.repliesBox.addView(buildCommentRowView(sr, 16));
+        }
+        translateCommentRows(added);
+        loadCommentReplies(row);
+    }
+
+    private void loadCommentReplies(CommentRow row) {
+        final int gen = commentsGen;
+        new Thread(() -> {
+            try {
+                CommentsCore.Page page;
+                if (commentsYtId != null) {
+                    if (row.replyNextToken.isEmpty()) return;
+                    page = ytCommentsNext(row.replyNextToken);
+                    row.replyNextToken = page.nextContinuation;
+                } else {
+                    String url = "https://api.bilibili.com/x/v2/reply/reply"
+                            + "?type=1&oid=" + commentsBiliAid
+                            + "&root=" + row.c.rpid
+                            + "&ps=20&pn=" + row.replyPage;
+                    JSONObject root;
+                    try {
+                        root = biliGetJson(url);
+                    } catch (Exception e) {
+                        int http = e.getMessage() != null
+                                && e.getMessage().contains("412") ? 412 : 0;
+                        throw new Exception(CommentsCore.bilibiliErrorText(
+                                http, 0, e.getMessage()));
+                    }
+                    page = CommentsCore.parseBilibiliReplies(root);
+                    row.replyPage++;
+                }
+                ui.post(() -> {
+                    if (gen != commentsGen) return;
+                    java.util.HashSet<String> seen = new java.util.HashSet<>();
+                    for (CommentRow r : row.replyRows) seen.add(r.c.id);
+                    ArrayList<CommentRow> added = new ArrayList<>();
+                    for (CommentsCore.Comment c : page.comments) {
+                        if (!seen.add(c.id)) continue;
+                        CommentRow sr = new CommentRow();
+                        sr.c = c;
+                        sr.replyNextToken = c.replyContinuation;
+                        row.replyRows.add(sr);
+                        added.add(sr);
+                        row.repliesBox.addView(buildCommentRowView(sr, 16));
+                    }
+                    boolean hasMore = commentsYtId != null
+                            ? !row.replyNextToken.isEmpty() : !page.isEnd;
+                    if (hasMore) {
+                        Button more = btn("載入更多回覆");
+                        more.setMinHeight(dp(48)); more.setTextSize(12);
+                        more.setOnClickListener(v -> {
+                            row.repliesBox.removeView(more);
+                            loadCommentReplies(row);
+                        });
+                        row.repliesBox.addView(more);
+                    }
+                    if (added.isEmpty() && row.replyRows.isEmpty()) {
+                        TextView tv = infoText();
+                        tv.setText("回覆讀不到（可能已刪除或需登入），"
+                                + "可按「在官方開啟」確認。");
+                        row.repliesBox.addView(tv);
+                    }
+                    translateCommentRows(added);
+                });
+            } catch (Exception e) {
+                ui.post(() -> {
+                    if (gen != commentsGen) return;
+                    TextView tv = infoText();
+                    tv.setText("回覆載入失敗：" + e.getMessage());
+                    row.repliesBox.addView(tv);
+                });
+            }
+        }, "comment-replies").start();
+    }
+
+    /**
+     * 留言批次翻譯：去重＋快取；已繁中不重翻、簡體轉繁；雲端/Index
+     * 編號批次，失敗退 ML Kit（依備援設定）；無引擎只顯示原文並明示。
+     */
+    private void translateCommentRows(java.util.List<CommentRow> rows) {
+        if (rows == null || rows.isEmpty()) return;
+        // 留言規格固定原文＋繁中譯文，不跟隨影片字幕目標語言設定。
+        String target = "zh-TW";
+        ArrayList<CommentRow> todo = new ArrayList<>();
+        for (CommentRow row : rows) {
+            String text = row.c.text;
+            String detected = LiveChat.detectLang(text);
+            if (LiveChat.isSkippable(text)) {
+                row.note = "";
+                continue;
+            }
+            if ("zh-CN".equals(detected) && "zh-TW".equals(target)) {
+                row.translated = TraditionalChinese.convert(text);
+                renderCommentRow(row);
+                continue;
+            }
+            if (LiveChat.isTargetLang(detected, target)
+                    || "unknown".equals(detected)) {
+                if ("zh-TW".equals(target)
+                        && TraditionalChinese.containsSimplifiedOnly(text))
+                    row.translated = TraditionalChinese.convert(text);
+                renderCommentRow(row);
+                continue;
+            }
+            String cacheKey = detected + "|" + target + "|"
+                    + LiveChat.normalizeRepeat(text);
+            synchronized (commentsCache) {
+                String cached = commentsCache.get(cacheKey);
+                if (cached != null) {
+                    row.translated = cached;
+                    renderCommentRow(row);
+                    continue;
+                }
+            }
+            row.note = "翻譯中…";
+            renderCommentRow(row);
+            todo.add(row);
+        }
+        if (todo.isEmpty()) return;
+        // 去重：同文只翻一次
+        LinkedHashMap<String, ArrayList<CommentRow>> byText =
+                new LinkedHashMap<>();
+        for (CommentRow row : todo) {
+            String k = LiveChat.normalizeRepeat(row.c.text);
+            byText.computeIfAbsent(k, x -> new ArrayList<>()).add(row);
+        }
+        ArrayList<CommentRow> unique = new ArrayList<>();
+        for (ArrayList<CommentRow> group : byText.values())
+            unique.add(group.get(0));
+        final int gen = commentsGen;
+        if (cloudEnabledFor("video") && fallbackIdx() != 1) {
+            net.execute(() -> {
+                try {
+                    ArrayList<String> lines = new ArrayList<>();
+                    for (CommentRow r : unique) lines.add(r.c.text);
+                    java.util.List<String> outs;
+                    if (indexTemplateEnabled()) {
+                        outs = indexBatchTranslate(lines, "chat", "", "zh-TW", "繁體中文");
+                        if (outs == null)
+                            throw new Exception("Index 批次對齊失敗");
+                    } else {
+                        outs = new ArrayList<>();
+                        for (String line : lines)
+                            outs.add(cloudTranslateKind(line, target,
+                                    "繁體中文", "chat", null));
+                    }
+                    for (int i = 0; i < unique.size(); i++) {
+                        String out = outs.get(i) == null
+                                ? "" : outs.get(i).trim();
+                        finishCommentTranslation(unique.get(i),
+                                byText.get(LiveChat.normalizeRepeat(
+                                        unique.get(i).c.text)), out, gen);
+                    }
+                } catch (Exception e) {
+                    if (fallbackIdx() == 2) {
+                        for (CommentRow r : unique)
+                            failCommentTranslation(r, byText.get(
+                                    LiveChat.normalizeRepeat(r.c.text)),
+                                    "翻譯失敗，顯示原文（雲端未退回本地）", gen);
+                    } else {
+                        for (CommentRow r : unique)
+                            mlTranslateComment(r, byText.get(
+                                    LiveChat.normalizeRepeat(r.c.text)), gen);
+                    }
+                }
+            });
+        } else if (prefs.getBoolean("cloudEnabled", false)
+                && fallbackIdx() == 2 && !cloudEnabledFor("video")) {
+            for (CommentRow r : unique)
+                failCommentTranslation(r, byText.get(
+                        LiveChat.normalizeRepeat(r.c.text)),
+                        "翻譯引擎未設定完成，只顯示原文"
+                                + "（到②文字翻譯設定或切換 ML Kit）", gen);
+        } else {
+            for (CommentRow r : unique)
+                mlTranslateComment(r, byText.get(
+                        LiveChat.normalizeRepeat(r.c.text)), gen);
+        }
+    }
+
+    private void finishCommentTranslation(CommentRow row,
+            java.util.List<CommentRow> group, String out, int gen) {
+        if (out == null || out.isEmpty()) {
+            failCommentTranslation(row, group, "翻譯無結果，顯示原文", gen);
+            return;
+        }
+        String normalized = TraditionalChinese.normalize(out, "zh-TW");
+        String cacheKey = LiveChat.detectLang(row.c.text) + "|zh-TW|"
+                + LiveChat.normalizeRepeat(row.c.text);
+        synchronized (commentsCache) {
+            commentsCache.put(cacheKey, normalized);
+            while (commentsCache.size() > 300) {
+                java.util.Iterator<String> it =
+                        commentsCache.keySet().iterator();
+                it.next(); it.remove();
+            }
+        }
+        ui.post(() -> {
+            if (gen != commentsGen) return;
+            for (CommentRow r : group) {
+                r.translated = normalized;
+                r.note = "";
+                renderCommentRow(r);
+            }
+        });
+    }
+
+    private void failCommentTranslation(CommentRow row,
+            java.util.List<CommentRow> group, String note, int gen) {
+        ui.post(() -> {
+            if (gen != commentsGen) return;
+            for (CommentRow r : group) {
+                r.note = note;
+                renderCommentRow(r);
+            }
+        });
+    }
+
+    private void mlTranslateComment(CommentRow row,
+            java.util.List<CommentRow> group, int gen) {
+        String detected = LiveChat.detectLang(row.c.text);
+        String srcMl = mlLang(detected), tgtMl = mlLang("zh-TW");
+        if (srcMl.equals(tgtMl)) {
+            failCommentTranslation(row, group, "", gen);
+            return;
+        }
+        Translator tr;
+        String pair = srcMl + "->" + tgtMl;
+        synchronized (chatTranslators) {
+            tr = chatTranslators.get(pair);
+            if (tr == null) {
+                tr = Translation.getClient(new TranslatorOptions.Builder()
+                        .setSourceLanguage(srcMl).setTargetLanguage(tgtMl)
+                        .build());
+                chatTranslators.put(pair, tr);
+            }
+        }
+        final Translator ftr = tr;
+        Runnable doIt = () -> ftr.translate(row.c.text)
+                .addOnSuccessListener(out -> finishCommentTranslation(
+                        row, group, out, gen))
+                .addOnFailureListener(e -> failCommentTranslation(
+                        row, group, "翻譯失敗，顯示原文", gen));
+        synchronized (chatModelReady) {
+            if (chatModelReady.contains(pair)) { doIt.run(); return; }
+        }
+        ftr.downloadModelIfNeeded(new DownloadConditions.Builder().build())
+                .addOnSuccessListener(v -> {
+                    synchronized (chatModelReady) { chatModelReady.add(pair); }
+                    doIt.run();
+                })
+                .addOnFailureListener(e -> failCommentTranslation(
+                        row, group, "翻譯語言模型下載失敗，顯示原文", gen));
+    }
+
+    // ---------- v1.6.23 Bilibili QR 掃碼登入 ----------
+    // passport generate/poll 非官方文件端點（介面明示，可能因 B站
+    // 調整失效）。session 以 Keystore AES-GCM 加密存本機（securePut），
+    // 不進匯出/log/診斷/回報；只送 bilibili.com 官方網域；登出清除。
+    // 用途：官方 CC/AI 字幕軌、留言/彈幕發言（預覽確認）、帳號顯示。
+    // 會員/地區/付費只用帳號本身權限，不繞過。
+    private volatile int biliQrGen = 0;
+    private String biliQrUrl = "";
+    private Bitmap biliQrBitmap = null;
+    private final ArrayList<long[]> biliCues = new ArrayList<>(); // [fromMs,toMs]
+    private final ArrayList<String> biliCueTexts = new ArrayList<>();
+    private volatile long biliCueStartAt = 0;
+    private volatile long biliCueOffsetMs = 0;
+    private volatile boolean biliCuesActive = false;
+
+    private static final class BiliResp {
+        int code; String body = "";
+        final ArrayList<String> setCookies = new ArrayList<>();
+    }
+
+    private Map<String, String> biliSession() {
+        String raw = secureGet("bili_session");
+        if (raw == null) return null;
+        try {
+            JSONObject o = new JSONObject(raw);
+            LinkedHashMap<String, String> map = new LinkedHashMap<>();
+            JSONArray names = o.names();
+            if (names != null) {
+                for (int i = 0; i < names.length(); i++) {
+                    String k = names.optString(i);
+                    if (!"uname".equals(k)) map.put(k, o.optString(k, ""));
+                }
+            }
+            return BiliQrCore.hasSession(map) ? map : null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private String biliUname() {
+        String raw = secureGet("bili_session");
+        if (raw == null) return "";
+        try {
+            return new JSONObject(raw).optString("uname", "");
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private boolean biliLoggedIn() { return biliSession() != null; }
+
+    private void refreshBiliQrStatus() {
+        ui.post(() -> {
+            String uname = biliUname();
+            String text = biliLoggedIn()
+                    ? "Bilibili 已登入" + (uname.isEmpty() ? "" : "（帳號 "
+                            + uname + "）")
+                            + "：可用官方字幕軌、留言/彈幕發言（預覽確認）。"
+                    : "Bilibili 未登入：QR 掃碼登入後可用官方字幕軌、"
+                            + "留言/彈幕發言；不登入也能看公開留言與彈幕翻譯。";
+            if (biliQrStatus != null) biliQrStatus.setText(text);
+            if (biliQrBtn != null)
+                biliQrBtn.setText(biliLoggedIn()
+                        ? "B站帳號：" + (uname.isEmpty() ? "已登入" : uname)
+                        : "B站 QR 登入");
+        });
+    }
+
+    private void logoutBili() {
+        prefs.edit().remove("secure_bili_session").apply();
+        toast("Bilibili 已登出，session 已從本機清除");
+        refreshBiliQrStatus();
+    }
+
+    /** 帶 session 的 Bilibili 請求（只准 bilibili.com 網域）。 */
+    private BiliResp biliSessionRequest(String method, String url,
+                                        String formBody) throws Exception {
+        if (!BiliQrCore.sessionAllowedHost(url))
+            throw new Exception("拒絕送 session 到非 bilibili.com 網域");
+        HttpURLConnection c = open(url, method, 20000);
+        c.setInstanceFollowRedirects(false);
+        c.setRequestProperty("User-Agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                        + "(KHTML, like Gecko) Chrome/131.0 Safari/537.36");
+        c.setRequestProperty("Referer", "https://www.bilibili.com/");
+        Map<String, String> session = biliSession();
+        if (session != null)
+            c.setRequestProperty("Cookie", BiliQrCore.cookieHeader(session));
+        if (formBody != null) {
+            c.setRequestProperty("Content-Type",
+                    "application/x-www-form-urlencoded");
+            try (OutputStream os = c.getOutputStream()) {
+                os.write(formBody.getBytes(StandardCharsets.UTF_8));
+            }
+        }
+        BiliResp resp = new BiliResp();
+        resp.code = c.getResponseCode();
+        for (Map.Entry<String, java.util.List<String>> e
+                : c.getHeaderFields().entrySet()) {
+            if (e.getKey() != null
+                    && "Set-Cookie".equalsIgnoreCase(e.getKey()))
+                resp.setCookies.addAll(e.getValue());
+        }
+        InputStream in = resp.code >= 200 && resp.code < 300
+                ? c.getInputStream() : c.getErrorStream();
+        if (in != null) {
+            ByteArrayOutputStream o = new ByteArrayOutputStream();
+            byte[] b = new byte[16384]; int n;
+            while ((n = in.read(b)) > 0 && o.size() < 2000000)
+                o.write(b, 0, n);
+            resp.body = new String(o.toByteArray(), StandardCharsets.UTF_8);
+        }
+        return resp;
+    }
+
+    private void startBiliQrLogin() {
+        toast("產生 Bilibili 登入 QR Code 中…");
+        final int gen = ++biliQrGen;
+        new Thread(() -> {
+            try {
+                BiliResp r = biliSessionRequest("GET",
+                        BiliQrCore.GENERATE_URL, null);
+                if (r.code == 412)
+                    throw new Exception("Bilibili 暫時限制查詢（412 風控），"
+                            + "稍後再試；播放與字幕不受影響。");
+                String[] parsed = BiliQrCore.parseGenerate(
+                        new JSONObject(r.body));
+                if (parsed == null)
+                    throw new Exception("QR 產生失敗（HTTP " + r.code
+                            + "）：passport 為非官方文件端點，"
+                            + "可能因 B站調整失效。下一步：稍後重試，"
+                            + "或按「在 Bilibili 開啟」用官方 App。");
+                biliQrUrl = parsed[0];
+                biliQrBitmap = makeQrBitmap(parsed[0], 720);
+                ui.post(() -> {
+                    if (gen == biliQrGen) showBiliQrDialog(gen, parsed[1]);
+                });
+            } catch (Exception e) {
+                ui.post(() -> new AlertDialog.Builder(this)
+                        .setTitle("Bilibili QR 登入未完成")
+                        .setMessage(e.getMessage())
+                        .setPositiveButton("重新產生",
+                                (d, w) -> startBiliQrLogin())
+                        .setNegativeButton("取消", null)
+                        .show());
+            }
+        }, "bili-qr-gen").start();
+    }
+
+    private Bitmap makeQrBitmap(String text, int size) throws Exception {
+        com.google.zxing.common.BitMatrix matrix =
+                new com.google.zxing.MultiFormatWriter().encode(text,
+                        com.google.zxing.BarcodeFormat.QR_CODE, size, size);
+        Bitmap bmp = Bitmap.createBitmap(size, size,
+                Bitmap.Config.ARGB_8888);
+        for (int y = 0; y < size; y++)
+            for (int x = 0; x < size; x++)
+                bmp.setPixel(x, y, matrix.get(x, y)
+                        ? Color.BLACK : Color.WHITE);
+        return bmp;
+    }
+
+    private void showBiliQrDialog(int gen, String qrcodeKey) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackgroundColor(C_BG);
+        box.setPadding(dp(18), dp(14), dp(18), dp(14));
+        TextView title = new TextView(this);
+        title.setText("Bilibili QR 掃碼登入");
+        title.setTextSize(18); title.setTextColor(C_TEXT);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        box.addView(title);
+        TextView guide = infoText(); guide.setTextColor(C_TEXT);
+        guide.setText("同支手機掃不到自己螢幕，三路任選：\n"
+                + "① 按「開 B站 App 確認」跳官方 App（能通則通，失敗會明示）\n"
+                + "② 按「存到相簿」後開 Bilibili App 掃一掃→相簿選這張圖\n"
+                + "③ 用另一台裝置的 Bilibili App 掃描下方 QR\n"
+                + "QR 有效 180 秒，過期按重新產生。登入走 passport "
+                + "非官方文件端點，可能因 B站調整失效；session 加密存"
+                + "本機、不外傳。");
+        box.addView(guide);
+        android.widget.ImageView qrView = new android.widget.ImageView(this);
+        qrView.setImageBitmap(biliQrBitmap);
+        qrView.setBackgroundColor(Color.WHITE);
+        qrView.setPadding(dp(12), dp(12), dp(12), dp(12));
+        qrView.setContentDescription("Bilibili 登入 QR Code，點按嘗試跳 B站 App");
+        int qrSize = Math.min(dp(300),
+                getResources().getDisplayMetrics().widthPixels - dp(72));
+        qrView.setLayoutParams(new LinearLayout.LayoutParams(qrSize, qrSize));
+        qrView.setOnClickListener(v -> openBiliAppForQr());
+        box.addView(qrView);
+        TextView status = infoText(); status.setTextColor(C_TEXT);
+        status.setText(BiliQrCore.stateText(BiliQrCore.STATE_WAIT_SCAN));
+        box.addView(status);
+        TextView countdown = infoText(); countdown.setTextColor(C_ACCENT);
+        box.addView(countdown);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setView(box)
+                .setPositiveButton("開 B站 App 確認",
+                        (d, w) -> { openBiliAppForQr(); })
+                .setNeutralButton("存到相簿",
+                        (d, w) -> saveQrToGallery())
+                .setNegativeButton("取消", (d, w) -> biliQrGen++)
+                .create();
+        // 按鈕不關閉對話框（還要等掃碼結果）
+        dialog.setOnShowListener(d -> {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+                    .setOnClickListener(v -> openBiliAppForQr());
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
+                    .setOnClickListener(v -> saveQrToGallery());
+        });
+        dialog.setCanceledOnTouchOutside(false);
+        dialog.show();
+        final long generatedAt = System.currentTimeMillis();
+        // 倒數
+        Runnable tick = new Runnable() {
+            @Override public void run() {
+                if (gen != biliQrGen || !dialog.isShowing()) return;
+                int left = BiliQrCore.remainingSec(generatedAt,
+                        System.currentTimeMillis());
+                countdown.setText(left > 0
+                        ? "QR 剩餘 " + left + " 秒"
+                        : "QR 已過期，按下方重新產生");
+                if (left > 0) ui.postDelayed(this, 1000);
+            }
+        };
+        ui.post(tick);
+        // 輪詢
+        new Thread(() -> {
+            while (gen == biliQrGen) {
+                try {
+                    Thread.sleep(BiliQrCore.POLL_INTERVAL_MS);
+                    if (gen != biliQrGen) return;
+                    if (BiliQrCore.remainingSec(generatedAt,
+                            System.currentTimeMillis()) == 0) {
+                        ui.post(() -> {
+                            status.setText(BiliQrCore.stateText(
+                                    BiliQrCore.STATE_EXPIRED));
+                            countdown.setText("QR 已過期");
+                            new AlertDialog.Builder(this)
+                                    .setTitle("QR Code 已過期")
+                                    .setMessage("180 秒內未完成掃碼。"
+                                            + "重新產生一張再掃。")
+                                    .setPositiveButton("重新產生", (d, w) -> {
+                                        dialog.dismiss();
+                                        startBiliQrLogin();
+                                    })
+                                    .setNegativeButton("取消", (d, w) -> {
+                                        biliQrGen++;
+                                        dialog.dismiss();
+                                    })
+                                    .show();
+                        });
+                        return;
+                    }
+                    BiliResp r = biliSessionRequest("GET",
+                            BiliQrCore.POLL_URL + "?qrcode_key="
+                                    + URLEncoder.encode(qrcodeKey, "UTF-8"),
+                            null);
+                    int code = BiliQrCore.parsePollCode(
+                            new JSONObject(r.body));
+                    if (code == BiliQrCore.STATE_SUCCESS) {
+                        Map<String, String> cookies =
+                                BiliQrCore.parseSessionCookies(r.setCookies);
+                        if (!BiliQrCore.hasSession(cookies)) {
+                            ui.post(() -> status.setText(
+                                    "掃碼成功但未取得 session（介面可能已調整）。"
+                                            + "下一步：重新產生再掃，"
+                                            + "或用官方 App 觀看。"));
+                            return;
+                        }
+                        JSONObject store = new JSONObject();
+                        for (Map.Entry<String, String> e
+                                : cookies.entrySet())
+                            store.put(e.getKey(), e.getValue());
+                        securePut("bili_session", store.toString());
+                        String uname = fetchBiliUname();
+                        if (!uname.isEmpty()) {
+                            store.put("uname", uname);
+                            securePut("bili_session", store.toString());
+                        }
+                        biliQrGen++;
+                        ui.post(() -> {
+                            dialog.dismiss();
+                            toast("Bilibili 登入成功"
+                                    + (uname.isEmpty() ? ""
+                                            : "（帳號 " + uname + "）"));
+                            refreshBiliQrStatus();
+                            setStatus("Bilibili 已登入"
+                                    + (uname.isEmpty() ? ""
+                                            : "（帳號 " + uname + "）")
+                                    + "：可用官方字幕軌、留言/彈幕發言"
+                                    + "（預覽確認才送）。");
+                        });
+                        return;
+                    }
+                    ui.post(() -> status.setText(
+                            BiliQrCore.stateText(code)));
+                    if (code == BiliQrCore.STATE_EXPIRED) return;
+                } catch (InterruptedException e) {
+                    return;
+                } catch (Exception e) {
+                    ui.post(() -> status.setText(
+                            "輪詢失敗（網路或風控），重試中…"
+                                    + "播放與字幕不受影響。"));
+                }
+            }
+        }, "bili-qr-poll").start();
+    }
+
+    private void openBiliAppForQr() {
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW,
+                    Uri.parse(biliQrUrl));
+            intent.setPackage("tv.danmaku.bili");
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+            toast("已嘗試跳 Bilibili App 確認登入；"
+                    + "若 App 未接手，請改存相簿掃描或另一裝置掃碼");
+        } catch (Exception e) {
+            toast("跳 B站 App 失敗（未安裝或不支援此連結）："
+                    + "請改「存到相簿」用掃一掃相簿掃描，"
+                    + "或用另一台裝置掃碼");
+        }
+    }
+
+    private void saveQrToGallery() {
+        if (biliQrBitmap == null) { toast("QR 尚未產生"); return; }
+        new Thread(() -> {
+            try {
+                String name = "ailivetranslate-bili-qr-"
+                        + System.currentTimeMillis() + ".png";
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.Images.Media.DISPLAY_NAME, name);
+                values.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
+                if (Build.VERSION.SDK_INT >= 29)
+                    values.put(MediaStore.Images.Media.RELATIVE_PATH,
+                            "Pictures/AITranslator");
+                Uri uri = getContentResolver().insert(
+                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+                if (uri == null) throw new Exception("相簿寫入失敗");
+                try (OutputStream os = getContentResolver()
+                        .openOutputStream(uri)) {
+                    biliQrBitmap.compress(Bitmap.CompressFormat.PNG, 100, os);
+                }
+                ui.post(() -> toast("QR 已存到相簿：開 Bilibili App "
+                        + "掃一掃→相簿，選這張圖確認登入"
+                        + "（180 秒內完成，過期重新產生）"));
+            } catch (Exception e) {
+                ui.post(() -> toast("存相簿失敗：" + e.getMessage()
+                        + "。請改用另一台裝置掃碼，或跳 B站 App 確認"));
+            }
+        }, "bili-qr-save").start();
+    }
+
+    /** nav 查帳號名稱；session 過期（-101）清除並引導重登。 */
+    private String fetchBiliUname() {
+        try {
+            BiliResp r = biliSessionRequest("GET",
+                    "https://api.bilibili.com/x/web-interface/nav", null);
+            JSONObject root = new JSONObject(r.body);
+            String uname = BiliQrCore.parseNavUname(root);
+            if (uname == null && root.optInt("code", 0) == -101
+                    && biliLoggedIn()) {
+                prefs.edit().remove("secure_bili_session").apply();
+                ui.post(() -> {
+                    refreshBiliQrStatus();
+                    toast("Bilibili 登入已過期，請重新 QR 掃碼登入");
+                });
+                return "";
+            }
+            return uname == null ? "" : uname;
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    // ---------- 官方字幕軌（登入後取得） ----------
+    private void showBiliSubtitleTracks() {
+        if (biliRef == null || biliRef.isLive()) {
+            toast("先播放 Bilibili 影片再取官方字幕軌");
+            return;
+        }
+        toast(biliLoggedIn() ? "查詢官方字幕軌中（已登入）…"
+                : "查詢官方字幕軌中（未登入多半需登入才提供）…");
+        final BilibiliCore.Ref ref = biliRef;
+        net.execute(() -> {
+            try {
+                String aid = ref.aid, cid = ref.cid;
+                if (aid.isEmpty() || cid.isEmpty())
+                    throw new Exception("影片資訊尚未載入完成，稍等再試");
+                BiliResp r = biliSessionRequest("GET",
+                        "https://api.bilibili.com/x/player/v2?aid=" + aid
+                                + "&cid=" + cid + "&subtitle=1", null);
+                JSONObject root = new JSONObject(r.body);
+                JSONObject data = root.optJSONObject("data");
+                JSONObject subtitle = data == null ? null
+                        : data.optJSONObject("subtitle");
+                JSONArray tracks = subtitle == null ? null
+                        : subtitle.optJSONArray("subtitles");
+                boolean needLogin = data != null
+                        && data.optBoolean("need_login_subtitle", false);
+                ui.post(() -> {
+                    if (tracks == null || tracks.length() == 0) {
+                        new AlertDialog.Builder(this)
+                                .setTitle("官方字幕軌")
+                                .setMessage(needLogin && !biliLoggedIn()
+                                        ? "官方字幕需登入才提供"
+                                                + "（need_login_subtitle）。"
+                                                + "按「B站 QR 登入」掃碼登入後"
+                                                + "再取字幕軌；不登入可用"
+                                                + "內部音訊辨識字幕。"
+                                        : "這支影片沒有公開官方字幕軌。"
+                                                + "可用內部音訊辨識字幕。")
+                                .setPositiveButton(biliLoggedIn()
+                                                ? "知道了" : "B站 QR 登入",
+                                        (d, w) -> {
+                                            if (!biliLoggedIn())
+                                                startBiliQrLogin();
+                                        })
+                                .setNegativeButton("取消", null)
+                                .show();
+                        return;
+                    }
+                    String[] labels = new String[tracks.length()];
+                    for (int i = 0; i < tracks.length(); i++) {
+                        JSONObject t = tracks.optJSONObject(i);
+                        labels[i] = (t == null ? "字幕軌 " + (i + 1)
+                                : t.optString("lan_doc",
+                                        t.optString("lan", "字幕軌")))
+                                + (t != null && t.optInt("ai_type", 0) > 0
+                                        ? "（AI 字幕）" : "（CC）");
+                    }
+                    new AlertDialog.Builder(this)
+                            .setTitle("選擇官方字幕軌")
+                            .setItems(labels, (d, which) -> {
+                                JSONObject t = tracks.optJSONObject(which);
+                                String url = t == null ? ""
+                                        : t.optString("subtitle_url", "");
+                                if (url.startsWith("//")) url = "https:" + url;
+                                loadBiliCues(url, labels[which]);
+                            })
+                            .setNegativeButton("取消", null)
+                            .show();
+                });
+            } catch (Exception e) {
+                ui.post(() -> toast("官方字幕軌查詢失敗：" + e.getMessage()
+                        + "（辨識字幕不受影響）"));
+            }
+        });
+    }
+
+    private void loadBiliCues(String url, String label) {
+        if (url.isEmpty()) { toast("字幕軌網址為空"); return; }
+        toast("載入官方字幕「" + label + "」中…");
+        net.execute(() -> {
+            try {
+                BiliResp r = biliSessionRequest("GET", url, null);
+                JSONObject root = new JSONObject(r.body);
+                JSONArray body = root.optJSONArray("body");
+                if (body == null || body.length() == 0)
+                    throw new Exception("字幕內容為空");
+                synchronized (biliCues) {
+                    biliCues.clear();
+                    biliCueTexts.clear();
+                    for (int i = 0; i < body.length(); i++) {
+                        JSONObject cue = body.optJSONObject(i);
+                        if (cue == null) continue;
+                        long from = (long) (cue.optDouble("from", 0) * 1000);
+                        long to = (long) (cue.optDouble("to", 0) * 1000);
+                        String content = cue.optString("content", "");
+                        if (content.isEmpty()) continue;
+                        biliCues.add(new long[]{from, to});
+                        biliCueTexts.add(content);
+                    }
+                }
+                biliCueStartAt = System.currentTimeMillis();
+                biliCueOffsetMs = 0;
+                biliCuesActive = true;
+                ui.post(() -> {
+                    toast("官方字幕已載入（" + biliCueTexts.size()
+                            + " 句）：以現在為影片 0 秒估算同步，"
+                            + "請把影片回到開頭播放；偏差可用字幕軌"
+                            + "按鈕長按調整（±5 秒）");
+                    biliCueTick();
+                });
+            } catch (Exception e) {
+                ui.post(() -> toast("官方字幕載入失敗：" + e.getMessage()
+                        + "（辨識字幕不受影響）"));
+            }
+        });
+    }
+
+    private void biliCueTick() {
+        if (!biliCuesActive) return;
+        long pos = System.currentTimeMillis() - biliCueStartAt
+                + biliCueOffsetMs;
+        String text = "";
+        synchronized (biliCues) {
+            for (int i = 0; i < biliCues.size(); i++) {
+                if (pos >= biliCues.get(i)[0] && pos <= biliCues.get(i)[1]) {
+                    text = biliCueTexts.get(i);
+                    break;
+                }
+            }
+        }
+        if (subtitle != null && subtitleVisible && !text.isEmpty())
+            subtitle.setText(text);
+        ui.postDelayed(this::biliCueTick, 500);
+    }
+
+    private void stopBiliCues() {
+        biliCuesActive = false;
+        synchronized (biliCues) {
+            biliCues.clear();
+            biliCueTexts.clear();
+        }
+    }
+
+    // ---------- 留言/彈幕發言（預覽確認才送） ----------
+    private void biliCommentPreview() {
+        String text = commentsInput == null ? ""
+                : commentsInput.getText().toString().trim();
+        if (commentsBiliRef == null || commentsBiliRef.isLive()) {
+            toast("留言發送只支援 Bilibili 影片（先貼 B站影片連結）");
+            return;
+        }
+        if (text.isEmpty()) { toast("先輸入留言內容"); return; }
+        if (!biliLoggedIn()) {
+            new AlertDialog.Builder(this)
+                    .setTitle("需要 Bilibili 登入")
+                    .setMessage("送留言需要你的 Bilibili 帳號。"
+                            + "QR 掃碼登入後可預覽確認送出；"
+                            + "不想登入可複製到官方 App 貼上。")
+                    .setPositiveButton("QR 掃碼登入",
+                            (d, w) -> startBiliQrLogin())
+                    .setNeutralButton("複製留言", (d, w) -> {
+                        copyToClipboard("留言", text);
+                        toast("已複製，到 Bilibili 官方 App 貼上送出");
+                    })
+                    .setNegativeButton("取消", null)
+                    .show();
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("留言預覽（確認才送出）")
+                .setMessage("帳號：" + biliUname() + "\n留言：" + text
+                        + "\n\n按送出才會真的送到 Bilibili，不自動送。")
+                .setPositiveButton("送出留言", (d, w) -> sendBiliComment(text))
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void sendBiliComment(String text) {
+        net.execute(() -> {
+            try {
+                if (commentsBiliAid == 0) fetchBilibiliComments(true);
+                Map<String, String> session = biliSession();
+                if (session == null) throw new Exception("登入已過期");
+                String form = "oid=" + commentsBiliAid + "&type=1"
+                        + "&message=" + URLEncoder.encode(text, "UTF-8")
+                        + "&plat=1&csrf=" + URLEncoder.encode(
+                                session.getOrDefault("bili_jct", ""), "UTF-8");
+                BiliResp r = biliSessionRequest("POST",
+                        "https://api.bilibili.com/x/v2/reply/add", form);
+                JSONObject root = new JSONObject(r.body);
+                int code = root.optInt("code", -1);
+                ui.post(() -> {
+                    if (code == 0) {
+                        toast("留言已送出");
+                        if (commentsInput != null) commentsInput.setText("");
+                        loadComments(true);
+                    } else {
+                        toast("留言送出失敗（code " + code + "："
+                                + root.optString("message", "")
+                                + "）。下一步：確認登入未過期、"
+                                + "留言未含敏感詞，或到官方 App 送出");
+                    }
+                });
+            } catch (Exception e) {
+                ui.post(() -> toast("留言送出失敗：" + e.getMessage()
+                        + "。下一步：重新 QR 登入或到官方 App 送出"));
+            }
+        });
+    }
+
+    private void sendBiliDanmaku(String text) {
+        if (biliRef == null || !biliRef.isLive()) {
+            toast("彈幕發送只支援 Bilibili 直播");
+            return;
+        }
+        final String roomId = biliRef.roomId;
+        net.execute(() -> {
+            try {
+                Map<String, String> session = biliSession();
+                if (session == null) throw new Exception("登入已過期");
+                String csrf = session.getOrDefault("bili_jct", "");
+                String form = "bubble=0&msg="
+                        + URLEncoder.encode(text, "UTF-8")
+                        + "&color=16777215&mode=1&fontsize=25&rnd="
+                        + (System.currentTimeMillis() / 1000)
+                        + "&roomid=" + roomId
+                        + "&csrf=" + URLEncoder.encode(csrf, "UTF-8")
+                        + "&csrf_token=" + URLEncoder.encode(csrf, "UTF-8");
+                BiliResp r = biliSessionRequest("POST",
+                        "https://api.live.bilibili.com/msg/send", form);
+                JSONObject root = new JSONObject(r.body);
+                int code = root.optInt("code", -1);
+                ui.post(() -> toast(code == 0 ? "彈幕已送出"
+                        : "彈幕送出失敗（code " + code + "："
+                                + root.optString("message", "")
+                                + "）。下一步：確認登入/粉絲牌/禁言狀態，"
+                                + "或複製到官方 App 送出"));
+            } catch (Exception e) {
+                ui.post(() -> toast("彈幕送出失敗：" + e.getMessage()));
+            }
+        });
     }
 
     @Override protected void onDestroy() {

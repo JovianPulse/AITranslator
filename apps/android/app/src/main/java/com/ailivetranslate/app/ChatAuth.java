@@ -233,6 +233,88 @@ public final class ChatAuth {
                 + "。下一步：確認登入狀態與直播進行中後重送。";
     }
 
+
+    // ---------- v1.6.23 登入按鈕決策（防死按鈕） ----------
+    // 每顆登入按鈕按下必須有可見結果。決策純邏輯在此，UI 依結果：
+    // NEED_SETUP→開引導精靈；BAD_FORMAT→白話對話框（繼續/去修正）；
+    // IN_PROGRESS→即時提示進行中（可重開授權頁）；START→開授權流程
+    // 並立即顯示進行中。失敗一律白話對話框＋重試，不只寫隱藏狀態列。
+    public static final int LOGIN_NEED_SETUP = 1;
+    public static final int LOGIN_BAD_FORMAT = 2;
+    public static final int LOGIN_IN_PROGRESS = 3;
+    public static final int LOGIN_START = 4;
+
+    public static boolean googleClientIdFormatOk(String clientId) {
+        return clientId != null
+                && clientId.trim().endsWith(".apps.googleusercontent.com")
+                && clientId.trim().length() > 30;
+    }
+
+    public static boolean twitchClientIdFormatOk(String clientId) {
+        return clientId != null
+                && clientId.trim().matches("[A-Za-z0-9]{20,40}");
+    }
+
+    public static int loginDecision(String platform, String clientId,
+                                    boolean secretPresent,
+                                    boolean inProgress) {
+        if (inProgress) return LOGIN_IN_PROGRESS;
+        String id = clientId == null ? "" : clientId.trim();
+        if ("google".equals(platform)) {
+            if (id.isEmpty() || !secretPresent) return LOGIN_NEED_SETUP;
+            if (!googleClientIdFormatOk(id)) return LOGIN_BAD_FORMAT;
+            return LOGIN_START;
+        }
+        if ("twitch".equals(platform)) {
+            if (id.isEmpty()) return LOGIN_NEED_SETUP;
+            if (!twitchClientIdFormatOk(id)) return LOGIN_BAD_FORMAT;
+            return LOGIN_START;
+        }
+        return LOGIN_NEED_SETUP;
+    }
+
+    public static String loginBadFormatText(String platform) {
+        return "google".equals(platform)
+                ? "Client ID 格式看起來不對：Google 桌面應用程式用戶端 ID "
+                        + "通常以 .apps.googleusercontent.com 結尾。"
+                        + "可能貼錯欄位或選錯用戶端類型（要選「桌面應用程式」）。"
+                        + "下一步：開引導精靈核對。"
+                : "Client ID 格式看起來不對：Twitch Client ID 通常是約 30 個"
+                        + "英數字。請核對是否貼到 Client Secret 或其他值。"
+                        + "下一步：開引導精靈核對。";
+    }
+
+    /** 登入失敗白話化（取消/逾時/連接埠占用/網路/授權錯誤）。 */
+    public static String friendlyLoginError(String platform, String raw) {
+        String name = "google".equals(platform) ? "Google" : "Twitch";
+        String m = raw == null ? "" : raw;
+        String low = m.toLowerCase(java.util.Locale.ROOT);
+        if (low.contains("access_denied") || m.contains("授權被取消")
+                || low.contains("cancel"))
+            return name + " 授權被取消：你在瀏覽器按了取消或未完成授權。"
+                    + "下一步：按「重新登入」再授權一次。";
+        if (low.contains("bind") || low.contains("address already in use")
+                || m.contains("EADDRINUSE"))
+            return name + " 登入等待埠被占用：上一次登入可能還在等授權，"
+                    + "或有其他 App 占用本機埠 " + LOOPBACK_PORT + "。"
+                    + "下一步：先按「取消本次登入」再重新登入。";
+        if (low.contains("timed out") || low.contains("timeout")
+                || m.contains("逾時") || m.contains("過期"))
+            return name + " 登入逾時：授權太久未完成。"
+                    + "下一步：按「重新登入」，在瀏覽器完成授權後回到 App。";
+        if (low.contains("unknownhost") || low.contains("unable to resolve")
+                || low.contains("failed to connect")
+                || low.contains("network"))
+            return name + " 登入連不上伺服器：確認網路後按「重新登入」。";
+        if (low.contains("invalid_client") || low.contains("unauthorized_client")
+                || low.contains("redirect_uri"))
+            return name + " 用戶端設定有誤（Client ID/Secret 或類型不對）。"
+                    + "下一步：開引導精靈核對（Google 要選「桌面應用程式」、"
+                    + "同意畫面加自己為測試使用者），修正後重新登入。";
+        return name + " 登入失敗：" + (m.isEmpty() ? "未知錯誤" : m)
+                + "。下一步：按「重新登入」重試，或開引導精靈核對設定。";
+    }
+
     public static String mask(String secret) {
         if (secret == null || secret.isEmpty()) return "（未設定）";
         if (secret.length() <= 6) return "••••••";

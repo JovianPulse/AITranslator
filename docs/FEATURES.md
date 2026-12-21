@@ -4,7 +4,7 @@
 圖例：✅ 已完成（建置／沙盒驗證）｜◐ 部分支援（見註）｜❌ 不支援（見原因）｜
 待實測 = 尚未經使用者裝置／真實帳號確認，不等於已確認可用。
 
-| 功能 | Android v1.6.22 prerelease（debug 簽章、split ABI、versionCode 421–424） | Space space-2026.12.21.20 | Windows v1.6.16 preview | Extension v0.7.6（XPI 未簽章） | iOS v0.4.4 unsigned | macOS v0.1.5 universal 未公證 |
+| 功能 | Android v1.6.23 prerelease（debug 簽章、split ABI、versionCode 431–434） | Space space-2026.12.21.20 | Windows v1.6.16 preview | Extension v0.7.6（XPI 未簽章） | iOS v0.4.4 unsigned | macOS v0.1.5 universal 未公證 |
 |---|---|---|---|---|---|---|
 | 四入口（影片→對話→語音→畫面/截圖/文字） | ✅ | ✅ | ✅ | ◐ popup 三入口＋頁面疊加 | ✅ | ✅ 側邊欄＋選單列 |
 | YouTube 播放（官方嵌入） | ✅ | ✅ | ✅ | ✅ 頁面內 | ✅ | ✅ |
@@ -17,13 +17,13 @@
 | Bilibili 搜尋（影片/直播/番劇） | ✅ WBI | ✅ 伺服器 WBI（.13 三類徽章＋統計＋只看可嵌入篩選；搜尋樣本 20 支中 13 支禁止轉載） | ✅ WBI | ✅ popup 搜尋 | ✅ WBI | ✅ WBI |
 | 聊天翻譯（YouTube/Twitch） | ✅ | ✅ | ✅ | ✅ DOM 為主 | ✅ | ✅ |
 | 聊天重播三狀態 | ✅ | ✅ | ✅ | ◐ DOM 判定待真頁面 | ✅ | ✅ 跟隨已接上（待 Mac 真機複測） |
-| 影片留言讀取＋翻譯 | ◐ 六版同步中 | ◐ 六版同步中 | ◐ 六版同步中 | ✅ v0.7.6 DOM 主路徑捲動補翻＋Innertube／B站代理備援，待真頁面 | ◐ 六版同步中 | ◐ 六版同步中 |
-| Bilibili QR 掃碼登入 | ◐ 六版同步中 | ◐ 六版同步中 | ◐ 六版同步中 | ✅ v0.7.6 先偵測已登入/180 秒/poll 狀態機/session 本機遮罩，待真掃碼 | ◐ 六版同步中 | ◐ 六版同步中 |
+| 影片留言讀取＋翻譯 | ✅ v1.6.23 YouTube Innertube／Bilibili 公開評論，熱門/最新、載入更多、回覆串、原文＋繁中切換，待真機 | ◐ 六版同步中 | ◐ 六版同步中 | ✅ v0.7.6 DOM 主路徑捲動補翻＋Innertube／B站代理備援，待真頁面 | ◐ 六版同步中 | ◐ 六版同步中 |
+| Bilibili QR 掃碼登入 | ✅ v1.6.23 180 秒/poll 四狀態/同機三路/session 加密存本機，待真掃碼 | ◐ 六版同步中 | ◐ 六版同步中 | ✅ v0.7.6 先偵測已登入/180 秒/poll 狀態機/session 本機遮罩，待真掃碼 | ◐ 六版同步中 | ◐ 六版同步中 |
 | Bilibili 彈幕翻譯 | ✅ 唯讀接入 | ◐ 沙盒出口可能連不上，照實降級 | ✅ WebSocket 實連驗證 | ◐ DOM，待真頁面 | ✅ 唯讀接入 | ✅ 唯讀接入（待真機） |
 | 雙軌精修字幕 | ✅ | ✅ | ✅ | ✅ 經 Windows 代理 | ✅ | ✅ |
 | 搜尋結果翻譯 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | 發言草稿（語氣預覽） | ✅ | ✅ | ✅ | ✅ 填框 | ✅ | ✅ 複製貼上 |
-| 登入發言 | ✅ 自建 Client ID OAuth | ◐ Twitch 登入供搜尋；YouTube 複製貼上 | ❌ 未內建，複製貼上 | ◐ 頁面填框送出 | ✅ 自建 Client ID | ◐ 自建 Client ID（Google/Twitch 登入入口，待真帳號） |
+| 登入發言 | ✅ 自建 Client ID OAuth；v1.6.23 修 Google/Twitch 按鈕沒反應（即時回饋/精靈/重試/帳號顯示），待真帳號 | ◐ Twitch 登入供搜尋；YouTube 複製貼上 | ❌ 未內建，複製貼上 | ◐ 頁面填框送出 | ✅ 自建 Client ID | ◐ 自建 Client ID（Google/Twitch 登入入口，待真帳號） |
 | Index-Translate 一鍵範本 | ✅ v1.6.22：②文字翻譯直接顯示「B站 AI 翻譯（Index-Translate，免費免金鑰）」卡片＋啟用/停用/連線測試、目前引擎；播放器附近顯示目前翻譯引擎＋切換入口；範本套用/停用/切換寫入後讀回驗證，失敗明示；Index 請求（含 /models）帶瀏覽器 UA＋Referer/Origin，412 白話明示退回不重試；全中文 prompt＋簡體/粵語殘留把關 | ✅ 伺服器代連（.9：B站 AI 翻譯（Index-Translate）卡片常駐設定頁②文字翻譯區與影片頁播放器下方、雲端設定移出進階折疊、範本讀回驗證／分項測試／測試一句，待真機複測；.8：範本依序寫入＋讀回驗證才宣稱成功、引擎立即保存；Bilibili 影片頁一鍵啟用入口，只換②文字翻譯、①語音轉文字仍自選、雲端翻譯不需下載） | ✅ | ◐ 經 Windows 本地版代理（直連 WAF 412） | ✅ | ✅ 原生直連 |
 | OCR | ✅ ML Kit 預設＋PP-OCRv6 small 進階 | ✅ Tesseract.js | ◐ 本地 tesseract／雲端視覺 | ◐ 雲端視覺 only | ✅ Apple Vision | ✅ Apple Vision＋全螢幕擷取 |
 | 語音／對話翻譯 | ✅ 裝置 ASR＋TTS | ◐ 瀏覽器辨識／裝置模型（.17 修對話翻譯對方日文 SenseVoice 純量輸入 int64→int32、錯誤白話化、自動退路，待真機複測） | ✅ 本地/雲端 ASR | ◐ 需後端 | ✅ Apple Speech | ✅ Apple Speech＋朗讀 |
@@ -37,17 +37,18 @@
 | 字尾不強制加句點顯示 | ✅ 已修（移除強制句點） | ✅ 已修（移除強制句點） | ✅ 已修（移除強制句點） | ✅ 已修（移除強制句點） | ✅ 已修（移除強制句點） | ✅ 已修（移除強制句點） |
 | Bilibili 嵌入錯誤判定（no_reprint 禁止轉載／官方參數／幻覺字幕把關） | ◐ 已修狀態判定／官方格式／幻覺把關；禁止轉載改載官方頁面＋桌面 UA 相容（僅 Bilibili），真機播放待實測 | ◐ .13 B站嵌入三類處理：禁止轉載（搜尋樣本 20 支中 13 支）第一眼顯示不能嵌入＋原因，主按鈕「在 Bilibili 開啟觀看」、次按鈕「換可嵌入影片（搜尋）」直達搜尋並開「只看可嵌入」，不載錯誤頁、不啟動字幕管線，替代路 Android App 官方頁面模式／Windows 本地版；官方頁面實驗降級（手機 UA 302 導向 m.bilibili.com、WebView 未證明能播，移出主按鈕、只留進階實驗明示）；可嵌入參數依官方文件 aid/bvid 二選一、有 cid 不送 p、多P換 cid、番劇 episodeId/seasonId+cid 先確認狀態、直播官方嵌入、autoplay=0 明示點中央播放；未知明示不確定仍試播給退路；搜尋三類徽章＋統計＋只看可嵌入篩選。仍不能嵌入：禁止轉載／刪除・不可見・地區／會員付費番劇。保留 .12 頁內放大、.10 防護。沙盒封鎖外連，實際播放待真機複測，請使用者提供失敗連結對照；.9 禁止轉載明示＋搜尋標記（官方頁面播放實驗 .13 起降級只留進階），空間版無法改 iframe UA、伺服器代理不做（需偽造身分） | ✅ 已修狀態判定／官方格式／幻覺把關 | ✅ 已修狀態判定／官方格式／幻覺把關 | ◐ 已修狀態判定／官方格式／幻覺把關；行動 UA mbplayer 路徑與桌面 UA 取捨待真機／使用者決定 | ✅ 已修狀態判定／官方格式／幻覺把關 |
 | 全螢幕字幕／聊天疊加 | ✅ 我方全螢幕網頁全屏鋪滿＋字幕疊加＋返回鍵（待真機複測） | ◐ .18 修頁內放大旋轉偏右（fixed 滿版＋絕對定位置中＋直向寬高互換旋轉、橫向滿版不旋轉、控制移入旋轉層不重疊；探針直向 390x844 frame bbox=(0,0,390,844) 中心對齊、橫向規則驗證；沙盒封外連真播未證明、待使用者真機複測；保留 .17 int32、.16 同頁麥克風、.15 嵌入判定狀態，未宣稱真機已確認）；.12「放大（含字幕）」頁內放大（完全不呼叫系統全螢幕、任何平台／狀態皆然、不用能力偵測重新啟用；不重載播放器、字幕／聊天疊加保留、右上角退出、明示非系統全螢幕、防連按與例外就地明示重試；探針進出 3 次正常，沙盒封鎖外連未真播，待真機複測 YouTube 播放中按放大。播放器自身全螢幕屬官方行為、看不到字幕疊加） | ✅ v1.6.15 全螢幕有感：按鈕移入播放器控制列「⛶ 全螢幕（字幕＋聊天）」＋「頁內放大（含字幕）」直接按鈕＋即時狀態列、iframe 無全螢幕權限取捨按鈕旁講清、字幕定位分層；本頁全螢幕字幕聊天疊加（三平台移除 iframe allowfullscreen）；v1.6.12 防卡住：2.5 秒逾時/防連按/進入退出驗證/全螢幕內退出按鈕/Esc 還原疊加、拒絕降級頁內放大（播放不中斷、明示非系統全螢幕），待真機/真瀏覽器 | ✅ 字幕疊加移入全螢幕元素，待真瀏覽器 | ✅ App 內全螢幕＋旋轉不重載（CI 模擬器，不能裝真 iPhone） | ✅ 字幕浮動視窗全螢幕可見，待 Mac 實測 |
+| 一鍵本地模型自我測試＋全螢幕翻面 | ✅ v1.6.23 內建已知答案音完整管線判定；全螢幕橫向兩方向翻面記住方向，待真機 | ◐ 六版同步中 | ◐ 六版同步中 | ◐ 六版同步中 | ◐ 六版同步中 | ◐ 六版同步中 |
 | Bilibili 登入提示處理 | ◐ 官方頁登入提示自動關閉（記住偏好／可切顯示手動登入；不讀傳 Cookie、不代登入）＋嵌入／官方頁播放方式切換，待真機複測；嵌入內提示跨來源無法自動關閉（已知限制，後路切官方頁） | ◐ 登入提示說明（探針實走），待裝置複測；嵌入內無法自動關閉 | ◐ 登入提示說明，待真機；嵌入內無法自動關閉 | ◐ 登入提示說明，待真瀏覽器；嵌入內無法自動關閉 | ◐ 登入導向攔截提示卡（CI 模擬器） | ◐ 登入攔截提示卡，待 Mac 實測 |
 | 翻譯延遲優化／診斷 | ✅ 斷句停頓不重複計時、partial 先行快速譯文、快取、精修 6 句／3 秒、管線各段耗時診斷（61 單元測試＋assembleRelease＋分 ABI CI 通過，待真機複測延遲） | ✅ 延遲診斷補齊（探針實走診斷數字），待裝置複測 | ✅ 延遲診斷誠實標示（263 測試 CI 通過），待真機 | ✅ 延遲標示（fixture 測試 CI 通過），待真瀏覽器 | ✅ 延遲診斷＋舊譯文不覆蓋新句（CI 模擬器通過） | ✅ 延遲診斷（CI 通過），待 Mac 實測 |
 | 官方開啟＋麥克風字幕（禁止轉載/不可嵌入替代路） | ◐ 官方頁面模式 | ✅ .14 已交付待真機 | ✅ v1.6.15 嵌入可播同頁 AI 語音翻譯（本頁播放開喇叭→開始 AI 語音翻譯→麥克風聽喇叭、字幕疊播放器）＋v1.6.14：官方頁播放（開喇叭）→回本頁開始聆聽→麥克風聽聲音大字幕；無 WASAPI 系統音訊、不要戴耳機；無聲不送辨識（待真機） | ❌ | ❌ | ❌ |
 | 簽章狀態 | debug 簽章 prerelease（解除安裝舊版、設定與模型重置） | 空間內部署 | preview zip 未簽章 | XPI 未簽章 | unsigned IPA（不能裝真 iPhone） | universal、ad-hoc 簽章、未公證 |
-| 成品位置 | GitHub Release [`android-v1.6.22`](https://github.com/JovianPulse/AITranslator/releases/tag/android-v1.6.22) 分 ABI prerelease（debug 簽章，解除安裝舊版、設定與模型重置） | Muse 空間（space-2026.12.21.20，原始碼不在 repo） | Release [`windows-v1.6.17`](https://github.com/JovianPulse/AITranslator/releases/tag/windows-v1.6.17) preview（自我測試/雲端檢查/翻面/留言＋插件代理/Bilibili QR/登入盤點，343 測試＋沙盒真連線，真機待實測；含 v1.6.16 修語言參數缺口、自動退路、錯誤白話化，含 v1.6.15 全螢幕有感＋嵌入同頁 AI 語音翻譯（303 測試全過）/v1.6.14 官方開啟麥克風/v1.6.13 嵌入覆寫修正/v1.6.12 全螢幕防卡住；Windows 真機待實測） | Release [`extension-v0.7.6`](https://github.com/JovianPulse/AITranslator/releases/tag/extension-v0.7.6) zip／xpi 各 152,201 bytes（留言讀取＋翻譯、登入死按鈕修正、Bilibili QR 掃碼登入；fixture CI 通過，待真瀏覽器） | Release [`ios-v0.4.4`](https://github.com/JovianPulse/AITranslator/releases/tag/ios-v0.4.4) unsigned IPA 666,213 bytes | Release [`macos-v0.1.5`](https://github.com/JovianPulse/AITranslator/releases/tag/macos-v0.1.5) universal DMG 1,541,258 bytes＋app.zip 1,110,128 bytes（雲端翻譯設定一致性修正，CI 通過、待 Mac 實測） |
+| 成品位置 | GitHub Release [`android-v1.6.23`](https://github.com/JovianPulse/AITranslator/releases/tag/android-v1.6.23) 分 ABI prerelease（debug 簽章，解除安裝舊版、設定與模型重置） | Muse 空間（space-2026.12.21.20，原始碼不在 repo） | Release [`windows-v1.6.17`](https://github.com/JovianPulse/AITranslator/releases/tag/windows-v1.6.17) preview（自我測試/雲端檢查/翻面/留言＋插件代理/Bilibili QR/登入盤點，343 測試＋沙盒真連線，真機待實測；含 v1.6.16 修語言參數缺口、自動退路、錯誤白話化，含 v1.6.15 全螢幕有感＋嵌入同頁 AI 語音翻譯（303 測試全過）/v1.6.14 官方開啟麥克風/v1.6.13 嵌入覆寫修正/v1.6.12 全螢幕防卡住；Windows 真機待實測） | Release [`extension-v0.7.6`](https://github.com/JovianPulse/AITranslator/releases/tag/extension-v0.7.6) zip／xpi 各 152,201 bytes（留言讀取＋翻譯、登入死按鈕修正、Bilibili QR 掃碼登入；fixture CI 通過，待真瀏覽器） | Release [`ios-v0.4.4`](https://github.com/JovianPulse/AITranslator/releases/tag/ios-v0.4.4) unsigned IPA 666,213 bytes | Release [`macos-v0.1.5`](https://github.com/JovianPulse/AITranslator/releases/tag/macos-v0.1.5) universal DMG 1,541,258 bytes＋app.zip 1,110,128 bytes（雲端翻譯設定一致性修正，CI 通過、待 Mac 實測） |
 
 ## 共同邊界
 
 - Bilibili 官方 CC/AI 字幕軌匿名多半需主站登入才回傳；六版皆明示，
   不要求貼 SESSDATA、不讀 Cookie、不繞會員／地區／付費／DRM。
-- Bilibili 登入不實作：開放平台 OAuth 非主站登入，不能解鎖字幕／會員。
+- Bilibili 登入：Android v1.6.23 起 QR 掃碼登入（passport 非官方文件端點，session 加密存本機、只送 bilibili.com、登出清除；會員/地區/付費只用帳號本身權限不繞過）；開放平台 OAuth 非主站登入，不能解鎖字幕／會員。
 - Index-Translate 為免費公開 API：免申請、免金鑰（不填假金鑰）、非預設、
   不改語音辨識（STT）；啟用即明示文字／圖片送 Bilibili，額度／限流／
   可用性無保證，失敗退回既有引擎。它不能取得站內 AI 字幕或影片音訊。

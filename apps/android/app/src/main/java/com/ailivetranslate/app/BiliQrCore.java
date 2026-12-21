@@ -1,0 +1,135 @@
+package com.ailivetranslate.app;
+
+import org.json.JSONObject;
+
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+// v1.6.23 Bilibili QR 掃碼登入純邏輯（無 Android 相依，JVM 測試可驗）。
+// 端點為 Bilibili 網頁版 passport 非官方文件介面（generate/poll），
+// 可能因 B站調整失效，介面明示。session（SESSDATA 等）只由
+// MainActivity 以 Android Keystore AES-GCM 加密存本機，不進匯出/
+// log/診斷；本檔只做狀態機、倒數、cookie 欄位擷取與網域檢查，
+// 不保存、不輸出任何 session 值。
+public final class BiliQrCore {
+    private BiliQrCore() {}
+
+    public static final String GENERATE_URL =
+            "https://passport.bilibili.com/x/passport-login/web/qrcode/generate";
+    public static final String POLL_URL =
+            "https://passport.bilibili.com/x/passport-login/web/qrcode/poll";
+    public static final int QR_TTL_SEC = 180;
+    public static final int POLL_INTERVAL_MS = 2000;
+
+    public static final int STATE_WAIT_SCAN = 86101;    // 未掃碼
+    public static final int STATE_WAIT_CONFIRM = 86090; // 已掃待手機確認
+    public static final int STATE_SUCCESS = 0;
+    public static final int STATE_EXPIRED = 86038;
+
+    public static String stateText(int code) {
+        switch (code) {
+            case STATE_WAIT_SCAN:
+                return "等待掃碼：用 Bilibili App「掃一掃」掃描 QR Code，"
+                        + "或用下方同機三路（跳 B站 App／存相簿掃描／"
+                        + "另一裝置掃碼）。";
+            case STATE_WAIT_CONFIRM:
+                return "已掃碼，等待你在手機 Bilibili App 按「確認登入」…";
+            case STATE_SUCCESS:
+                return "登入成功。";
+            case STATE_EXPIRED:
+                return "QR Code 已過期，按「重新產生」再掃一次。";
+            default:
+                return "Bilibili 回應未知狀態（code " + code
+                        + "），可按「重新產生」重試；介面為非官方文件端點，"
+                        + "可能因 B站調整失效。";
+        }
+    }
+
+    public static boolean isTerminal(int code) {
+        return code == STATE_SUCCESS || code == STATE_EXPIRED;
+    }
+
+    /** 倒數剩餘秒（不為負）；0＝過期應重新產生。 */
+    public static int remainingSec(long generatedAtMs, long nowMs) {
+        long elapsed = (nowMs - generatedAtMs) / 1000L;
+        long left = QR_TTL_SEC - elapsed;
+        return left <= 0 ? 0 : (int) left;
+    }
+
+    /** generate 回應 → [url, qrcode_key]；格式不符回 null。 */
+    public static String[] parseGenerate(JSONObject root) {
+        if (root == null || root.optInt("code", -1) != 0) return null;
+        JSONObject data = root.optJSONObject("data");
+        if (data == null) return null;
+        String url = data.optString("url", "");
+        String key = data.optString("qrcode_key", "");
+        if (url.isEmpty() || key.isEmpty()) return null;
+        return new String[]{url, key};
+    }
+
+    /** poll 回應 → data.code；格式不符回 -999。 */
+    public static int parsePollCode(JSONObject root) {
+        if (root == null) return -999;
+        JSONObject data = root.optJSONObject("data");
+        if (data == null) return -999;
+        return data.optInt("code", -999);
+    }
+
+    /**
+     * 從 Set-Cookie 標頭擷取登入 session 欄位（只取需要的名稱）。
+     * 回傳 map 可能為空；值只交給加密儲存，呼叫端不得 log/顯示。
+     */
+    public static Map<String, String> parseSessionCookies(
+            List<String> setCookieHeaders) {
+        Map<String, String> out = new LinkedHashMap<>();
+        if (setCookieHeaders == null) return out;
+        String[] wanted = {"SESSDATA", "bili_jct", "DedeUserID",
+                "DedeUserID__ckMd5", "sid"};
+        for (String header : setCookieHeaders) {
+            if (header == null) continue;
+            String first = header.split(";", 2)[0].trim();
+            int eq = first.indexOf('=');
+            if (eq <= 0) continue;
+            String name = first.substring(0, eq).trim();
+            String value = first.substring(eq + 1).trim();
+            for (String w : wanted) {
+                if (w.equals(name) && !value.isEmpty()
+                        && !"deleted".equals(value))
+                    out.put(name, value);
+            }
+        }
+        return out;
+    }
+
+    public static boolean hasSession(Map<String, String> cookies) {
+        return cookies != null
+                && cookies.getOrDefault("SESSDATA", "").length() > 0
+                && cookies.getOrDefault("bili_jct", "").length() > 0;
+    }
+
+    /** session 只准送 bilibili.com 官方網域（SSRF/外洩防護）。 */
+    public static boolean sessionAllowedHost(String url) {
+        return BilibiliCore.allowedHost(url);
+    }
+
+    /** 組 Cookie 標頭（只在送往 bilibili.com 時呼叫）。 */
+    public static String cookieHeader(Map<String, String> cookies) {
+        if (cookies == null || cookies.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder();
+        for (Map.Entry<String, String> e : cookies.entrySet()) {
+            if (sb.length() > 0) sb.append("; ");
+            sb.append(e.getKey()).append('=').append(e.getValue());
+        }
+        return sb.toString();
+    }
+
+    /** nav 回應是否已登入＋帳號名稱；未登入回 null。 */
+    public static String parseNavUname(JSONObject root) {
+        if (root == null || root.optInt("code", -1) != 0) return null;
+        JSONObject data = root.optJSONObject("data");
+        if (data == null || !data.optBoolean("isLogin", false)) return null;
+        String uname = data.optString("uname", "");
+        return uname.isEmpty() ? "（已登入）" : uname;
+    }
+}
