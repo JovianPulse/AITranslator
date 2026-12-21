@@ -923,10 +923,57 @@ public enum BilibiliCore {
     public static let indexTranslateBaseURL =
         "https://index-translate.bilibili.com/v1"
     public static let indexTranslateModel = "Index-Translate-35B-A3B"
+    // v0.4.5：端點 WAF 對非瀏覽器身分請求可能回 HTTP 412
+    // （空間版已查證）；改帶瀏覽器 UA＋Referer/Origin（與 macOS
+    // v0.1.5 鏡像，UA 用 iPhone Safari）。412 時白話明示並退回
+    // 既有後端，不無限重試（見 TranslationError）。
     public static let indexTranslateUserAgent =
-        "Index-Translate-Client/1.0"
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
+        + "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 "
+        + "Mobile/15E148 Safari/604.1"
+    public static let indexTranslateReferer =
+        "https://index-translate.bilibili.com/"
+    public static let indexTranslateOrigin =
+        "https://index-translate.bilibili.com"
+    public static var indexTranslateHeaders: [String: String] {
+        ["User-Agent": indexTranslateUserAgent,
+         "Referer": indexTranslateReferer,
+         "Origin": indexTranslateOrigin]
+    }
     public static let indexTranslateTemplateName =
-        "Bilibili Index-Translate（免費公開 API，免申請）"
+        "B站 AI 翻譯（Index-Translate，免費免金鑰）"
+    // 粵語書面語殘留標記（繁體台灣目標不得出現）：偵測後加強
+    // prompt 重試一次，仍殘留則明示診斷，不假裝台灣繁體。
+    public static let cantoneseMarkers: [String] = [
+        "嘅", "咗", "喺", "唔係", "唔好", "冇", "佢哋", "我哋",
+        "你哋", "點解", "乜嘢", "咁樣", "嗰個", "呢個", "嚟",
+        "畀", "睇", "瞓", "食咗", "去咗", "係咪", "唔該",
+    ]
+    public static func containsCantonese(_ text: String) -> Bool {
+        cantoneseMarkers.contains { text.contains($0) }
+    }
+    // prompt 語言名一律中文：英文語言名混入 prompt 曾造成
+    // 粵語書面語輸出（空間版已查證）；代碼先映射中文名。
+    public static func promptTargetName(_ targetLang: String) -> String {
+        switch targetLang {
+        case "zh-TW":
+            return "繁體中文（台灣）——嚴禁簡體字、嚴禁簡體中文詞彙"
+                + "（軟體不是软件、影片不是视频、網路不是网络），"
+                + "嚴禁粵語書面語（不要用嘅、咗、喺、唔係等粵語字詞），"
+                + "使用台灣慣用詞彙與標點，每一個漢字都要用繁體字形"
+        case "zh-CN": return "簡體中文"
+        case "ja": return "日文"
+        case "en": return "英文"
+        case "ko": return "韓文"
+        case "es": return "西班牙文"
+        case "fr": return "法文"
+        case "de": return "德文"
+        case "vi": return "越南文"
+        case "th": return "泰文"
+        case "id": return "印尼文"
+        default: return targetLang
+        }
+    }
 
     // 用途分開 prompt：聊天／彈幕、字幕、圖文各自模板。
     public enum IndexPurpose: String {
@@ -938,11 +985,7 @@ public enum BilibiliCore {
     public static func indexPrompt(purpose: IndexPurpose,
                                    targetLang: String,
                                    glossary: String = "") -> String {
-        let target = targetLang == "zh-TW"
-            ? "繁體中文（台灣）——嚴禁簡體字、嚴禁簡體中文詞彙"
-                + "（軟體不是软件、影片不是视频、網路不是网络），"
-                + "使用台灣慣用詞彙與標點，每一個漢字都要用繁體字形"
-            : targetLang
+        let target = promptTargetName(targetLang)
         var prompt: String
         switch purpose {
         case .chat:
@@ -1003,7 +1046,7 @@ public enum BilibiliCore {
         indexPrompt(purpose: .chat, targetLang: targetLang)
     }
     public static let indexTranslateNote =
-        "Bilibili Index-Translate（免費公開 API，文字會送 Bilibili）："
+        "B站 AI 翻譯（Index-Translate，免費公開 API，文字會送 Bilibili）："
         + "免金鑰、非 SLA（無官方限流／條款明示，可能限流／變慢／"
         + "下線；評估單句約 1.3～2.2 秒、本沙盒實測約 7～8 秒，"
         + "併發固定 1），"
@@ -1021,11 +1064,7 @@ public enum BilibiliCore {
     public static func refinePrompt(targetLang: String,
                                     context: String,
                                     glossary: String = "") -> String {
-        let target = targetLang == "zh-TW"
-            ? "繁體中文（台灣）——嚴禁簡體字、嚴禁簡體中文詞彙"
-                + "（軟體不是软件、影片不是视频、網路不是网络），"
-                + "使用台灣慣用詞彙與標點，每一個漢字都要用繁體字形"
-            : targetLang
+        let target = promptTargetName(targetLang)
         var prompt = "你是字幕／彈幕精修翻譯。依前後文、角色名與"
             + "術語表，把編號行精修翻譯為\(target)，只輸出譯文，"
             + "保留行數、順序與行首編號，專有名詞與人名一致，"
@@ -1165,11 +1204,13 @@ public enum BilibiliCore {
     }
     public static var loginBoundaryNote: String {
         "Bilibili 登入邊界：官方開放平台 OAuth 需合作審核，"
-        + "沒有給一般第三方 App 的公開登入；本 App 不實作主站 "
-        + "Cookie 登入、不要求你貼 SESSDATA、不讀播放器 Cookie。"
-        + "搜尋與公開資訊免登入；會員／付費／地區內容以官方播放器"
-        + "如實顯示為準，不繞過。官方 CC／AI 字幕軌匿名多半取得不到"
-        + "（需登入），此時請用" + systemAudioName + "。"
+        + "沒有給一般第三方 App 的公開登入；本 App 提供 QR 掃碼"
+        + "登入（passport 非官方文件端點，隨時可能失效，見設定"
+        + "「Bilibili」區），不要求你貼 SESSDATA、不讀播放器 "
+        + "Cookie，session 只存 Keychain、只送 bilibili.com。"
+        + "搜尋與公開資訊免登入；會員／付費／地區內容只用帳號"
+        + "本身權限，不繞過。官方 CC／AI 字幕軌登入後嘗試取得，"
+        + "仍取得不到時請用" + systemAudioName + "。"
     }
     // 播放器內若導向 Bilibili 登入頁（passport／login），App 攔下
     // 不在播放器裡開登入視窗（登入 session 也解鎖不了官方字幕軌，
@@ -1184,9 +1225,10 @@ public enum BilibiliCore {
         return path.contains("/login") || path.contains("signin")
     }
     public static var loginRedirectPrompt: String {
-        "播放器試圖開啟 Bilibili 登入頁，已攔下不在 App 內登入："
-        + "本 App 不做主站 Cookie 登入（登入也解鎖不了官方字幕軌）。"
-        + "下一步：按「在 Bilibili 開啟」到官方頁面確認會員／地區／"
-        + "付費狀態，或改用" + systemAudioName + "翻譯播放聲音。"
+        "播放器試圖開啟 Bilibili 登入頁，已攔下不在播放器裡登入。"
+        + "下一步：到「設定 → Bilibili」用 QR 掃碼登入後重新載入"
+        + "（官方字幕軌會帶登入嘗試取得），或按「在 Bilibili 開啟」"
+        + "到官方頁面確認會員／地區／付費狀態，或改用"
+        + systemAudioName + "翻譯播放聲音。"
     }
 }

@@ -2,6 +2,8 @@ import SwiftUI
 import WebKit
 import Vision
 import PhotosUI
+import Photos
+import CoreImage
 import UIKit
 
 // 愛翻譯 iOS 原型 v0.4.1 — 繁體中文介面，四入口順序：
@@ -34,6 +36,18 @@ import UIKit
 // 系統音訊骨架（需簽章真機，未驗證），其餘靠官方字幕／聊天翻譯／
 // 麥克風或 Windows 本地版。
 // 未簽章 IPA 無法直接裝真 iPhone，需 Apple Developer 簽章／TestFlight；未真機實測。
+
+// 版號讀 bundle（MARKETING_VERSION），不寫死在設定底部
+// （v0.4.5，與 macOS 鏡像）；設定頁頂部與關於區都顯示。
+var appVersionText: String {
+    let version = Bundle.main.infoDictionary?[
+        "CFBundleShortVersionString"] as? String ?? "0.4.5"
+    let build = Bundle.main.infoDictionary?[
+        "CFBundleVersion"] as? String ?? ""
+    return "愛翻譯（AI 翻譯）iOS v\(version)"
+        + (build.isEmpty ? "" : "（build \(build)）")
+        + "・未簽章版，無法直接裝真 iPhone"
+}
 
 struct ContentView: View {
     @EnvironmentObject var settings: SettingsStore
@@ -199,8 +213,9 @@ final class ChatViewModel: ObservableObject {
         msgsPerMinute = 0
         kind = .bilibili
         status = "Bilibili 彈幕在上方官方播放器內（可用彈幕開關）；"
-            + "App 不另連聊天室，也不實作彈幕發送（需登入，"
-            + "App 不做主站 Cookie 登入）。翻譯字幕見播放器下方區塊，"
+            + "App 不另連聊天室。彈幕／留言發言需先 B站 QR 掃碼"
+            + "登入（設定 → Bilibili），送出前預覽確認。"
+            + "翻譯字幕見播放器下方區塊，"
             + "無官方字幕時用系統音訊字幕（ReplayKit）。"
     }
 
@@ -613,7 +628,9 @@ final class BiliSubtitleViewModel: ObservableObject {
     }
 
     func loadTracks(bvid: String, cid: Int64) {
-        reset(note: "查詢官方 CC／AI 字幕軌中（免登入）…")
+        reset(note: BiliAuthService.shared.isLoggedIn
+            ? "查詢官方 CC／AI 字幕軌中（已 QR 登入，帶登入查詢）…"
+            : "查詢官方 CC／AI 字幕軌中（免登入）…")
         let gen = loadGeneration
         Task {
             do {
@@ -622,10 +639,18 @@ final class BiliSubtitleViewModel: ObservableObject {
                 guard gen == loadGeneration else { return }
                 if found.isEmpty {
                     needsLoginForSubtitles = true
-                    status = "官方字幕軌匿名取得不到（Bilibili 多半需登入"
-                        + "才回傳 CC／AI 字幕軌）。App 不要求貼 SESSDATA、"
-                        + "不讀 Cookie；請用下方「系統音訊字幕（ReplayKit）」"
-                        + "擷取播放聲音辨識翻譯，或在官方播放器內開字幕看原文。"
+                    status = BiliAuthService.shared.isLoggedIn
+                        ? "官方字幕軌取得不到（已 QR 登入仍無軌："
+                            + "可能此影片無官方字幕、會員／地區限制，"
+                            + "只用帳號權限不繞過）。請用下方「系統音訊"
+                            + "字幕（ReplayKit）」擷取播放聲音辨識翻譯，"
+                            + "或在官方播放器內開字幕看原文。"
+                        : "官方字幕軌匿名取得不到（Bilibili 多半需登入"
+                            + "才回傳 CC／AI 字幕軌）。下一步：到「設定 → "
+                            + "Bilibili」QR 掃碼登入後重新載入影片；"
+                            + "App 不要求貼 SESSDATA、不讀播放器 Cookie。"
+                            + "或用下方「系統音訊字幕（ReplayKit）」"
+                            + "擷取播放聲音辨識翻譯。"
                     return
                 }
                 tracks = found
@@ -847,6 +872,8 @@ struct VideoView: View {
     @EnvironmentObject var settings: SettingsStore
     @Environment(\.verticalSizeClass) var verticalSizeClass
     @StateObject private var chat = ChatViewModel()
+    @StateObject private var comments = CommentsViewModel()
+    @State private var engineSwitchStatus: String = ""
     @StateObject private var auth: ChatAuthService
     @State private var link: String = ""
     @State private var embed: String?
@@ -868,6 +895,9 @@ struct VideoView: View {
     @State private var errorText: String?
     @State private var bridge = PlayerBridge()
     @State private var showWizard: String?
+    @State private var showBiliQrLogin: Bool = false
+    @State private var biliSendPreview: Bool = false
+    @ObservedObject private var biliAuth = BiliAuthService.shared
     // 搜尋
     @State private var searchKeyword: String = ""
     @State private var searchResults: [SearchResultItem] = []
@@ -911,6 +941,7 @@ struct VideoView: View {
             .navigationTitle("影片翻譯")
             .onAppear {
                 chat.configure(settings: settings)
+                comments.configure(settings: settings)
                 biliSubs.configure(settings: settings)
                 bridge.onLoginRedirect = {
                     biliInfoText = BilibiliCore.loginRedirectPrompt
@@ -923,6 +954,9 @@ struct VideoView: View {
                      for: .tabBar)
             .statusBarHidden(playerExpanded)
             .task { await playerTimeLoop() }
+            .sheet(isPresented: $showBiliQrLogin) {
+                BiliQrLoginView(auth: biliAuth)
+            }
             .sheet(item: Binding(
                 get: { showWizard.map { WizardPlatform(id: $0) } },
                 set: { showWizard = $0?.id })) { item in
@@ -963,6 +997,7 @@ struct VideoView: View {
                 }
                 playerArea
                 playerControls
+                engineRow
                 if biliLink != nil {
                     biliSection
                 }
@@ -977,6 +1012,7 @@ struct VideoView: View {
                 }
                 chatPanel
                 composeSection
+                commentsSection
                 searchSection
             }
             .padding(.horizontal)
@@ -1019,6 +1055,7 @@ struct VideoView: View {
             if embed != nil {
                 Button(playerExpanded ? "退出全螢幕" : "App 內全螢幕") {
                     playerExpanded.toggle()
+                    // 進入用記住的橫向方向，退出還原直向
                     requestOrientation(landscape: playerExpanded)
                 }
                 .buttonStyle(.bordered)
@@ -1026,6 +1063,20 @@ struct VideoView: View {
                 .accessibilityLabel(playerExpanded
                                     ? "退出 App 內全螢幕"
                                     : "App 內全螢幕（保留翻譯字幕疊加）")
+            }
+            if playerExpanded && embed != nil {
+                // 全螢幕翻面（v0.4.5）：切換橫向兩方向，字幕／
+                // 聊天疊加在 playerArea 內跟著翻、不重疊、
+                // 不重載播放器；方向記住，退出還原直向。
+                Button("翻面") {
+                    settings.fullscreenLandscapeRight.toggle()
+                    requestOrientation(landscape: true)
+                }
+                .buttonStyle(.bordered)
+                .frame(minWidth: 64, minHeight: 44)
+                .accessibilityLabel("翻面：切換全螢幕橫向方向（目前"
+                    + (settings.fullscreenLandscapeRight
+                        ? "向右橫向" : "向左橫向") + "）")
             }
             Spacer()
             Text(settings.subtitleVisible
@@ -1042,6 +1093,7 @@ struct VideoView: View {
             VStack(spacing: 6) {
                 playerArea
                 playerControls
+                engineRow
                 BoundaryNote(text: "橫向 App 內畫面可切字幕開關；按播放器全螢幕（WKWebView 系統全螢幕）由 iOS 接管，App 無法疊加或切換，請退出全螢幕再切。")
             }
             .frame(width: geo.size.width * 0.58)
@@ -1074,9 +1126,51 @@ struct VideoView: View {
         guard let scene = UIApplication.shared.connectedScenes
             .first(where: { $0.activationState == .foregroundActive })
             as? UIWindowScene else { return }
+        // 翻面：指定單一橫向方向（記住的偏好），不是 .landscape
+        // 兩方向任選，否則按翻面可能沒反應
+        let mask: UIInterfaceOrientationMask = landscape
+            ? (settings.fullscreenLandscapeRight
+                ? .landscapeRight : .landscapeLeft)
+            : .portrait
         scene.requestGeometryUpdate(
-            .iOS(interfaceOrientations: landscape
-                 ? .landscape : .portrait)) { _ in }
+            .iOS(interfaceOrientations: mask)) { _ in }
+    }
+
+    // 影片頁播放區引擎顯示＋切換入口（v0.4.5，macOS v0.1.5
+    // 鏡像）：不用進設定才知道現在用哪個引擎；切換即保存驗證，
+    // 失敗就地明示。顯示與實際呼叫一致（effectiveEngineSummary）。
+    private var engineRow: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Text(settings.effectiveEngineSummary)
+                    .font(.footnote).foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Menu("切換翻譯引擎") {
+                    ForEach(BackendType.allCases, id: \.self) { type in
+                        Button(type.label) {
+                            let ok = type == .indexTranslate
+                                ? settings.applyIndexTemplate()
+                                : settings.applyBackend(type)
+                            engineSwitchStatus = ok
+                                ? "已切換並保存："
+                                    + settings.effectiveEngineSummary
+                                : "切換失敗：" + settings.lastSaveError
+                        }
+                    }
+                }
+                .fixedSize()
+                .frame(minHeight: 44)
+            }
+            if !engineSwitchStatus.isEmpty {
+                Text(engineSwitchStatus).font(.caption)
+                    .foregroundColor(.secondary)
+            }
+            if !settings.lastSaveError.isEmpty {
+                Text("⚠️ " + settings.lastSaveError)
+                    .font(.caption).foregroundColor(.red)
+            }
+        }
     }
 
     private var linkRow: some View {
@@ -1206,12 +1300,21 @@ struct VideoView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("🔒 這支內容可能需要 Bilibili 登入／會員")
                         .font(.subheadline).bold()
-                    Text("App 不做主站 Cookie 登入、不要求貼 SESSDATA，"
-                         + "登入也解鎖不了官方字幕軌；播放器若跳登入頁"
-                         + "會被攔下並顯示這裡。下一步：按下方「在 "
+                    Text("不要求貼 SESSDATA、不讀播放器 Cookie；"
+                         + "播放器若跳登入頁會被攔下並顯示這裡。"
+                         + "下一步：B站 QR 掃碼登入後重新載入"
+                         + "（官方字幕軌帶登入嘗試取得，會員／地區／"
+                         + "付費只用帳號權限），或按下方「在 "
                          + "Bilibili 開啟」到官方頁面確認，或用下方"
                          + "系統音訊字幕（ReplayKit）翻譯播放聲音。")
                         .font(.footnote)
+                    Button(biliAuth.isLoggedIn
+                           ? "Bilibili 已登入：帳號／登出"
+                           : "B站 QR 掃碼登入") {
+                        showBiliQrLogin = true
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .frame(minHeight: 44)
                 }
                 .padding(8)
                 .background(Color.orange.opacity(0.12))
@@ -1421,6 +1524,7 @@ struct VideoView: View {
         loadedTwitchChannel = nil
         if case .live(let roomId) = link {
             chat.startBiliDanmaku(roomId: roomId)
+            comments.setSource(.bilibiliUnsupported("直播"))
         } else {
             chat.showBilibili()
         }
@@ -1430,6 +1534,9 @@ struct VideoView: View {
             biliBvid = bvid
             biliAid = aid
             biliPage = page
+            if let aid = aid, aid > 0 {
+                comments.setSource(.bilibili(aid: aid, bvid: bvid))
+            }
             // 播放前先查公開 view API 狀態，確認可播才載入嵌入；
             // 已刪除／編號錯誤等不載官方錯誤頁、字幕管線不啟動。
             embed = nil
@@ -1446,6 +1553,10 @@ struct VideoView: View {
                         biliBvid = info.bvid.isEmpty ? bvid : info.bvid
                         biliAid = info.aid > 0 ? info.aid : aid
                         biliPages = info.pages
+                        if let aidValue = biliAid, aidValue > 0 {
+                            comments.setSource(.bilibili(
+                                aid: aidValue, bvid: biliBvid))
+                        }
                     }
                     biliPage = verdict.selectedPage
                     biliCid = verdict.selectedCid
@@ -1495,8 +1606,10 @@ struct VideoView: View {
                 }
             }
         case .episode(let epId):
+            comments.setSource(.bilibiliUnsupported("番劇"))
             loadBiliSeason(seasonId: nil, episodeId: epId, link: link)
         case .season(let seasonId):
+            comments.setSource(.bilibiliUnsupported("番劇"))
             loadBiliSeason(seasonId: seasonId, episodeId: nil, link: link)
         case .live(let roomId):
             refreshBiliEmbed()
@@ -1706,13 +1819,30 @@ struct VideoView: View {
                 // 登入引導入口（未設定不用去發言框找）；登入後搜尋共用
                 // token 走 Helix 完整搜尋，未登入走免金鑰公開目錄備援。
                 if settings.searchPlatformIdx == 1 {
-                    Button("Twitch 官方登入搜尋（逐步引導 5 步）") {
+                    Text(ChatAuthCore.loginEntryGuidance(
+                        platform: "twitch",
+                        state: ChatAuthCore.loginEntryState(
+                            configured: auth.isConfigured("twitch"),
+                            loggedIn: auth.isLoggedIn("twitch"))))
+                        .font(.caption).foregroundColor(.secondary)
+                    Button(auth.isLoggedIn("twitch")
+                           ? "Twitch 已登入：登入設定／測試連線／登出"
+                           : "Twitch 官方登入搜尋（逐步引導 5 步）") {
                         showWizard = "twitch"
                     }
+                    .buttonStyle(.bordered)
                     .frame(maxWidth: .infinity, minHeight: 44)
                 }
                 if settings.searchPlatformIdx == 2 {
                     BoundaryNote(text: BilibiliCore.loginBoundaryNote)
+                    Button(biliAuth.isLoggedIn
+                           ? "Bilibili 已登入：帳號／登出"
+                           : "B站 QR 掃碼登入") {
+                        showBiliQrLogin = true
+                        searchStatus = "開啟 B站 QR 掃碼登入（搜尋免登入可用；登入用於官方字幕軌與留言／彈幕發言）。"
+                    }
+                    .buttonStyle(.bordered)
+                    .frame(maxWidth: .infinity, minHeight: 44)
                 }
                 ForEach(SearchCore.sortResults(searchResults,
                                                sortIdx: settings.searchSortIdx)) { r in
@@ -1939,6 +2069,152 @@ struct VideoView: View {
         case 2: return 520        // 高
         default: return 300       // 中
         }
+    }
+
+    // ---------- 影片留言區（v0.4.5） ----------
+    // YouTube／Bilibili 公開留言＋翻譯；不擋播放，載入失敗
+    // 只顯示狀態。Twitch／B站直播・番劇明示不適用。
+    private var commentsSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text("影片留言").font(.subheadline).bold()
+                if !comments.totalText.isEmpty {
+                    Text(comments.totalText).font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                Spacer()
+                if comments.isApplicable {
+                    Picker("排序", selection: Binding(
+                        get: { comments.sort },
+                        set: { comments.changeSort($0) })) {
+                        ForEach(CommentSort.allCases, id: \.self) { s in
+                            Text(s.rawValue).tag(s)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .fixedSize()
+                    Button("重新整理") { comments.reload() }
+                        .font(.caption)
+                        .frame(minHeight: 44)
+                }
+            }
+            if comments.isApplicable {
+                HStack(spacing: 8) {
+                    Toggle("顯示譯文（原文＋譯文）",
+                           isOn: $comments.showTranslation)
+                        .fixedSize().font(.caption)
+                    Text(settings.effectiveEngineSummary)
+                        .font(.caption2).foregroundColor(.secondary)
+                        .lineLimit(2)
+                    Spacer()
+                }
+            }
+            Text(comments.status).font(.footnote)
+                .foregroundColor(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if comments.loading && comments.comments.isEmpty {
+                HStack { ProgressView(); Text("留言載入中…")
+                    .font(.footnote) }
+            }
+            ForEach(comments.comments) { comment in
+                commentRow(comment, isReply: false)
+                if comments.expandedReplies.contains(comment.id) {
+                    let replies = comments.repliesById[comment.id]
+                    if let replies = replies {
+                        if replies.isEmpty {
+                            Text("回覆串讀不到或沒有回覆（可能已刪除／"
+                                 + "需登入；不讀 Cookie）。")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                                .padding(.leading, 16)
+                        }
+                        ForEach(replies) { reply in
+                            commentRow(reply, isReply: true)
+                                .padding(.leading, 16)
+                        }
+                        if comments.hasMoreReplies(comment) {
+                            Button("載入更多回覆") {
+                                comments.loadMoreReplies(comment)
+                            }
+                            .font(.caption)
+                            .frame(minHeight: 44)
+                            .padding(.leading, 16)
+                        }
+                    } else {
+                        HStack { ProgressView()
+                            Text("回覆載入中…").font(.caption) }
+                            .padding(.leading, 16)
+                    }
+                }
+            }
+            if comments.hasMore {
+                Button(comments.loading ? "載入中…" : "載入更多留言") {
+                    comments.loadMore()
+                }
+                .buttonStyle(.bordered)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .disabled(comments.loading)
+            }
+            BoundaryNote(text: "留言只讀公開內容（YouTube 自寫最小 Innertube、Bilibili 公開評論介面），不讀 Cookie、不登入；留言關閉／無留言如實明示。翻譯走目前引擎批次快取去重，繁中不重翻、簡體本地轉繁，無後端只顯示原文。")
+        }
+        .padding(10)
+        .background(Color.secondary.opacity(0.06))
+        .cornerRadius(12)
+    }
+
+    private func commentRow(_ comment: VideoComment,
+                            isReply: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
+                if comment.pinned {
+                    Text("置頂").font(.caption2).bold()
+                        .padding(.horizontal, 5).padding(.vertical, 1)
+                        .background(Color.orange.opacity(0.25))
+                        .cornerRadius(4)
+                }
+                Text(comment.author).font(.caption).bold()
+                if !comment.timeText.isEmpty {
+                    Text(comment.timeText).font(.caption2)
+                        .foregroundColor(.secondary)
+                }
+                if !comment.likeText.isEmpty {
+                    Text("👍 \(comment.likeText)").font(.caption2)
+                        .foregroundColor(.secondary)
+                }
+                Spacer()
+            }
+            let translatedText = comments.translated[comment.text]
+            if comments.showTranslation,
+               let translatedText = translatedText,
+               translatedText != comment.text {
+                Text(translatedText).font(.subheadline)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(comment.text).font(.caption)
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text(comment.text).font(.subheadline)
+                    .fixedSize(horizontal: false, vertical: true)
+                if comments.showTranslation && translatedText == nil
+                    && comments.isApplicable {
+                    Text("翻譯中…").font(.caption2)
+                        .foregroundColor(.secondary)
+                }
+            }
+            if !isReply && comment.replyCount > 0 {
+                Button(comments.expandedReplies.contains(comment.id)
+                       ? "收起回覆"
+                       : "展開回覆（\(comment.replyCount)）") {
+                    comments.toggleReplies(comment)
+                }
+                .font(.caption)
+                .frame(minHeight: 44)
+            }
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.secondary.opacity(0.08))
+        .cornerRadius(10)
     }
 
     private var chatPanel: some View {
@@ -2238,15 +2514,58 @@ struct VideoView: View {
                             }
                             composeStatus = "已複製草稿並開啟官方頁面，貼上送出（App 不自動送出）。"
                         }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.bordered)
                         .frame(minHeight: 44)
+                    }
+                    // 登入後發言：預覽確認才送出（留言／彈幕）
+                    Button(biliLink?.isLive == true
+                           ? "預覽並送出彈幕（需 QR 登入）"
+                           : "預覽並送出留言（需 QR 登入）") {
+                        if biliAuth.isLoggedIn {
+                            biliSendPreview = true
+                        } else {
+                            composeStatus = "尚未 B站 QR 掃碼登入：先掃碼登入才能在 App 內送出，或複製草稿到官方頁面。"
+                            showBiliQrLogin = true
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .confirmationDialog(
+                        "送出預覽確認",
+                        isPresented: $biliSendPreview,
+                        titleVisibility: .visible) {
+                        Button("確認送出") { sendBiliDraft() }
+                        Button("取消", role: .cancel) {}
+                    } message: {
+                        Text("將以你的 Bilibili 帳號送出"
+                             + (biliLink?.isLive == true ? "彈幕" : "留言")
+                             + "：「\(biliDraft)」")
                     }
                 }
                 if !composeStatus.isEmpty {
                     Text(composeStatus).font(.footnote)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                BoundaryNote(text: "發言邊界：Bilibili 彈幕發送需登入，本 App 不實作主站 Cookie 登入、不要求貼 SESSDATA、不讀播放器 Cookie，也不自動送出。語氣提示在 Index 範本保證套用，其他後端為一般翻譯。")
+                BoundaryNote(text: "發言邊界：Bilibili 留言／彈幕發送需 B站 QR 掃碼登入（passport 非官方文件端點），送出前一定預覽確認、不自動送出；不要求貼 SESSDATA、不讀播放器 Cookie。未登入可複製草稿到官方頁面。語氣提示在 Index 範本保證套用，其他後端為一般翻譯。")
+                HStack(spacing: 8) {
+                    Button(biliAuth.isLoggedIn
+                           ? "Bilibili 已登入：帳號／登出"
+                           : "B站 QR 掃碼登入") {
+                        showBiliQrLogin = true
+                    }
+                    .buttonStyle(.bordered)
+                    .frame(minHeight: 44)
+                    Button("在 Bilibili 開啟（官方頁面）") {
+                        if let url = URL(string:
+                            biliLink?.canonicalURL
+                                ?? "https://www.bilibili.com/") {
+                            UIApplication.shared.open(url)
+                        }
+                        composeStatus = "已開啟 Bilibili 官方頁面。"
+                    }
+                    .buttonStyle(.bordered)
+                    .frame(minHeight: 44)
+                }
             } else if chat.kind == .replay {
                 BoundaryNote(text: "發言：聊天重播不能發言（直播已結束），只能看重播訊息與翻譯。")
             } else if chat.kind == .none {
@@ -2285,27 +2604,59 @@ struct VideoView: View {
                 }
                 .font(.subheadline)
                 if let platform = sendPlatform {
+                    // 登入入口盤點（v0.4.5）：每顆按鈕按下都有
+                    // 可見結果（開引導／授權），狀態白話顯示，
+                    // 不留死按鈕；觸控 ≥44pt。
+                    Text(ChatAuthCore.loginEntryGuidance(
+                        platform: platform,
+                        state: ChatAuthCore.loginEntryState(
+                            configured: auth.isConfigured(platform),
+                            loggedIn: auth.isLoggedIn(platform))))
+                        .font(.caption).foregroundColor(.secondary)
                     if !auth.isConfigured(platform) {
                         Button("進階：設定登入直接發言（\(platform == "google" ? "Google／YouTube" : "Twitch") 逐步引導）") {
                             showWizard = platform
                         }
-                        .font(.caption)
+                        .buttonStyle(.bordered)
+                        .frame(minHeight: 44)
                     } else if !auth.isLoggedIn(platform) {
                         Button("登入\(platform == "google" ? " Google／YouTube" : " Twitch") 發言（逐步引導）") {
                             showWizard = platform
                         }
-                        .font(.caption)
+                        .buttonStyle(.bordered)
+                        .frame(minHeight: 44)
                     } else {
-                        Button("登入設定／測試連線（\(platform == "google" ? "Google" : "Twitch")）") {
-                            showWizard = platform
+                        HStack(spacing: 8) {
+                            Button("登入設定／測試連線（\(platform == "google" ? "Google" : "Twitch")）") {
+                                showWizard = platform
+                            }
+                            .buttonStyle(.bordered)
+                            .frame(minHeight: 44)
+                            Button("登出") {
+                                auth.logout(platform)
+                                composeStatus = auth.statusText
+                            }
+                            .buttonStyle(.bordered)
+                            .frame(minHeight: 44)
                         }
-                        .font(.caption)
                     }
                 } else {
-                    Button("進階：設定登入直接發言（Google／Twitch 逐步引導）") {
-                        showWizard = "google"
+                    Text("登入直接發言是進階選項：先選平台開逐步引導"
+                         + "（未設定 Client ID 時按了會先引導設定，"
+                         + "不會沒反應）。")
+                        .font(.caption).foregroundColor(.secondary)
+                    HStack(spacing: 8) {
+                        Button("設定 Google／YouTube 登入發言") {
+                            showWizard = "google"
+                        }
+                        .buttonStyle(.bordered)
+                        .frame(minHeight: 44)
+                        Button("設定 Twitch 登入發言") {
+                            showWizard = "twitch"
+                        }
+                        .buttonStyle(.bordered)
+                        .frame(minHeight: 44)
                     }
-                    .font(.caption)
                 }
                 if !composeStatus.isEmpty {
                     Text(composeStatus).font(.footnote)
@@ -2443,6 +2794,41 @@ struct VideoView: View {
         }
     }
 
+    private func sendBiliDraft() {
+        let draft = biliDraft
+        guard !draft.isEmpty else { return }
+        composeBusy = true
+        composeStatus = "送出中…"
+        Task {
+            do {
+                let result: String
+                if let link = biliLink, case .live(let roomId) = link {
+                    result = try await BilibiliService.shared
+                        .postDanmaku(roomId: roomId, message: draft)
+                } else if let aid = biliAid, aid > 0 {
+                    result = try await BilibiliService.shared
+                        .postComment(aid: aid, message: draft)
+                    comments.reload()
+                } else {
+                    throw TranslationError.network(
+                        "還不知道這支影片的 aid，無法發留言；"
+                        + "等影片資訊載入後再試，或複製草稿到官方頁面。")
+                }
+                await MainActor.run {
+                    composeBusy = false
+                    composeStatus = result
+                }
+            } catch {
+                await MainActor.run {
+                    composeBusy = false
+                    composeStatus = (error as? LocalizedError)?
+                        .errorDescription
+                        ?? error.localizedDescription
+                }
+            }
+        }
+    }
+
     private func makeBiliDraft() {
         let text = composeText.trimmingCharacters(in: .whitespaces)
         if text.isEmpty {
@@ -2531,15 +2917,18 @@ struct VideoView: View {
             loadedTwitchChannel = nil
             embed = embedHTML(youtubeId: id, twitchChannel: nil)
             chat.startYouTube(videoId: id)
+            comments.setSource(.youtube(videoId: id))
         } else if let ch = LiveChatCore.twitchChannel(trimmed) {
             loadedYtId = nil
             loadedTwitchChannel = ch
             embed = embedHTML(youtubeId: nil, twitchChannel: ch)
             chat.startTwitch(channel: ch)
+            comments.setSource(.twitch)
         } else {
             embed = nil
             loadedYtId = nil
             loadedTwitchChannel = nil
+            comments.setSource(.none)
             errorText = "看不懂這個連結：目前支援 YouTube（watch／live／shorts／youtu.be，含分享格式）、Twitch 頻道，以及 Bilibili（BV／av／b23 短連結／多 P／番劇 ep・ss／直播房間，含分享文字）。"
         }
     }
@@ -2594,6 +2983,7 @@ struct ChatAuthWizardView: View {
     @State private var resultText: String = ""
     @State private var busy: Bool = false
     @State private var copiedLabel: String = ""
+    @State private var loginTask: Task<Void, Never>?
 
     private var steps: [ChatAuthCore.WizardStep] {
         ChatAuthCore.wizardSteps(platform: platform)
@@ -2663,6 +3053,22 @@ struct ChatAuthWizardView: View {
                              ? "目前狀態：已登入。按測試連線確認有效。"
                              : "目前狀態：尚未登入。")
                             .font(.subheadline)
+                        if !auth.isConfigured(platform) {
+                            Text("⚠️ 尚未設定 Client ID：現在按登入"
+                                 + "只會顯示需先設定的說明，不會開啟"
+                                 + "授權。請先回填 Client ID 那一步。")
+                                .font(.footnote).foregroundColor(.orange)
+                            Button("回到填 Client ID 那一步") {
+                                if let idx = steps.firstIndex(
+                                    where: { $0.input == 1
+                                        || $0.input == 2 }) {
+                                    stepIdx = idx
+                                    refreshStep()
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                        }
                         Button(platform == "google"
                                ? "登入 Google／YouTube" : "登入 Twitch") {
                             login()
@@ -2674,6 +3080,16 @@ struct ChatAuthWizardView: View {
                             .buttonStyle(.bordered)
                             .frame(maxWidth: .infinity)
                             .disabled(busy)
+                        if auth.isLoggedIn(platform) {
+                            Button("登出（清除保存的登入 token）") {
+                                auth.logout(platform)
+                                resultText = auth.statusText
+                                doneChecked = false
+                            }
+                            .buttonStyle(.bordered)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .disabled(busy)
+                        }
                         if !resultText.isEmpty {
                             Text(resultText).font(.footnote)
                         }
@@ -2681,6 +3097,12 @@ struct ChatAuthWizardView: View {
                     Toggle(isLast ? "我完成了（登入並測試成功）"
                                   : "我完成了這一步",
                            isOn: $doneChecked)
+                    if !doneChecked {
+                        Text("勾選上方「我完成了這一步」後，"
+                             + "「下一步」才會啟用（中途可關閉，"
+                             + "下次接續進度）。")
+                            .font(.caption).foregroundColor(.secondary)
+                    }
                     HStack {
                         Button("上一步") {
                             if stepIdx > 0 { stepIdx -= 1; refreshStep() }
@@ -2708,6 +3130,11 @@ struct ChatAuthWizardView: View {
             .navigationTitle("設定登入發言")
             .navigationBarTitleDisplayMode(.inline)
             .onAppear { initialStep() }
+            .onDisappear {
+                // 關閉精靈取消 Twitch 裝置碼等待，避免背景
+                // 繼續輪詢、之後默默登入成功卻無畫面回饋
+                loginTask?.cancel()
+            }
         }
     }
 
@@ -2765,8 +3192,15 @@ struct ChatAuthWizardView: View {
 
     private func login() {
         busy = true
-        resultText = "開啟授權中…"
-        Task {
+        resultText = auth.isConfigured(platform)
+            ? "開啟授權中…"
+            : "尚未設定 Client ID：請先回填 Client ID 那一步，"
+                + "或關閉精靈改用免登入複製貼上發言。"
+        guard auth.isConfigured(platform) else {
+            busy = false
+            return
+        }
+        loginTask = Task {
             do {
                 if platform == "google" {
                     try await auth.googleLogin()
@@ -2788,6 +3222,12 @@ struct ChatAuthWizardView: View {
                         busy = false
                         resultText = "✓ Twitch 登入成功。按「測試連線」確認。"
                     }
+                }
+            } catch is CancellationError {
+                await MainActor.run {
+                    busy = false
+                    resultText = "已取消登入等待，尚未登入。"
+                        + "想登入再按一次。"
                 }
             } catch {
                 await MainActor.run {
@@ -3201,28 +3641,150 @@ struct SettingsView: View {
     @State private var wizardPlatform: String?
     @State private var indexTestStatus: String = ""
     @State private var indexTesting: Bool = false
+    @State private var advancedExpanded: Bool = false
+    @State private var fetchedModels: [String] = []
+    @State private var loginStatus: String = ""
+    @State private var loginBusy: Bool = false
+    @StateObject private var selfTest = SelfTestRunner()
+    @ObservedObject private var biliAuth = BiliAuthService.shared
+    @State private var showBiliQrLogin: Bool = false
     @StateObject private var authHolder = AuthHolder()
 
     final class AuthHolder: ObservableObject {
         var auth: ChatAuthService?
     }
 
+    private func ensureAuth() -> ChatAuthService {
+        if let auth = authHolder.auth { return auth }
+        let auth = ChatAuthService(settings: settings)
+        authHolder.auth = auth
+        return auth
+    }
+
     var body: some View {
         NavigationStack {
             Form {
                 Section("① 語音轉文字（辨識）") {
+                    Text(appVersionText).font(.footnote)
+                        .foregroundColor(.secondary)
                     BoundaryNote(text: PipelineCopy.recognitionStep)
+                    // 一鍵本地模型自我測試（v0.4.5）：合成已知答案
+                    // 測試音→辨識對照→目前引擎翻繁中，逐步判定；
+                    // 不需麥克風、可取消，翻譯未設定不誤判。
+                    Button(selfTest.running
+                           ? "自我測試進行中…"
+                           : "一鍵自我測試（辨識＋翻譯）") {
+                        selfTest.run(settings: settings)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .disabled(selfTest.running)
+                    if selfTest.running {
+                        Button("取消自我測試") { selfTest.cancel() }
+                            .buttonStyle(.bordered)
+                            .frame(minHeight: 44)
+                    }
+                    ForEach(Array(selfTest.stepLines.enumerated()),
+                            id: \.offset) { _, line in
+                        Text(line).font(.footnote)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let verdict = selfTest.verdict {
+                        Text("自我測試判定：\(verdict.label)")
+                            .font(.subheadline).bold()
+                    }
+                    BoundaryNote(text: "自我測試用系統語音合成日文／中文已知答案句（不內建音檔、不需麥克風、不錄音），走 Apple Speech 辨識後再用目前翻譯引擎翻繁中；未就緒／未授權會明示引導，翻譯未設定只判定辨識、不算失敗。")
                     BoundaryNote(text: PipelineCopy.ocrNote)
                     BoundaryNote(text: PipelineCopy.textOnlyPathsNote)
                 }
                 Section("② 文字翻譯（翻譯後端）") {
+                    // 目前有效引擎常駐顯示（與實際呼叫一致）
+                    Text(settings.effectiveEngineSummary)
+                        .font(.subheadline).bold()
+                        .fixedSize(horizontal: false, vertical: true)
+                    if !settings.lastSaveError.isEmpty {
+                        Text("⚠️ " + settings.lastSaveError)
+                            .font(.footnote).foregroundColor(.red)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     BoundaryNote(text: PipelineCopy.translationDownloadNote(settings.backendType))
-                    Picker("後端", selection: $settings.backendType) {
+                    // B站 AI 翻譯卡片常駐可見（非預設）：啟用／停用
+                    // 讀回驗證，失敗明示、不假裝已套用。
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(BilibiliCore.indexTranslateTemplateName)
+                            .font(.headline)
+                        Text("免申請、免金鑰、不需下載模型；要翻譯的文字／圖片會送到 Bilibili 伺服器，請勿送敏感內容。非 SLA，可能限流／變慢／下線（412 白話退回）；失敗自動退回既有後端。不是預設，需你主動啟用；不改 ① 語音辨識。")
+                            .font(.footnote).foregroundColor(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        HStack(spacing: 8) {
+                            if settings.backendType == .indexTranslate {
+                                Text("狀態：已啟用").font(.footnote)
+                                    .foregroundColor(.green)
+                                Button("停用") {
+                                    let ok = settings.disableIndexTemplate()
+                                    indexTestStatus = ok
+                                        ? "已停用 B站 AI 翻譯。"
+                                            + settings.effectiveEngineSummary
+                                        : "停用失敗："
+                                            + settings.lastSaveError
+                                }
+                                .buttonStyle(.bordered)
+                                .frame(minHeight: 44)
+                            } else {
+                                Text("狀態：未啟用").font(.footnote)
+                                    .foregroundColor(.secondary)
+                                Button("啟用 B站 AI 翻譯") {
+                                    let ok = settings.applyIndexTemplate()
+                                    indexTestStatus = ok
+                                        ? "已啟用並保存："
+                                            + settings.effectiveEngineSummary
+                                            + "。文字／圖片會送 Bilibili，失敗退回既有後端。"
+                                        : "啟用失敗："
+                                            + settings.lastSaveError
+                                            + "目前仍是舊引擎。"
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .frame(minHeight: 44)
+                            }
+                        }
+                        if settings.backendType == .indexTranslate {
+                            BoundaryNote(text: BilibiliCore.indexTranslateNote)
+                            BoundaryNote(text: "退回用的既有後端就是下方進階設定裡的 OpenAI 相容端點／模型或 Windows 本地版位址（有填才退回，啟用不會覆寫它們）。")
+                        }
+                    }
+                    .padding(10)
+                    .background(Color.accentColor.opacity(0.08))
+                    .cornerRadius(10)
+                    Picker("翻譯引擎", selection: Binding(
+                        get: { settings.backendType },
+                        set: { type in
+                            let ok = settings.applyBackend(type)
+                            indexTestStatus = ok
+                                ? "已切換並保存："
+                                    + settings.effectiveEngineSummary
+                                : "切換失敗：" + settings.lastSaveError
+                        })) {
                         ForEach(BackendType.allCases, id: \.self) { type in
                             Text(type.label).tag(type)
                         }
                     }
-                    if settings.backendType == .openAICompatible {
+                    // 供應商範本：套用後讀回驗證，失敗明示
+                    Menu("套用雲端供應商範本（預填端點）") {
+                        ForEach(CloudProviderPreset.all) { preset in
+                            Button("\(preset.name) — \(preset.note)") {
+                                let ok = settings.applyProviderPreset(preset)
+                                advancedExpanded = true
+                                indexTestStatus = ok
+                                    ? "已套用 \(preset.name) 範本並保存：端點 \(preset.endpoint)。\(preset.note)；請再填模型名稱（可用下方模型清單測試取得）。"
+                                    : "範本套用失敗："
+                                        + settings.lastSaveError
+                            }
+                        }
+                    }
+                    .frame(minHeight: 44)
+                    // 進階設定收合：自訂端點／模型／金鑰
+                    DisclosureGroup("進階設定（自訂端點／模型／金鑰）",
+                                    isExpanded: $advancedExpanded) {
                         TextField("端點（例 https://api.openai.com/v1）",
                                   text: $settings.endpoint)
                             .autocorrectionDisabled()
@@ -3233,9 +3795,9 @@ struct SettingsView: View {
                             .textInputAutocapitalization(.never)
                         SecureField("API 金鑰（\(maskedSecret(settings.apiKey))）",
                                     text: $settings.apiKey)
-                        BoundaryNote(text: "金鑰只存裝置 Keychain、遮罩顯示，不進 repo。雲端翻譯只翻文字、不需下載模型；雲端服務會收到要翻譯的文字，可能依用量收費。")
-                    }
-                    if settings.backendType == .windowsLocal {
+                        Text("金鑰狀態：" + maskedSecret(settings.apiKey)
+                             + "（只存 Keychain、遮罩顯示）")
+                            .font(.footnote)
                         TextField("Windows 本地版位址（例 http://192.168.1.10:8772）",
                                   text: $settings.windowsURL)
                             .autocorrectionDisabled()
@@ -3243,43 +3805,51 @@ struct SettingsView: View {
                             .keyboardType(.URL)
                         SecureField("區網 token（\(maskedSecret(settings.lanToken))）",
                                     text: $settings.lanToken)
-                        BoundaryNote(text: "電腦以 --lan 啟動 Windows 本地版，填主控台顯示的區網位址與 token（token 存 Keychain）。手機與電腦需同一個 Wi-Fi。")
-                    }
-                    // 一鍵範本（正式支援、非預設）：只設定翻譯端點
-                    // 與模型，不改 STT／OCR 本機辨識，不要求假金鑰。
-                    Button(settings.backendType == .indexTranslate
-                           ? "已套用：\(BilibiliCore.indexTranslateTemplateName)"
-                           : "一鍵套用：\(BilibiliCore.indexTranslateTemplateName)") {
-                        settings.backendType = .indexTranslate
-                    }
-                    .disabled(settings.backendType == .indexTranslate)
-                    BoundaryNote(text: settings.backendType == .indexTranslate
-                        ? "免金鑰公開端點狀態：已套用。端點 \(BilibiliCore.indexTranslateBaseURL)・雲端模型 \(BilibiliCore.indexTranslateModel)，不需申請、不填金鑰、不需下載模型。用途：聊天／彈幕、字幕、OCR 圖文視覺翻譯（文字／圖片送 Bilibili）；不改 ① 語音辨識（STT）。"
-                        : "免金鑰公開端點狀態：未套用（不自動預設）。一鍵只設定 ② 文字翻譯的雲端端點與模型名稱，不需下載模型、不改 ① 語音辨識（STT）。")
-                    if settings.backendType == .indexTranslate {
-                        BoundaryNote(text: BilibiliCore.indexTranslateNote)
-                        BoundaryNote(text: "退回用的既有後端就是上方 OpenAI 相容端點／模型或 Windows 本地版位址（有填才退回，一鍵套用不會覆寫它們）。")
-                        HStack(spacing: 8) {
-                            Button("連線測試：文字") {
-                                runIndexTest(image: false)
+                        Text("區網 token 狀態："
+                             + maskedSecret(settings.lanToken))
+                            .font(.footnote)
+                        if !fetchedModels.isEmpty {
+                            Picker("從模型清單選模型",
+                                   selection: $settings.model) {
+                                ForEach(fetchedModels, id: \.self) { name in
+                                    Text(name).tag(name)
+                                }
                             }
-                            .buttonStyle(.bordered)
-                            .disabled(indexTesting)
+                        }
+                        BoundaryNote(text: "雲端翻譯只翻文字、不需下載模型；雲端服務會收到要翻譯的文字，可能依用量收費。Windows 本地版需電腦以 --lan 啟動、手機與電腦同一個 Wi-Fi。")
+                    }
+                    // 連線分項測試：文字／模型清單／圖文分開測，
+                    // 非 Index 後端也測；未設定明示不誤判。
+                    HStack(spacing: 8) {
+                        Button("連線測試：文字") {
+                            runConnectionTest(kind: .text)
+                        }
+                        .buttonStyle(.bordered)
+                        .frame(minHeight: 44)
+                        .disabled(indexTesting)
+                        Button("連線測試：模型清單") {
+                            runConnectionTest(kind: .models)
+                        }
+                        .buttonStyle(.bordered)
+                        .frame(minHeight: 44)
+                        .disabled(indexTesting)
+                        if settings.backendType == .indexTranslate {
                             Button("連線測試：圖文") {
-                                runIndexTest(image: true)
+                                runConnectionTest(kind: .image)
                             }
                             .buttonStyle(.bordered)
+                            .frame(minHeight: 44)
                             .disabled(indexTesting)
-                            if indexTesting { ProgressView() }
                         }
-                        if !indexTestStatus.isEmpty {
-                            Text(indexTestStatus).font(.footnote)
-                                .frame(maxWidth: .infinity,
-                                       alignment: .leading)
-                        }
+                        if indexTesting { ProgressView() }
+                    }
+                    if !indexTestStatus.isEmpty {
+                        Text(indexTestStatus).font(.footnote)
+                            .frame(maxWidth: .infinity,
+                                   alignment: .leading)
                     }
                     BoundaryNote(text: settings.backendDescription)
-                    BoundaryNote(text: "可選範本（非預設）：Bilibili Index-Translate 免費公開 API，選它免填金鑰。iOS 版不能直接連 Muse：Muse 沒有給 App 用的公開 API，翻譯必須用上面的後端。")
+                    BoundaryNote(text: "iOS 版不能直接連 Muse：Muse 沒有給 App 用的公開 API，翻譯必須用上面的後端。")
                 }
                 Section("語言與聊天翻譯") {
                     LanguagePicker(title: "目標語言", code: $settings.targetLang)
@@ -3308,19 +3878,68 @@ struct SettingsView: View {
                     }
                     BoundaryNote(text: "推薦預設：已是目標語言只顯示原文、其他語系才翻（簡體自動轉繁體）；純表情／連結／數字／刷屏不送翻譯並合併 ×N；熱門台抽樣並顯示丟棄數；Super Chat／會員／置頂／版主優先永遠翻譯。")
                 }
-                Section("發言三條路") {
+                Section("發言三條路與登入") {
                     BoundaryNote(text: "發言有三條路：①免登入複製貼上（影片頁發言框「複製譯文／複製並開啟官方 App」，不用設定，未設定時這是主要方式）②自建 Client ID 登入直接發言（進階，逐步引導，App 不內建共用 ID，token 存 Keychain）③在官方 App／瀏覽器插件頁面直接發言。讀聊天不用登入。")
-                    Text("Google／YouTube：\(settings.googleClientId.isEmpty ? "未填 Client ID，不能登入發言" : "已填 Client ID（\(ChatAuthCore.mask(settings.googleClientId))）")")
-                        .font(.footnote)
-                    Text("Twitch：\(settings.twitchClientId.isEmpty ? "未填 Client ID，不能登入發言" : "已填 Client ID（\(ChatAuthCore.mask(settings.twitchClientId))）")")
-                        .font(.footnote)
-                    Button("逐步引導設定 Google／YouTube 登入發言") {
-                        wizardPlatform = "google"
+                    // 登入入口盤點（v0.4.5）：狀態＋登入／登出／
+                    // 測試都在這裡；未設定按登入開引導並白話說明，
+                    // 不留死按鈕。
+                    ForEach(["google", "twitch"], id: \.self) { platform in
+                        let auth = ensureAuth()
+                        let name = platform == "google"
+                            ? "Google／YouTube" : "Twitch"
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("\(name)：\(auth.isConfigured(platform) ? "已填 Client ID（\(ChatAuthCore.mask(platform == "google" ? settings.googleClientId : settings.twitchClientId))）" : "未填 Client ID")・\(auth.tokenState(platform))")
+                                .font(.footnote)
+                            Text(ChatAuthCore.loginEntryGuidance(
+                                platform: platform,
+                                state: ChatAuthCore.loginEntryState(
+                                    configured: auth.isConfigured(platform),
+                                    loggedIn: auth.isLoggedIn(platform))))
+                                .font(.caption).foregroundColor(.secondary)
+                            HStack(spacing: 8) {
+                                if auth.isLoggedIn(platform) {
+                                    Button("測試連線") {
+                                        testLogin(platform)
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .frame(minHeight: 44)
+                                    .disabled(loginBusy)
+                                    Button("登出 \(name)") {
+                                        auth.logout(platform)
+                                        loginStatus = auth.statusText
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .frame(minHeight: 44)
+                                } else {
+                                    Button("登入 \(name)") {
+                                        loginFromSettings(platform)
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .frame(minHeight: 44)
+                                    .disabled(loginBusy)
+                                }
+                                Button("逐步引導") {
+                                    wizardPlatform = platform
+                                }
+                                .buttonStyle(.bordered)
+                                .frame(minHeight: 44)
+                            }
+                        }
                     }
-                    Button("逐步引導設定 Twitch 登入發言") {
-                        wizardPlatform = "twitch"
+                    if loginBusy { ProgressView() }
+                    if !loginStatus.isEmpty {
+                        Text(loginStatus).font(.footnote)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                    BoundaryNote(text: ChatAuthCore.googleClientTypeNote + "Twitch 用裝置代碼登入。登入與測試連線在引導最後一步。")
+                    BoundaryNote(text: "Bilibili 登入：QR 掃碼登入（passport 非官方文件端點，隨時可能失效）。session 只存 Keychain、只送 bilibili.com；不要求貼 SESSDATA。搜尋與公開留言免登入。")
+                    Button(biliAuth.isLoggedIn
+                           ? "Bilibili 已登入：帳號／登出"
+                           : "B站 QR 掃碼登入") {
+                        showBiliQrLogin = true
+                    }
+                    .buttonStyle(.bordered)
+                    .frame(minHeight: 44)
+                    BoundaryNote(text: ChatAuthCore.googleClientTypeNote + "Twitch 用裝置代碼登入。登入與測試連線也在引導最後一步。")
                 }
                 Section("搜尋進階設定（官方 API 金鑰備援）") {
                     SecureField("YouTube Data API 金鑰（\(maskedSecret(settings.ytApiKey))）",
@@ -3336,6 +3955,40 @@ struct SettingsView: View {
                     BoundaryNote(text: "橫向使用 App 內畫面時，聊天疊加在播放器右上（避開底部官方字幕與控制列），透明度與字體在影片頁聊天面板「疊加」選單調整。WKWebView 系統全螢幕（播放器全螢幕按鈕）由 iOS 接管畫面，App 無法在上面疊加介面；要看疊加請橫向使用 App 內畫面，不要按播放器全螢幕。")
                 }
                 Section("Bilibili") {
+                    // QR 掃碼登入入口（v0.4.5）：按下即時回饋，
+                    // 帳號顯示／登出；session 只存 Keychain。
+                    Text(biliAuth.isLoggedIn
+                         ? (biliAuth.accountName.isEmpty
+                            ? "Bilibili：已登入"
+                            : "Bilibili：已登入（\(biliAuth.accountName)）")
+                         : "Bilibili：未登入（搜尋／播放／公開留言免登入）")
+                        .font(.footnote)
+                    if biliAuth.isLoggedIn {
+                        HStack(spacing: 8) {
+                            Button("帳號／重新掃碼") {
+                                showBiliQrLogin = true
+                            }
+                            .buttonStyle(.bordered)
+                            .frame(minHeight: 44)
+                            Button("登出 Bilibili") {
+                                biliAuth.logout()
+                                loginStatus = biliAuth.statusText
+                            }
+                            .buttonStyle(.bordered)
+                            .frame(minHeight: 44)
+                        }
+                    } else {
+                        Button("B站 QR 掃碼登入") {
+                            showBiliQrLogin = true
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    if !biliAuth.statusText.isEmpty {
+                        Text(biliAuth.statusText).font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    BoundaryNote(text: BiliAuthCore.riskNote)
                     Toggle("彈幕顯示（官方播放器）",
                            isOn: $settings.biliDanmaku)
                     Toggle("雙軌精修字幕／聊天（Index 精修軌）",
@@ -3345,7 +3998,7 @@ struct SettingsView: View {
                     BoundaryNote(text: BilibiliCore.loginBoundaryNote)
                 }
                 Section("邊界與版本") {
-                    BoundaryNote(text: "愛翻譯 iOS 原型 v0.4.4（問題盤點修正：App 內全螢幕保留翻譯字幕／聊天疊加、旋轉與展開不重載播放器、Bilibili 登入導向攔截＋登入提示卡、翻譯延遲診斷、舊譯文不覆蓋新句。沿用 v0.4.3 修正 Bilibili 播放錯誤與幻覺字幕：播放前以公開 view API 查狀態，已刪除／編號錯誤／地區／登入限制白話明示＋下一步＋「在 Bilibili 開啟」備援，不載官方錯誤頁；嵌入帶 aid＋bvid＋該分 P cid＋page；無聲／音量過低不送辨識、低信心重複幻覺丟棄。沿用 v0.4.2 修正雲端翻譯下載提示：分清 ① 語音轉文字（Apple Speech，系統語音辨識資產不是翻譯模型）與 ② 文字翻譯（雲端翻譯不需下載模型）；Vision OCR 免下載；官方字幕／聊天／彈幕／搜尋／純文字不被辨識提示擋住。沿用 v0.4.1 雙軌精修／搜尋翻譯／彈幕草稿、v0.4.0 Bilibili／Index-Translate 範本（新增 Bilibili 影片／直播／番劇搜尋與官方播放器、彈幕開關、官方字幕軌翻譯同步、可選 Index-Translate 免費公開翻譯範本（非預設）。沿用 v0.3.0 ReplayKit 系統音訊骨架（真機廣播需簽章＋iPhone，未驗證）、v0.2.2 Twitch 搜尋兩層、v0.2.1 字幕開關／頁面順序、v0.2.0 聊天重播三狀態、發言三條路、免金鑰搜尋、聊天疊加）。未簽章版無法直接裝真 iPhone。")
+                    BoundaryNote(text: appVersionText + "（v0.4.5：雲端翻譯設定一致性修正（B站 AI 翻譯卡片常駐啟用／停用＋讀回驗證、瀏覽器身分標頭與 412 白話退回、全中文 prompt＋簡體／粵語把關、供應商範本／模型清單／連線分項測試、影片頁引擎切換、版號讀 bundle）、一鍵本地模型自我測試、全螢幕翻面、影片留言讀取＋翻譯（YouTube／Bilibili）、登入入口全面盤點（未設定開引導、登入／登出／測試可見回饋、B站登入未實作明示＋官方開啟）。沿用 v0.4.4 問題盤點修正：App 內全螢幕保留翻譯字幕／聊天疊加、旋轉與展開不重載播放器、Bilibili 登入導向攔截＋登入提示卡、翻譯延遲診斷、舊譯文不覆蓋新句。沿用 v0.4.3 修正 Bilibili 播放錯誤與幻覺字幕：播放前以公開 view API 查狀態，已刪除／編號錯誤／地區／登入限制白話明示＋下一步＋「在 Bilibili 開啟」備援，不載官方錯誤頁；嵌入帶 aid＋bvid＋該分 P cid＋page；無聲／音量過低不送辨識、低信心重複幻覺丟棄。沿用 v0.4.2 修正雲端翻譯下載提示：分清 ① 語音轉文字（Apple Speech，系統語音辨識資產不是翻譯模型）與 ② 文字翻譯（雲端翻譯不需下載模型）；Vision OCR 免下載；官方字幕／聊天／彈幕／搜尋／純文字不被辨識提示擋住。沿用 v0.4.1 雙軌精修／搜尋翻譯／彈幕草稿、v0.4.0 Bilibili／Index-Translate 範本（新增 Bilibili 影片／直播／番劇搜尋與官方播放器、彈幕開關、官方字幕軌翻譯同步、可選 Index-Translate 免費公開翻譯範本（非預設）。沿用 v0.3.0 ReplayKit 系統音訊骨架（真機廣播需簽章＋iPhone，未驗證）、v0.2.2 Twitch 搜尋兩層、v0.2.1 字幕開關／頁面順序、v0.2.0 聊天重播三狀態、發言三條路、免金鑰搜尋、聊天疊加）。未簽章版無法直接裝真 iPhone。")
                     BoundaryNote(text: "會員限定／私人聊天讀不到，不繞 DRM、會員或地區限制。")
                     BoundaryNote(text: "未簽章 IPA 無法直接裝真 iPhone，需 Apple Developer 簽章／TestFlight；本原型未真機實測（開發者沒有 iPhone），僅模擬器建置與單元測試。")
                 }
@@ -3356,8 +4009,11 @@ struct SettingsView: View {
                 set: { wizardPlatform = $0?.id })) { item in
                 ChatAuthWizardView(
                     platform: item.id,
-                    auth: authHolder.auth ?? ChatAuthService(settings: settings))
+                    auth: ensureAuth())
                     .environmentObject(settings)
+            }
+            .sheet(isPresented: $showBiliQrLogin) {
+                BiliQrLoginView(auth: biliAuth)
             }
             .onAppear {
                 if authHolder.auth == nil {
@@ -3367,25 +4023,99 @@ struct SettingsView: View {
         }
     }
 
-    // Index-Translate 連線測試：文字與圖文分開測。
-    // 圖文測試圖在本機產生（含日文文字），圖片會送 Bilibili。
-    private func runIndexTest(image: Bool) {
+    // 連線分項測試（v0.4.5）：文字／模型清單／圖文分開測，
+    // 非 Index 後端也測；圖文測試圖在本機產生（含日文文字），
+    // 圖片會送 Bilibili（僅 Index 範本）。
+    private enum ConnectionTestKind { case text, models, image }
+    private func runConnectionTest(kind: ConnectionTestKind) {
         indexTesting = true
-        indexTestStatus = image
-            ? "圖文測試中（測試圖片送 Bilibili）…"
-            : "文字測試中（測試文字送 Bilibili）…"
+        indexTestStatus = switch kind {
+        case .text: "文字測試中…"
+        case .models: "模型清單測試中…"
+        case .image: "圖文測試中（測試圖片送 Bilibili）…"
+        }
         let service = TranslationService(settings: settings)
         Task {
             let result: String
-            if image {
+            switch kind {
+            case .text:
+                result = await service.testText()
+            case .models:
+                result = await service.testModels()
+                let models = (try? await service.fetchModels()) ?? []
+                await MainActor.run {
+                    if !models.isEmpty { fetchedModels = models }
+                }
+            case .image:
                 result = await service.testIndexImage(
                     jpegData: Self.makeTestImageJPEG())
-            } else {
-                result = await service.testIndexText()
             }
             await MainActor.run {
                 indexTesting = false
                 indexTestStatus = result
+            }
+        }
+    }
+
+    // 設定頁直接登入（v0.4.5 盤點）：未設定 Client ID 時
+    // 開引導＋白話說明，不假裝開啟授權；已設定開啟授權／
+    // 裝置碼，失敗／取消白話回饋。
+    private func loginFromSettings(_ platform: String) {
+        let auth = ensureAuth()
+        guard auth.isConfigured(platform) else {
+            loginStatus = ChatAuthCore.loginEntryGuidance(
+                platform: platform, state: .notConfigured)
+            wizardPlatform = platform
+            return
+        }
+        loginBusy = true
+        loginStatus = "開啟授權中…"
+        Task {
+            do {
+                if platform == "google" {
+                    try await auth.googleLogin()
+                } else {
+                    try await auth.twitchLogin { userCode, verify in
+                        Task { @MainActor in
+                            loginStatus = "Twitch 登入代碼：\(userCode)（已開啟 twitch.tv/activate，輸入代碼授權後自動完成）"
+                            UIPasteboard.general.string = userCode
+                            if let url = URL(string: verify) {
+                                UIApplication.shared.open(url)
+                            }
+                        }
+                    }
+                }
+                await MainActor.run {
+                    loginBusy = false
+                    loginStatus = auth.statusText.isEmpty
+                        ? "登入成功。按「測試連線」確認。"
+                        : auth.statusText
+                }
+            } catch is CancellationError {
+                await MainActor.run {
+                    loginBusy = false
+                    loginStatus = "已取消登入等待，尚未登入。"
+                }
+            } catch {
+                await MainActor.run {
+                    loginBusy = false
+                    loginStatus = (error as? LocalizedError)?
+                        .errorDescription
+                        ?? error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func testLogin(_ platform: String) {
+        loginBusy = true
+        loginStatus = "測試連線中…"
+        let auth = ensureAuth()
+        Task {
+            let result = await auth.testConnection(platform)
+            await MainActor.run {
+                loginBusy = false
+                loginStatus = result.message
             }
         }
     }
@@ -3403,5 +4133,148 @@ struct SettingsView: View {
             ])
         }
         return image.jpegData(compressionQuality: 0.85) ?? Data()
+    }
+}
+
+// ---------- Bilibili QR 掃碼登入（v0.4.5） ----------
+// generate（180 秒倒數）→QR 顯示→poll 狀態白話→成功存
+// Keychain。同機三路：①點 QR 跳 B站 App ②儲存 QR 圖到相簿
+// 用 B站 App 掃相簿 ③另一裝置掃本機 QR。至少一條可用並明示。
+struct BiliQrLoginView: View {
+    @Environment(\.dismiss) var dismiss
+    @ObservedObject var auth: BiliAuthService
+    @State private var saveStatus: String = ""
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 12) {
+                    Text(auth.statusText.isEmpty
+                         ? auth.state.label : auth.statusText)
+                        .font(.subheadline)
+                        .multilineTextAlignment(.center)
+                    if auth.isLoggedIn {
+                        Text(auth.accountName.isEmpty
+                             ? "已登入（session 存 Keychain，不顯示）"
+                             : "已登入：\(auth.accountName)")
+                            .font(.headline)
+                        Button("登出（清除 Keychain session）") {
+                            auth.logout()
+                        }
+                        .buttonStyle(.bordered)
+                        .frame(minHeight: 44)
+                    } else if !auth.qrContent.isEmpty,
+                              let image = Self.qrImage(auth.qrContent) {
+                        Image(uiImage: image)
+                            .interpolation(.none)
+                            .resizable()
+                            .frame(width: 240, height: 240)
+                            .accessibilityLabel("Bilibili 登入 QR 碼，點按嘗試開啟 B站 App")
+                            .onTapGesture { openBiliApp() }
+                        Text("同機掃碼三路（至少一條可用）：")
+                            .font(.subheadline).bold()
+                        Button("① 點 QR／按此開啟 B站 App 確認") {
+                            openBiliApp()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        Button("② 儲存 QR 圖到相簿，再用 B站 App 掃相簿") {
+                            saveQrToPhotos(image)
+                        }
+                        .buttonStyle(.bordered)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        Text("③ 另一裝置掃：用另一支手機的 Bilibili App 掃上方 QR 碼，再按確認登入。")
+                            .font(.footnote).foregroundColor(.secondary)
+                        if !saveStatus.isEmpty {
+                            Text(saveStatus).font(.footnote)
+                        }
+                    }
+                    HStack(spacing: 8) {
+                        Button(auth.qrContent.isEmpty
+                               ? "產生 QR 碼登入" : "重新產生 QR 碼") {
+                            saveStatus = ""
+                            auth.startQrLogin()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .frame(minHeight: 44)
+                        if !auth.qrContent.isEmpty {
+                            Button("取消") { auth.cancelQrLogin() }
+                                .buttonStyle(.bordered)
+                                .frame(minHeight: 44)
+                        }
+                        Button("關閉") { dismiss() }
+                            .buttonStyle(.bordered)
+                            .frame(minHeight: 44)
+                    }
+                    BoundaryNote(text: BiliAuthCore.riskNote)
+                    BoundaryNote(text: "用途：官方 CC／AI 字幕軌嘗試取得、留言／彈幕發言（送出前預覽確認）、帳號顯示／登出。登入過期會明示並引導重新掃碼。")
+                }
+                .padding()
+            }
+            .navigationTitle("Bilibili QR 掃碼登入")
+            .navigationBarTitleDisplayMode(.inline)
+            .onAppear {
+                if !auth.isLoggedIn && auth.qrContent.isEmpty {
+                    auth.startQrLogin()
+                }
+            }
+            .onDisappear {
+                // 關閉視窗停止輪詢，避免背景默默登入無回饋；
+                // 已成功登入的 session 不受影響
+                if !auth.isLoggedIn { auth.cancelPolling() }
+            }
+        }
+    }
+
+    private func openBiliApp() {
+        // 同機路徑①：嘗試跳 B站 App；打不開明示改走②③
+        if let url = URL(string: "bilibili://"),
+           UIApplication.shared.canOpenURL(url) {
+            UIApplication.shared.open(url) { ok in
+                Task { @MainActor in
+                    saveStatus = ok
+                        ? "已開啟 B站 App：請用掃一掃掃 QR（或掃相簿裡儲存的 QR 圖）並確認登入，再回到本 App。"
+                        : "打不開 B站 App，請改用②儲存 QR 圖掃相簿，或③另一裝置掃。"
+                }
+            }
+        } else {
+            saveStatus = "這台裝置打不開 B站 App（可能未安裝），請改用②儲存 QR 圖到相簿掃描，或③另一裝置掃上方 QR。"
+        }
+    }
+
+    private func saveQrToPhotos(_ image: UIImage) {
+        PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+            Task { @MainActor in
+                guard status == .authorized || status == .limited else {
+                    saveStatus = "相簿權限未開啟，無法儲存 QR 圖。請到系統設定開啟相簿權限，或改用③另一裝置掃。"
+                    return
+                }
+                PHPhotoLibrary.shared().performChanges({
+                    PHAssetChangeRequest.creationRequestForAsset(
+                        from: image)
+                }) { ok, _ in
+                    Task { @MainActor in
+                        saveStatus = ok
+                            ? "QR 圖已存到相簿：開啟 Bilibili App → 掃一掃 → 掃相簿裡的 QR 圖 → 確認登入，再回到本 App（QR 180 秒內有效）。"
+                            : "QR 圖儲存失敗，請改用③另一裝置掃，或重新產生再試。"
+                    }
+                }
+            }
+        }
+    }
+
+    static func qrImage(_ content: String) -> UIImage? {
+        guard let filter = CIFilter(name: "CIQRCodeGenerator") else {
+            return nil
+        }
+        filter.setValue(Data(content.utf8), forKey: "inputMessage")
+        filter.setValue("M", forKey: "inputCorrectionLevel")
+        guard let output = filter.outputImage else { return nil }
+        let scaled = output.transformed(
+            by: CGAffineTransform(scaleX: 10, y: 10))
+        let context = CIContext()
+        guard let cg = context.createCGImage(
+            scaled, from: scaled.extent) else { return nil }
+        return UIImage(cgImage: cg)
     }
 }

@@ -597,6 +597,40 @@ public enum ChatAuthCore {
         return String(secret.prefix(3)) + "••••" + String(secret.suffix(2))
     }
 
+    // ---------- 登入入口狀態（v0.4.5 全面盤點） ----------
+    // 每個登入按鈕按下必須有可見結果：已登入顯示狀態＋登出；
+    // 已設定未登入開啟授權／裝置碼；未設定 Client ID 開引導
+    // 並白話說明。不允許死按鈕（按下沒反應）。
+    public enum LoginEntryState: Equatable {
+        case loggedIn
+        case configuredNotLoggedIn
+        case notConfigured
+    }
+    public static func loginEntryState(
+        configured: Bool, loggedIn: Bool) -> LoginEntryState {
+        if loggedIn { return .loggedIn }
+        return configured ? .configuredNotLoggedIn : .notConfigured
+    }
+    public static func loginEntryGuidance(
+        platform: String, state: LoginEntryState) -> String {
+        let name = platform == "google" ? "Google／YouTube" : "Twitch"
+        switch state {
+        case .loggedIn:
+            return "\(name)：已登入，可直接發言"
+                + (platform == "twitch" ? "，搜尋共用此登入走官方完整搜尋" : "")
+                + "；可測試連線或登出（清除保存的 token）。"
+        case .configuredNotLoggedIn:
+            return "\(name)：已設定 Client ID，尚未登入。"
+                + "按登入會開啟"
+                + (platform == "google" ? "系統授權頁" : "裝置代碼啟用頁")
+                + "；取消或失敗會白話說明下一步。"
+        case .notConfigured:
+            return "\(name)：尚未設定 Client ID，現在按登入會先"
+                + "開啟逐步引導（免費自建，App 不內建共用 ID）；"
+                + "不想設定可用免登入複製貼上發言。"
+        }
+    }
+
     // ---------- 逐步引導精靈文案 ----------
     // 一般用戶不知道 Client ID 是什麼：一步一畫面、白話說明、每步有
     // 開啟主控台按鈕與要填的值一鍵複製、完成打勾、最後登入＋測試連線。

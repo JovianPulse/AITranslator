@@ -220,7 +220,8 @@ public final class BilibiliService {
             params: [("bvid", bvid), ("cid", String(cid))],
             mixin: mixin, wts: Int64(Date().timeIntervalSince1970))
         let root = try await getJSON(
-            url, referer: "https://www.bilibili.com/video/\(bvid)")
+            url, referer: "https://www.bilibili.com/video/\(bvid)",
+            useSession: true)
         return BilibiliCore.parseSubtitleTracks(root)
     }
 
@@ -234,6 +235,157 @@ public final class BilibiliService {
                 "字幕檔解析不到內容（格式可能已變）。")
         }
         return cues
+    }
+
+    // ---------- 影片留言（公開評論介面，v0.4.5） ----------
+    // x/v2/reply?type=1&oid=aid&sort=2熱門/0最新&pn 分頁；
+    // 回覆串 x/v2/reply/reply?root=rpid。免登入、不送 Cookie；
+    // 412 風控白話退路（不影響播放），留言關閉如實明示。
+    public func comments(aid: Int64, bvid: String?,
+                         sort: CommentSort, page: Int)
+        async throws -> CommentPage {
+        let url = "https://api.bilibili.com/x/v2/reply?type=1"
+            + "&oid=\(aid)&sort=\(sort.biliSortValue)"
+            + "&pn=\(max(1, page))&ps=20"
+        let root = try await commentJSON(url, bvid: bvid)
+        return CommentsCore.parseBiliComments(root, page: page)
+    }
+
+    public func commentReplies(aid: Int64, bvid: String?,
+                               root rootId: Int64, page: Int)
+        async throws -> CommentPage {
+        let url = "https://api.bilibili.com/x/v2/reply/reply?type=1"
+            + "&oid=\(aid)&root=\(rootId)"
+            + "&pn=\(max(1, page))&ps=20"
+        let root = try await commentJSON(url, bvid: bvid)
+        return CommentsCore.parseBiliReplies(root, page: page)
+    }
+
+    private func commentJSON(_ url: String, bvid: String?)
+        async throws -> [String: Any]? {
+        let referer = bvid.map {
+            "https://www.bilibili.com/video/\($0)"
+        } ?? "https://www.bilibili.com/"
+        do {
+            let root = try await getJSON(
+                url, referer: referer, allowApiError: true,
+                useSession: true)
+            let code = (root?["code"] as? NSNumber)?.intValue ?? 0
+            if code != 0 {
+                let message = (root?["message"] as? String) ?? ""
+                throw TranslationError.network(
+                    CommentsCore.biliCommentError(
+                        httpCode: 200, apiCode: code, message: message))
+            }
+            return root
+        } catch let e as TranslationError {
+            // getJSON 的 412 文案是搜尋退路，留言改專屬白話退路
+            let msg = e.errorDescription ?? ""
+            if msg.contains("412") || msg.contains("風控") {
+                throw TranslationError.network(
+                    CommentsCore.biliCommentError(
+                        httpCode: 412, apiCode: nil, message: ""))
+            }
+            throw e
+        }
+    }
+
+    // ---------- 發言（QR 登入後，預覽確認才送出） ----------
+    // 留言 x/v2/reply/add、直播彈幕 msg/send；需 session＋
+    // bili_jct csrf。未登入／失敗白話明示，不自動重送。
+    // 只送 bilibili.com；session 值不顯示不記錄。
+    public func postComment(aid: Int64, message: String)
+        async throws -> String {
+        guard let cookie = BiliAuthService.shared.cookieHeader(),
+              let csrf = BiliAuthService.shared.csrfToken() else {
+            throw TranslationError.network(
+                "尚未 B站 QR 掃碼登入（或登入已過期），無法發留言。"
+                + "下一步：到「設定 → Bilibili」掃碼登入，"
+                + "或複製草稿到官方頁面貼上。")
+        }
+        let body = "type=1&oid=\(aid)&message="
+            + ChatAuthCore.enc(message)
+            + "&plat=1&csrf=" + ChatAuthCore.enc(csrf)
+        let root = try await postForm(
+            "https://api.bilibili.com/x/v2/reply/add",
+            body: body, referer: "https://www.bilibili.com/",
+            cookie: cookie)
+        let code = (root?["code"] as? NSNumber)?.intValue ?? -1
+        if code == 0 { return "留言已送出。" }
+        let messageText = (root?["message"] as? String) ?? ""
+        throw TranslationError.network(
+            "留言送出失敗（code \(code)"
+            + (messageText.isEmpty ? "" : "：\(messageText)")
+            + "）。可能登入過期或內容被擋；請重新掃碼登入後再試，"
+            + "草稿已保留可複製到官方頁面。")
+    }
+
+    public func postDanmaku(roomId: Int64, message: String)
+        async throws -> String {
+        guard let cookie = BiliAuthService.shared.cookieHeader(),
+              let csrf = BiliAuthService.shared.csrfToken() else {
+            throw TranslationError.network(
+                "尚未 B站 QR 掃碼登入（或登入已過期），無法發彈幕。"
+                + "下一步：到「設定 → Bilibili」掃碼登入，"
+                + "或複製草稿到官方頁面貼上。")
+        }
+        let rnd = Int64(Date().timeIntervalSince1970)
+        let body = "bubble=0&msg=" + ChatAuthCore.enc(message)
+            + "&color=16777215&fontsize=25&mode=1&rnd=\(rnd)"
+            + "&roomid=\(roomId)&csrf=" + ChatAuthCore.enc(csrf)
+            + "&csrf_token=" + ChatAuthCore.enc(csrf)
+        let root = try await postForm(
+            "https://api.live.bilibili.com/msg/send",
+            body: body,
+            referer: "https://live.bilibili.com/\(roomId)",
+            cookie: cookie)
+        let code = (root?["code"] as? NSNumber)?.intValue ?? -1
+        if code == 0 { return "彈幕已送出。" }
+        let messageText = (root?["message"] as? String)
+            ?? (root?["msg"] as? String) ?? ""
+        throw TranslationError.network(
+            "彈幕送出失敗（code \(code)"
+            + (messageText.isEmpty ? "" : "：\(messageText)")
+            + "）。可能登入過期、房間禁言或內容被擋；"
+            + "請重新掃碼登入後再試，草稿已保留。")
+    }
+
+    private func postForm(_ urlString: String, body: String,
+                          referer: String, cookie: String)
+        async throws -> [String: Any]? {
+        guard let url = URL(string: urlString),
+              url.host?.hasSuffix("bilibili.com") == true else {
+            throw TranslationError.network(
+                "發言請求位址不正確，已中止（session 只送 bilibili.com）。")
+        }
+        try await throttle()
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue(referer, forHTTPHeaderField: "Referer")
+        req.setValue("application/x-www-form-urlencoded",
+                     forHTTPHeaderField: "Content-Type")
+        req.setValue(cookie, forHTTPHeaderField: "Cookie")
+        req.httpBody = Data(body.utf8)
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: req)
+        } catch {
+            throw TranslationError.network(
+                "連不上 Bilibili：\(error.localizedDescription)")
+        }
+        let httpCode = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if httpCode == 412 {
+            throw TranslationError.network(
+                "Bilibili 風控擋下發言請求（HTTP 412）。"
+                + "App 不繞風控；稍等再試或到官方頁面發言。")
+        }
+        if httpCode != 200 {
+            throw TranslationError.network(
+                "發言失敗（HTTP \(httpCode)）。請稍後再試。")
+        }
+        return LiveChatCore.parseJSON(data)
     }
 
     // ---------- 內部 ----------
@@ -277,7 +429,8 @@ public final class BilibiliService {
     }
 
     private func getJSON(_ urlString: String, referer: String,
-                         allowApiError: Bool = false)
+                         allowApiError: Bool = false,
+                         useSession: Bool = false)
         async throws -> [String: Any]? {
         guard let url = URL(string: urlString) else {
             throw TranslationError.network("網址格式不正確。")
@@ -287,6 +440,13 @@ public final class BilibiliService {
         req.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
         req.setValue(referer, forHTTPHeaderField: "Referer")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
+        // QR 登入 session 只送 bilibili.com、只用於官方字幕軌
+        // 與留言（useSession 明確開啟才帶，不顯示不記錄值）
+        if useSession,
+           url.host?.hasSuffix("bilibili.com") == true,
+           let cookie = BiliAuthService.shared.cookieHeader() {
+            req.setValue(cookie, forHTTPHeaderField: "Cookie")
+        }
         let data: Data
         let response: URLResponse
         do {
