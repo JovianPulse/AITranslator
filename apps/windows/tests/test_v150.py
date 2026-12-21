@@ -8,7 +8,7 @@ import app  # noqa: E402
 
 class TestV150Units(unittest.TestCase):
     def test_version_catalog_and_state_machine(self):
-        self.assertEqual(app.VERSION, "1.6.9")
+        self.assertEqual(app.VERSION, "1.6.10")
         ids = [m["id"] for m in app.MODEL_CATALOG]
         for mid in ("breeze-asr-25", "sensevoice-int8", "moonshine-base-ja", "zipformer-8lang"):
             self.assertIn(mid, ids)

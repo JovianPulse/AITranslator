@@ -55,7 +55,7 @@
       "｜送辨識 " + diag.chunks_sent + " 塊（丟舊 " + diag.chunks_dropped + "、靜音略過 " + diag.chunks_skipped_silence + "）" +
       "｜辨識回傳 " + diag.last_chars + " 字（累計 " + diag.total_chars + " 字）" +
       "｜STT：" + diag.stt_status + "｜翻譯：" + diag.translate_status +
-      "｜延遲約 " + diag.last_latency_s + " 秒" +
+      "｜後端處理延遲約 " + diag.last_latency_s + " 秒（不含切塊等待）" +
       "｜翻譯逾時跳句 " + diag.translate_timeouts + " 次｜辨識逾時 " + diag.stt_timeouts + " 次" +
       (diag.segment_reason ? "｜斷句：" + diag.segment_reason + "（等待約 " + diag.segment_wait_s +
         " 秒、合併碎片 " + diag.segments_merged + "）" : "") +
@@ -82,6 +82,25 @@
         if (p && p.catch) p.catch((e) => resolve({ ok: false, error: String(e) }));
       } catch (e) { resolve({ ok: false, error: String(e) }); }
     });
+  }
+
+  // 全螢幕整合：字幕疊加與浮動按鈕移入全螢幕元素內才看得到（與 chat.js
+  // 聊天面板同作法）；全螢幕元素是 <video> 本身時無法掛子元素，照實在
+  // 狀態列明示並在退出後恢復。真頁面 DOM 未驗證，待真瀏覽器實測。
+  function applyFullscreen() {
+    if (!overlay) return;
+    const fsEl = document.fullscreenElement;
+    const els = [overlay, toggleBtn, historyBtn].filter(Boolean);
+    if (fsEl && fsEl.tagName !== "VIDEO") {
+      for (const el of els) if (el.parentElement !== fsEl) fsEl.appendChild(el);
+    } else {
+      for (const el of els)
+        if (el.parentElement !== document.documentElement)
+          document.documentElement.appendChild(el);
+      if (fsEl && fsEl.tagName === "VIDEO")
+        setStatus("目前是影片本身全螢幕，翻譯字幕疊加無法顯示；" +
+          "請退出全螢幕，或改用播放器容器的全螢幕（字幕會跟著進全螢幕）。");
+    }
   }
 
   function buildUI() {
@@ -463,6 +482,7 @@
 
   async function init() {
     buildUI();
+    document.addEventListener("fullscreenchange", applyFullscreen);
     const r = await send({ type: "getSettings" });
     settings = r.ok ? r.settings : { enabled: true, bilingual: true, fontSize: 20, bgOpacity: 0.65, mode: "auto", backendReady: false };
     applyStyle();

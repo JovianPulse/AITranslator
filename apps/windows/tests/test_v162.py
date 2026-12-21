@@ -9,8 +9,8 @@ import app  # noqa: E402
 
 class TestV162VersionSettings(unittest.TestCase):
     def test_version_and_defaults(self):
-        self.assertEqual(app.VERSION, "1.6.9")
-        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.9")
+        self.assertEqual(app.VERSION, "1.6.10")
+        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.10")
         self.assertTrue(app.DEFAULTS["subtitle_visible"])
         self.assertTrue(app.DEFAULTS["search_collapsed"])
 
@@ -63,7 +63,7 @@ class TestV162HtmlOrder(unittest.TestCase):
         wrap = self.h.index('id="playerWrap"')
         btn = self.h.index('id="subtitleToggleBtn"')
         self.assertLess(wrap, btn)
-        self.assertIn("跨來源 iframe 外面、無法顯示或切換", self.h)
+        self.assertIn("已停用播放器內全螢幕", self.h)  # v1.6.10
 
     def test_search_collapsed_and_auto_collapse(self):
         self.assertIn('id="paneSearch" class="hidden"', self.h)

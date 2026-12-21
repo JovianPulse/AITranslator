@@ -14,9 +14,13 @@ from pathlib import Path
 BASE = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("AILT_DATA_DIR", BASE / "data"))
 TOOLS = BASE / "tools"
-VERSION = "1.6.9"
+VERSION = "1.6.10"
 SETTINGS_VERSION = 6
 CHANGELOG = [
+    {"version": "1.6.10", "date": "2026-12-21",
+     "items": ["全螢幕整合：嵌入播放器（YouTube/Twitch/Bilibili iframe）不再給 allowfullscreen、HLS 影片 controlslist=nofullscreen，避免用播放器內全螢幕時翻譯字幕與聊天疊加被留在跨來源 iframe 外看不到也切不了；改用本頁「全螢幕＋聊天疊加」按鈕，字幕開關、字幕與聊天疊加都在全螢幕內，退出自動還原",
+               "Bilibili 嵌入登入提示明示：官方嵌入播放器可能跳出登入提示，可關閉提示繼續匿名播放（畫質與官方字幕軌可能受限）；本程式不代登入、不讀 Cookie，要登入請按「在 Bilibili 開啟」到官方頁自行登入，字幕改走公開音訊辨識或匿名可得的官方軌",
+               "延遲診斷誠實化：總延遲標明為估算上限（切塊長度＋排隊/辨識/翻譯），分段改標「切塊」而非擷取，移除寫死 0ms 的假「顯示」分段（顯示延遲未量測，不假裝數字）"]},
     {"version": "1.6.9", "date": "2026-12-21",
      "items": ["Bilibili 播放狀態查證：播放前以公開 view/season/live API 查 code/message/state/rights，影片不存在/已下架（-404 等）、地區/會員/付費（-403）、UP 主禁止轉載（rights.no_reprint=1，主站可播但外鏈嵌入回錯誤頁，複現 BV19AngzXEaF）、番劇無可播集數時不再載入官方錯誤頁 iframe，白話明示原因＋下一步＋「在 Bilibili 開啟」備援，並停止字幕管線（不啟動音訊辨識）；付費/地區標示但公開介面仍回正常時照常嵌入並警告，以官方播放器判定為準，不繞限制、不讀 Cookie",
                "Bilibili 嵌入參數校正：多 P 以 view 回傳 pages 的 cid 為準（貼入的錯誤/過期 cid 會被校正、p 超界夾回）、番劇 ss 先解析出第一集 episodeId 再嵌入（官方文件 episodeId 為 OGV 必填，seasonId 單獨嵌入會進錯誤頁）、ep 補 seasonId；b23 短連結解析到非影片頁（專欄/動態等）明示無法播放",
@@ -925,9 +929,9 @@ class Diagnostics:
             f"｜送辨識 {d['chunks_sent']} 塊（丟舊 {d['chunks_dropped']}、靜音略過 {d['chunks_skipped_silence']}）"
             f"｜辨識回傳 {d['last_chars']} 字（累計 {d['total_chars']} 字）"
             f"｜STT：{d['stt_status']}｜翻譯：{d['translate_status']}"
-            f"｜延遲約 {d['last_latency_s']} 秒"
-            f"（擷取 {d.get('capture_latency_ms',0)}ms／辨識 {d.get('stt_latency_ms',0)}ms"
-            f"／翻譯 {d.get('translate_latency_ms',0)}ms／顯示 {d.get('display_latency_ms',0)}ms）"
+            f"｜延遲估算上限約 {d['last_latency_s']} 秒"
+            f"（切塊 {d.get('capture_latency_ms',0)}ms＋排隊/辨識 {d.get('stt_latency_ms',0)}ms"
+            f"＋翻譯 {d.get('translate_latency_ms',0)}ms；顯示延遲未量測）"
             f"｜狀態 {d.get('state','')}｜來源 {d.get('source','') or '-'}"
             f"｜實際後端 {d.get('actual_backend','CPU')}｜快取命中 {d.get('cache_hits',0)}"
             f"｜去重 {d.get('deduped',0)}"
@@ -5825,7 +5829,10 @@ _bili_lock = threading.Lock()
 _bili_last_req = [0.0]
 BILI_LOGIN_NOTE = ("Bilibili 不提供主站 Cookie 登入：官方開放平台 OAuth 不等於"
                    "主站登入，不能解鎖大會員／付費／地區內容或官方字幕軌；"
-                   "本程式不要求你貼 SESSDATA/Cookie，也不會讀取或外傳 Cookie。")
+                   "本程式不要求你貼 SESSDATA/Cookie，也不會讀取或外傳 Cookie。"
+                   "官方嵌入播放器若跳出登入提示，可關閉提示繼續匿名播放"
+                   "（畫質與官方字幕軌可能受限）；要登入請按「在 Bilibili 開啟」"
+                   "到官方頁自行登入，本程式不代登入。")
 
 class BilibiliError(RuntimeError):
     def __init__(self, message, kind="error", code=None):
@@ -7076,7 +7083,7 @@ input,select,textarea{scroll-margin-bottom:45vh;font-size:16px}
    <button class="ghost" onclick="togglePlayerFullscreen()">⛶ 全螢幕＋聊天疊加</button>
    <button class="ghost" id="overlayToggleBtn" onclick="toggleChatOverlay()">聊天疊加：關</button>
   </div>
-  <p class="mut">字幕開關在播放器左上角（本頁全螢幕也能切，偏好會記住）；隱藏只藏翻譯字幕，聊天不受影響。用 YouTube 播放器內的全螢幕按鈕時，字幕與聊天疊加都在跨來源 iframe 外面、無法顯示或切換——請用上方本頁全螢幕按鈕。疊加層不擋播放器控制（點擊穿透），字幕會縮寬避開，退出全螢幕自動還原。</p>
+  <p class="mut">字幕開關在播放器左上角（本頁全螢幕也能切，偏好會記住）；隱藏只藏翻譯字幕，聊天不受影響。嵌入播放器（YouTube／Twitch／Bilibili）已停用播放器內全螢幕：用播放器內全螢幕時字幕與聊天疊加會被留在跨來源 iframe 外面看不到也切不了——請用上方本頁「全螢幕＋聊天疊加」按鈕，字幕開關與疊加都在全螢幕內。疊加層不擋播放器控制（點擊穿透），字幕會縮寬避開，退出全螢幕自動還原。</p>
   <div class="row" style="margin-top:10px">
    <div><label>目標語言</label><select id="targetLang"></select></div>
    <div><label>模式</label><select id="mode"><option value="fast">快速</option><option value="accurate">準確</option></select></div>
@@ -7839,7 +7846,7 @@ async function reloadBiliEmbed(extra={}){if(!biliInfo)return;
  const pb=(d.bilibili&&d.bilibili.playback)||{};
  document.getElementById('player').innerHTML=(pb.level==='blocked'||!d.embed)
   ?'<div class="mut" style="padding:20px"><span class="err">'+escapeHtml(pb.message||'此影片無法播放。')+'</span><br>下一步：'+escapeHtml(pb.next_step||'')+'<br><button class="ghost" style="margin-top:10px" onclick="openBiliOfficial()">在 Bilibili 開啟</button></div>'
-  :`<iframe id="biliPlayerFrame" src="${d.embed}" allowfullscreen allow="autoplay;encrypted-media" referrerpolicy="strict-origin-when-cross-origin"></iframe>`;
+  :`<iframe id="biliPlayerFrame" src="${d.embed}" allow="autoplay;encrypted-media" referrerpolicy="strict-origin-when-cross-origin"></iframe>`;
  document.getElementById('embedNote').textContent=d.embed_note||'';
  currentUrl=d.bilibili.canonical_url;document.getElementById('url').value=currentUrl;
  renderBiliBar(d.bilibili)}
@@ -7883,13 +7890,13 @@ async function loadPlayer(){const url=document.getElementById('url').value.trim(
    document.getElementById('biliSubMsg').textContent='播放狀態異常，已停止載入播放器與字幕管線，不會產生幻覺字幕。';
    document.getElementById('pipeStatus').textContent='狀態：無法播放（'+(pb.category||'blocked')+'），字幕管線未啟動。下一步：'+(pb.next_step||'');
   }else{
-   p.innerHTML=`<iframe id="biliPlayerFrame" src="${d.embed}" allowfullscreen allow="autoplay;encrypted-media" referrerpolicy="strict-origin-when-cross-origin"></iframe>`;
+   p.innerHTML=`<iframe id="biliPlayerFrame" src="${d.embed}" allow="autoplay;encrypted-media" referrerpolicy="strict-origin-when-cross-origin"></iframe>`;
    renderBiliBar(d.bilibili);
    document.getElementById('biliSubMsg').textContent=(d.bilibili.title?'「'+d.bilibili.title+'」':'')+'官方播放器已載入。下一步：載入官方字幕翻譯，或按開始翻譯走公開音訊辨識。'}}
  else renderBiliBar(null);
- if(d.platform!=='bilibili'&&d.embed){p.innerHTML=`<iframe id="ytPlayerFrame" src="${d.embed}" allowfullscreen allow="autoplay;encrypted-media" referrerpolicy="strict-origin-when-cross-origin"></iframe>`;
+ if(d.platform!=='bilibili'&&d.embed){p.innerHTML=`<iframe id="ytPlayerFrame" src="${d.embed}" allow="autoplay;encrypted-media" referrerpolicy="strict-origin-when-cross-origin"></iframe>`;
   setupYtPlayer()}
- else if(d.platform==='hls'){p.innerHTML='<video id="hlsv" controls autoplay playsinline></video>';
+ else if(d.platform==='hls'){p.innerHTML='<video id="hlsv" controls controlslist="nofullscreen" autoplay playsinline></video>';
   const v=document.getElementById('hlsv');
   if(window.Hls&&Hls.isSupported()){const h=new Hls();h.loadSource(url);h.attachMedia(v)}
   else v.src=url}

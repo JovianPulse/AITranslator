@@ -1,4 +1,4 @@
-// 愛翻譯（AI 翻譯） — Bilibili 共用模組（v0.7.4 播放狀態查證/幻覺把關）
+// 愛翻譯（AI 翻譯） — Bilibili 共用模組（v0.7.5 全螢幕字幕疊加/登入提示明示）
 // 自寫最小 WBI 簽名（不用 GPL 函式庫）；不讀取/外傳 SESSDATA Cookie、
 // 不要求使用者貼 Cookie、不繞 DRM/地區/會員/付費/風控、不偽造指紋。
 // 搜尋關鍵字會送到 Bilibili（api.bilibili.com），UI 須明示。
@@ -354,6 +354,8 @@
 
   const LOGIN_BOUNDARY = "登入邊界：插件不讀取/外傳 SESSDATA Cookie、不要求貼 Cookie；" +
     "Bilibili 頁面本身已登入時，只用頁面顯示內容（字幕 DOM／播放音訊）。" +
+    "若 Bilibili 跳出登入提示，可關閉提示繼續匿名觀看（畫質／官方字幕可能受限）；" +
+    "插件不代登入，要登入請在官方頁自行登入。" +
     "地區／會員／付費內容不繞過，看不到的內容插件也看不到。";
 
   const apiObj = { md5, wbiKeyFromUrl, getMixinKey, encWbi, parseBilibiliUrl,

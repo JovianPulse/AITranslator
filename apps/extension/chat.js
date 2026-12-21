@@ -940,6 +940,11 @@
     if (!panel) return;
     const fsEl = document.fullscreenElement;
     const overlayOn = !settings || settings.chatOverlay !== false;
+    if (chatBtn) {  // 「聊」按鈕跟著進/出全螢幕，不然全螢幕內切不了聊天
+      const host = (fsEl && fsEl.tagName !== "VIDEO") ? fsEl
+        : document.documentElement;
+      if (chatBtn.parentElement !== host) host.appendChild(chatBtn);
+    }
     if (fsEl && enabled && overlayOn) {
       if (panel.parentElement !== fsEl) fsEl.appendChild(panel);
       panel.classList.add("ailt-fs");
