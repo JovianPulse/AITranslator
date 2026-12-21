@@ -20,8 +20,8 @@ app.BILI_MIN_INTERVAL = 0
 
 class TestVersion(unittest.TestCase):
     def test_version(self):
-        self.assertEqual(app.VERSION, "1.6.10")
-        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.10")
+        self.assertEqual(app.VERSION, "1.6.11")
+        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.11")
         self.assertTrue(CFG["bilibili_danmaku"])
 
 
@@ -245,7 +245,7 @@ class TestIndexTranslateTemplate(unittest.TestCase):
         self.assertEqual(tpl["endpoint"],
                          "https://index-translate.bilibili.com/v1")
         self.assertFalse(tpl["key_required"])
-        self.assertEqual(tpl["label"], "Bilibili Index-Translate（免費公開 API，免申請）")
+        self.assertEqual(tpl["label"], "B站 AI 翻譯（Index-Translate，免費免金鑰）")
         self.assertIn("文字/圖片會送到 Bilibili", tpl["note"])
         self.assertIn("可用性無保證", tpl["note"])
         self.assertIn("不能取得站內 AI 字幕", tpl["note"])
@@ -272,7 +272,7 @@ class TestHtmlAndEndpoints(unittest.TestCase):
                        'id="danmakuBtn"', "toggleDanmaku",
                        "loadBiliSubtitles", "/api/bilibili/subtitles",
                        "計時開始", "不要貼 SESSDATA",
-                       "Bilibili Index-Translate（免費公開 API，免申請）",
+                       "B站 AI 翻譯（Index-Translate，免費免金鑰）",
                        "關鍵字會送到 Bilibili"):
             self.assertIn(marker, h, marker)
 
