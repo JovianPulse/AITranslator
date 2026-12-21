@@ -245,7 +245,7 @@ public final class BiliAuthService: ObservableObject {
         accountName = ""
         state = .idle
         qrContent = ""
-        statusText = "Bilibili 已登出，保存的 session 已從 Keychain 清除。"
+        statusText = "Bilibili 已登出，保存的 session 已清除（Keychain）。"
         objectWillChange.send()
     }
 
