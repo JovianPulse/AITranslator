@@ -62,13 +62,21 @@ final class IssueFixTests: XCTestCase {
         XCTAssertFalse(BilibiliCore.isBilibiliLoginURL(
             "https://passport.example.com/login"))
         XCTAssertTrue(BilibiliCore.loginRedirectPrompt
-            .contains("已攔下不在 App 內登入"))
+            .contains("已攔下不在播放器內"))
+        XCTAssertTrue(BilibiliCore.loginRedirectPrompt
+            .contains("QR 掃碼登入"))
         XCTAssertTrue(BilibiliCore.loginRedirectPrompt
             .contains(BilibiliCore.systemAudioName))
     }
     func testLoginBoundaryUsesPlatformAudioName() {
+        // v0.1.6 QR 登入後邊界文案改掃碼/Keychain，
+        // 平台音訊名仍在導向提示中（上一測試驗證）。
         XCTAssertTrue(BilibiliCore.loginBoundaryNote
-            .contains(BilibiliCore.systemAudioName))
+            .contains("QR 掃碼登入"))
+        XCTAssertTrue(BilibiliCore.loginBoundaryNote
+            .contains("Keychain"))
+        XCTAssertTrue(BilibiliCore.loginBoundaryNote
+            .contains("非官方文件"))
         #if os(macOS)
         XCTAssertFalse(BilibiliCore.loginBoundaryNote
             .contains("ReplayKit"))
