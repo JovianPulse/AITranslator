@@ -43,7 +43,7 @@ jobs:
       - name: Surface build errors
         if: failure()
         run: |
-          grep -E "error:|XCTAssert|Test Case .* failed|BUILD FAILED|TEST FAILED" build-test.log | head -80 || true
+          grep -E "error:|XCTAssert|Test Case .* failed|BUILD FAILED|TEST FAILED" build-test.log | head -40 | while IFS= read -r l; do echo "::error::$l"; done || true
           tail -40 build-test.log || true
       - name: Package simulator app
         run: |
