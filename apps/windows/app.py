@@ -14,9 +14,13 @@ from pathlib import Path
 BASE = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("AILT_DATA_DIR", BASE / "data"))
 TOOLS = BASE / "tools"
-VERSION = "1.6.15"
+VERSION = "1.6.16"
 SETTINGS_VERSION = 6
 CHANGELOG = [
+    {"version": "1.6.16", "date": "2026-12-21",
+     "items": ["對話翻譯對方語音同型問題查證與修正：本地版 SenseVoice 走原生 sherpa-onnx（from_sense_voice＋accept_waveform 浮點取樣），不手組 ONNX tensor，空間版的 tensor(int64)/int32 型別錯誤在本地版不成立——沙盒以官方 SenseVoice int8 模型＋已知答案測試音實跑我方繁中、對方日文、英文、韓文皆辨識成功（日文對方路徑正常）。但查到同家族語言參數缺口：SenseVoice 標籤寫中/英/日/韓/粵，目錄語言清單卻漏粵語（yue）與 zh，選粵語會被擋下；本版補齊 yue/zh 語言對照，對話/語音語言選單新增粵語",
+               "各辨識引擎語言參數統一：SenseVoice（zh-TW/zh-CN/zh→zh、en/ja/ko/yue 原碼、其他 auto）、faster-whisper/Breeze/雲端 STT（zh-TW→zh、日文 ja、粵語 yue）、whisper.cpp 補上原本漏傳的 -l 語言參數（對方日文不再只靠自動偵測）。Breeze 只適用台灣華語＋英文，對方說日文時不再直接失敗卡住：辨識失敗會自動退到其他已就緒的引擎（已下載的 SenseVoice/Breeze、已設定的 whisper.cpp/雲端 STT、已快取的 faster-whisper，不會偷偷下載大模型），畫面明示實際使用的辨識引擎與退路原因；每個引擎只試一次、失敗引擎 60 秒內不重試，避免麥克風字幕每塊重打失敗引擎的迴圈",
+               "辨識錯誤白話化：對話/語音/同頁麥克風字幕失敗時只顯示原因＋下一步（模型未下載、語言不適用、模型格式不相容、雲端連不上等），原始錯誤訊息收進「診斷詳情」收合區，不再把堆疊式訊息直接丟給一般使用者。對話雙方、語音翻譯、影片同頁麥克風字幕共用同一條辨識管線，一併修正"]},
     {"version": "1.6.15", "date": "2026-12-21",
      "items": ["全螢幕有感修正（同步空間版實測回報「全螢幕沒有作用」）：根因盤點——v1.6.12 狀態機本身有逾時/降級，但按鈕在播放器下方第二列、說明是長段落、狀態只寫在頁面下方 embedNote，按了是否生效第一眼看不出來，容易被當成沒作用。本版按鈕移入播放器正下方控制列（緊鄰開始翻譯）改名「⛶ 全螢幕（字幕＋聊天）」，旁邊加「頁內放大（含字幕）」直接按鈕（不經系統全螢幕、立刻鋪滿視窗），按鈕下方即時狀態列顯示目前是系統全螢幕/頁內放大/一般畫面與退出方式；字幕疊加預設定位 bottom:5%＋z-index 明確分層（字幕不擋點擊、退出鈕最上層），頁內放大直式視窗提示橫向觀看",
                "嵌入播放器內建全螢幕取捨在按鈕旁一句講清：YouTube/Twitch/Bilibili iframe 刻意不給全螢幕權限，因為用播放器自己的全螢幕，翻譯字幕與聊天疊加會留在跨來源 iframe 外看不到；要用我們的全螢幕/放大才有字幕。桌面瀏覽器保留系統全螢幕（2.5 秒逾時/拒絕自動降級頁內放大、不重載播放器、字幕聊天保留、Esc/右上角退出），與空間版手機 WebView 當機情境不同",
@@ -223,7 +227,7 @@ STT_ENGINES = [
             "本地服務位址（如自架 Whisper 服務）則不離開區網。"},
 ]
 LANGS = {"zh-TW": "繁體中文", "zh-CN": "簡體中文", "en": "英文", "ja": "日文",
-         "ko": "韓文", "es": "西班牙文", "fr": "法文", "de": "德文",
+         "ko": "韓文", "yue": "粵語", "es": "西班牙文", "fr": "法文", "de": "德文",
          "vi": "越南文", "th": "泰文", "id": "印尼文"}
 def target_lang_rule(target_lang):
     """所有翻譯路徑共用：zh-TW 明示繁體中文（台灣）禁止簡體。"""
@@ -263,7 +267,7 @@ MODEL_CATALOG = [
      "functions": ["video", "dialog", "voice"]},
     {"id": "sensevoice-int8", "label": "SenseVoice int8（中/英/日/韓/粵）",
      "provider": "sherpa-onnx", "model": "sensevoice-int8",
-     "languages": ["auto", "zh-TW", "zh-CN", "en", "ja", "ko"],
+     "languages": ["auto", "zh-TW", "zh-CN", "zh", "en", "ja", "ko", "yue"],
      "size_label": "約 239 MB（解壓後模型檔）", "approx_bytes": 239_233_841,
      "license": "模型依 FunAudioLLM/SenseVoice 授權；sherpa-onnx Apache-2.0",
      "backend": "原生 sherpa-onnx CPU ONNX int8",
@@ -2840,6 +2844,221 @@ def _read_wav_samples(path):
                 for i in range(0, len(vals) - channels + 1, channels)]
     return rate, [v / 32768.0 for v in vals]
 
+
+# ---------- v1.6.16 對話對方語音：語言參數統一＋辨識退路＋白話錯誤 ----------
+# 查證結論：本地版 SenseVoice 走原生 sherpa-onnx（from_sense_voice 語言字串
+# ＋accept_waveform 浮點取樣），不手組 ONNX tensor，空間版 tensor(int64)/
+# int32 型別錯誤在此不成立；同家族缺口是語言代碼（yue/zh 被擋、whisper.cpp
+# 漏傳 -l、Breeze 對日文直接失敗無退路、原始錯誤直接顯示），本節一併修。
+SENSEVOICE_LANGS = ("zh", "en", "ja", "ko", "yue")
+def sensevoice_language(source_lang):
+    """SenseVoice language 參數（純函式）：zh-TW/zh-CN/zh→zh，
+    en/ja/ko/yue 原碼，其餘（含 auto）→auto。"""
+    src = (source_lang or "auto").strip()
+    if src in ("zh-TW", "zh-CN", "zh"):
+        return "zh"
+    return src if src in SENSEVOICE_LANGS else "auto"
+
+def stt_language_code(source_lang):
+    """Whisper 家族（faster-whisper/Breeze/whisper.cpp/雲端 STT）語言代碼：
+    auto/空→None（自動偵測）；zh-TW→zh；ja/ko/en/yue 原碼。"""
+    src = (source_lang or "auto").strip()
+    if src in ("auto", ""):
+        return None
+    return src.split("-")[0]
+
+def whisper_cpp_cmd(cfg, wav_path):
+    """whisper.cpp 指令組裝（純函式）：補 -l 語言（舊版漏傳，對方日文
+    只靠自動偵測）；auto 時傳 -l auto 明示。"""
+    exe, model = cfg.get("whisper_cpp_path"), cfg.get("whisper_model_path")
+    cmd = [exe, "-m", model, "-f", wav_path, "-otxt", "-of", wav_path, "-nt",
+           "-l", stt_language_code(cfg.get("source_lang")) or "auto"]
+    threads = int(cfg.get("stt_threads") or 0)
+    if threads > 0:
+        cmd += ["-t", str(threads)]
+    if vulkan_probe(cfg)["actual_backend"] == "CPU":
+        cmd.append("-ng")  # 明確 CPU；選 Vulkan 但探測不到 DLL 也退回 CPU
+    return cmd
+
+def stt_engine_label(cfg):
+    provider = (cfg or {}).get("stt_provider") or "none"
+    model = (cfg or {}).get("stt_model") or ""
+    names = {"sherpa-onnx": "SenseVoice（sherpa-onnx 本地）",
+             "faster-whisper": "faster-whisper（本地）",
+             "breeze-asr": "Breeze-ASR-25（本地）",
+             "whisper-cpp": "whisper.cpp（本地）",
+             "openai": "雲端/本地服務 STT"}
+    label = names.get(provider, provider)
+    return f"{label}（{model}）" if model else label
+
+class SttError(RuntimeError):
+    """辨識失敗（白話原因＋下一步＋診斷詳情分開，畫面只顯示前兩者）。"""
+    def __init__(self, message, next_step="", detail="", attempts=None):
+        super().__init__(message)
+        self.next_step = next_step
+        self.detail = detail
+        self.attempts = attempts or []
+
+def stt_error_info(exc, cfg=None):
+    """原始辨識錯誤→白話（純函式）：回 {error,next_step,error_detail}。
+    原始訊息只進 error_detail（診斷收合），不直接給一般使用者看。"""
+    if isinstance(exc, SttError):
+        return {"error": str(exc), "next_step": exc.next_step,
+                "error_detail": exc.detail or str(exc)}
+    raw = str(exc or "")
+    low = raw.lower()
+    if "tensor" in low and ("int64" in low or "int32" in low):
+        return {"error": "語音辨識模型輸入格式不相容，這一句沒有辨識成功。",
+                "next_step": "請更新到最新版後再試；若仍失敗，到設定頁改選 "
+                             "faster-whisper 或雲端 STT，並把診斷詳情回報。",
+                "error_detail": raw}
+    if "breeze" in low and ("不適用" in raw or "只優化" in raw):
+        return {"error": "目前的辨識模型（Breeze-ASR-25）只適用台灣華語＋英文，"
+                         "不適用對方這句的語言。",
+                "next_step": "到設定頁改選 SenseVoice 或 faster-whisper，"
+                             "或設定雲端 STT；已下載/已設定的其他引擎會自動退路。",
+                "error_detail": raw}
+    if "不支援來源語言" in raw:
+        return {"error": "目前的辨識模型不支援這句的語言。",
+                "next_step": "改選支援該語言的模型（中/英/日/韓/粵可用 "
+                             "SenseVoice，多語可用 faster-whisper），或設定雲端 STT。",
+                "error_detail": raw}
+    if "尚未安裝" in raw or "尚未下載" in raw or "模型檔不存在" in raw \
+            or "no module named" in low:
+        return {"error": "語音辨識模型還沒準備好（未安裝或未下載）。",
+                "next_step": STT_SETUP_HINT, "error_detail": raw}
+    if "ffmpeg" in low:
+        return {"error": "錄音格式轉換失敗，這一句沒有辨識成功。",
+                "next_step": "到元件頁下載 ffmpeg 後再錄一次；"
+                             "或把 STT 改為 OpenAI 相容/雲端 STT。",
+                "error_detail": raw}
+    if any(k in low for k in ("timed out", "timeout", "urlopen", "connection",
+                              "http error", "412", "429", "401", "403")):
+        return {"error": "連不上辨識服務（網路或服務限流），這一句沒有辨識成功。",
+                "next_step": "確認網路與設定頁的 STT 端點/金鑰後再試；"
+                             "本地引擎（SenseVoice/faster-whisper）不需網路。",
+                "error_detail": raw}
+    if "尚未設定" in raw:
+        return {"error": "還沒有設定語音辨識（①語音轉文字）。",
+                "next_step": STT_SETUP_HINT, "error_detail": raw}
+    return {"error": "語音辨識失敗，這一句沒有辨識成功。",
+            "next_step": "請再錄一次（靠近麥克風、說大聲一點）；"
+                         "若一直失敗，到設定頁換一個辨識引擎或檢查模型是否下載完成。",
+            "error_detail": raw}
+
+_stt_fail_until = {}
+_STT_FAIL_COOLDOWN_S = 60
+def _stt_attempt_key(cfg):
+    return (cfg.get("stt_provider"), cfg.get("stt_model") or "",
+            cfg.get("source_lang") or "auto")
+def clear_stt_failure_cooldown():
+    _stt_fail_until.clear()
+
+def _fw_model_cached(model):
+    """faster-whisper 模型是否已在本機（目錄或 HF 快取）；未快取不作退路，
+    避免失敗時偷偷下載數百 MB 模型。"""
+    if not model:
+        return False
+    if Path(str(model)).is_dir():
+        return True
+    hub = _hf_hub_cache()
+    return hub.is_dir() and any(
+        d.is_dir() and d.name.endswith("faster-whisper-" + str(model))
+        for d in hub.glob("models--*"))
+
+def stt_fallback_cfgs(cfg):
+    """可自動退路的辨識設定（只含已就緒、不需下載者；本地優先、雲端最後，
+    因為雲端會把音訊送出）。回傳 cfg 清單，不含與主引擎相同者。"""
+    cfg = effective_stt_cfg(cfg or {})
+    src = cfg.get("source_lang") or "auto"
+    primary = (cfg.get("stt_provider"), cfg.get("stt_model") or "")
+    out = []
+    def add(provider, model, extra=None):
+        if (provider, model) == primary:
+            return
+        c = dict(cfg); c["stt_provider"] = provider; c["stt_model"] = model
+        if extra:
+            c.update(extra)
+        out.append(c)
+    # SenseVoice：runtime＋模型已下載且語言支援
+    if sensevoice_language(src) != "auto" or src == "auto":
+        st = sherpa_model_status("sensevoice-int8")
+        if st["runtime_installed"] and st["downloaded"]:
+            add("sherpa-onnx", "sensevoice-int8")
+    # Breeze：模型已下載＋faster-whisper 可用＋語言適用
+    if breeze_language_ok(src) and breeze_status()["downloaded"]:
+        import importlib.util
+        if importlib.util.find_spec("faster_whisper"):
+            add("breeze-asr", BREEZE["model_label"])
+    # whisper.cpp：執行檔＋模型檔都存在
+    exe, model = cfg.get("whisper_cpp_path"), cfg.get("whisper_model_path")
+    if exe and model and Path(exe).exists() and Path(model).exists():
+        add("whisper-cpp", cfg.get("stt_model") or "")
+    # faster-whisper：套件可用且模型已快取（主引擎是它時用其模型，否則 small）
+    import importlib.util
+    if importlib.util.find_spec("faster_whisper"):
+        fw_model = cfg.get("stt_model") if primary[0] == "faster-whisper" else "small"
+        if _fw_model_cached(fw_model):
+            add("faster-whisper", fw_model)
+    # 雲端 STT：已設定端點＋辨識模型（最後，因為音訊會送出）
+    if (cfg.get("cloud_endpoint") or "").strip() and cloud_model_for(cfg, "stt"):
+        add("openai", cloud_model_for(cfg, "stt"),
+            {"stt_endpoint": cfg["cloud_endpoint"],
+             "stt_key": cfg.get("cloud_key") or cfg.get("stt_key") or ""})
+    elif primary[0] != "openai" and (cfg.get("stt_endpoint") or "").strip() \
+            and (cfg.get("stt_key") or "").strip():
+        add("openai", "whisper-1")
+    # 去重（同 provider+model 只留第一個）
+    seen, uniq = set(), []
+    for c in out:
+        k = (c["stt_provider"], c["stt_model"])
+        if k not in seen:
+            seen.add(k); uniq.append(c)
+    return uniq
+
+def stt_transcribe_with_fallback(wav_path, cfg):
+    """辨識＋自動退路：主引擎失敗→依序試已就緒的其他引擎，每個只試一次；
+    失敗引擎 60 秒冷卻（麥克風字幕連續塊不重打）。回 dict：
+    text/lang/engine（實際引擎）/fallback_used/warning/attempts。"""
+    cfg = effective_stt_cfg(cfg or {})
+    attempts = []
+    chain = [cfg] + stt_fallback_cfgs(cfg)
+    now = time.time()
+    last_exc = None
+    for i, c in enumerate(chain):
+        key = _stt_attempt_key(c)
+        if len(chain) > 1 and _stt_fail_until.get(key, 0) > now:
+            attempts.append({"engine": stt_engine_label(c),
+                             "ok": False, "skipped": "冷卻中（剛失敗，60 秒內不重試）"})
+            continue
+        try:
+            text, lang = stt_transcribe(wav_path, c)
+        except Exception as e:
+            last_exc = e
+            _stt_fail_until[key] = time.time() + _STT_FAIL_COOLDOWN_S
+            attempts.append({"engine": stt_engine_label(c), "ok": False,
+                             "error_detail": str(e)[:300]})
+            continue
+        _stt_fail_until.pop(key, None)
+        attempts.append({"engine": stt_engine_label(c), "ok": True})
+        warning = ""
+        if i > 0 or any(not a["ok"] for a in attempts[:-1]):
+            failed = "、".join(a["engine"] for a in attempts[:-1] if not a["ok"])
+            warning = (f"原辨識引擎（{failed}）失敗，已自動改用 "
+                       f"{stt_engine_label(c)} 辨識。")
+        return {"text": text, "language": lang or "",
+                "engine": stt_engine_label(c),
+                "provider": c.get("stt_provider"),
+                "fallback_used": bool(warning), "warning": warning,
+                "attempts": attempts}
+    info = stt_error_info(last_exc, cfg) if last_exc else {
+        "error": "語音辨識失敗，這一句沒有辨識成功。",
+        "next_step": STT_SETUP_HINT, "error_detail": ""}
+    tried = "、".join(a["engine"] for a in attempts) or stt_engine_label(cfg)
+    raise SttError(info["error"] + f"（已嘗試：{tried}）",
+                   next_step=info["next_step"],
+                   detail=info["error_detail"], attempts=attempts)
+
 def sherpa_transcribe(wav_path, cfg):
     model_id = cfg.get("stt_model") or "sensevoice-int8"
     entry = catalog_entry(model_id)
@@ -2862,7 +3081,7 @@ def sherpa_transcribe(wav_path, cfg):
     d = sherpa_model_dir(model_id)
     if key not in _sherpa_recognizer:
         if model_id == "sensevoice-int8":
-            lang = {"zh-TW": "zh", "zh-CN": "zh"}.get(src, src if src in ("en", "ja", "ko") else "auto")
+            lang = sensevoice_language(src)
             rec = sherpa_onnx.OfflineRecognizer.from_sense_voice(
                 model=str(d / "model.int8.onnx"), tokens=str(d / "tokens.txt"),
                 num_threads=threads, use_itn=True, language=lang, provider="cpu")
@@ -2956,7 +3175,7 @@ def _stt_transcribe_impl(wav_path, cfg):
             if threads > 0: kw["cpu_threads"] = threads
             _fw_model[key] = WhisperModel(name, **kw)
         _fw_model[name] = _fw_model[key]  # 相容舊快取鍵
-        lang = None if cfg.get("source_lang") in ("auto", "", None) else cfg["source_lang"].split("-")[0]
+        lang = stt_language_code(cfg.get("source_lang"))
         segments, info = _fw_model[name].transcribe(wav_path, language=lang, vad_filter=True)
         segs = [{"text": sg.text.strip(), "start": float(sg.start or 0),
                  "end": float(sg.end or 0),
@@ -2998,12 +3217,7 @@ def _stt_transcribe_impl(wav_path, cfg):
         if not (exe and Path(exe).exists() and model and Path(model).exists()):
             raise RuntimeError("whisper.cpp 執行檔或模型檔不存在，請在設定填正確路徑")
         out = wav_path + ".txt"
-        cmd = [exe, "-m", model, "-f", wav_path, "-otxt", "-of", wav_path, "-nt"]
-        threads = int(cfg.get("stt_threads") or 0)
-        if threads > 0: cmd += ["-t", str(threads)]
-        probe = vulkan_probe(cfg)
-        if probe["actual_backend"] == "CPU":
-            cmd.append("-ng")  # 明確 CPU；選 Vulkan 但探測不到 DLL 也退回 CPU，不假裝加速
+        cmd = whisper_cpp_cmd(cfg, wav_path)  # 含 -l 語言（v1.6.16 補）
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
         if not Path(out).exists():
             raise RuntimeError("whisper.cpp 沒有輸出：" + (r.stderr or "")[:200])
@@ -3019,8 +3233,9 @@ def _stt_transcribe_impl(wav_path, cfg):
         def field(name, value):
             return (f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").encode()
         parts.append(field("model", cfg.get("stt_model") or "whisper-1"))
-        if cfg.get("source_lang") not in ("auto", "", None):
-            parts.append(field("language", cfg["source_lang"].split("-")[0]))
+        _lang = stt_language_code(cfg.get("source_lang"))
+        if _lang:
+            parts.append(field("language", _lang))
         suffix = Path(wav_path).suffix.lower() or ".wav"
         mime = {".wav": "audio/wav", ".webm": "audio/webm", ".ogg": "audio/ogg",
                 ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".mp4": "audio/mp4"}.get(suffix, "application/octet-stream")
@@ -4275,7 +4490,7 @@ def ocr_image(image_bytes, mime, cfg, mode="auto"):
         return ocr_cloud(image_bytes, mime, cfg), "cloud"
     return ocr_tesseract(image_bytes, mime, cfg), "tesseract"
 
-def transcribe_audio_bytes(audio, mime, cfg):
+def transcribe_audio_bytes_meta(audio, mime, cfg):
     # 瀏覽器麥克風錄音（webm/ogg/m4a/wav）上傳後端：非 wav 且 STT 非 OpenAI 相容時需 ffmpeg 轉換
     cfg = effective_stt_cfg(cfg)
     if cfg.get("stt_provider") in (None, "none", ""):
@@ -4301,7 +4516,12 @@ def transcribe_audio_bytes(audio, mime, cfg):
             elif cfg.get("stt_provider") != "openai":
                 raise RuntimeError("錄音不是 wav 且找不到 ffmpeg 轉換：請到元件頁下載 ffmpeg，"
                                    "或把 STT 改為 OpenAI 相容／雲端 STT。")
-        return stt_transcribe(path, cfg)
+        return stt_transcribe_with_fallback(path, cfg)
+
+def transcribe_audio_bytes(audio, mime, cfg):
+    """相容舊呼叫：回 (text, lang)；新路徑用 _meta 取得實際引擎/退路。"""
+    r = transcribe_audio_bytes_meta(audio, mime, cfg)
+    return r["text"], r["language"]
 
 # ---------- v1.6.14 官方開啟＋麥克風字幕（禁止轉載/不可嵌入替代路） ----------
 # 邊界：官方開啟只開 Bilibili 官方頁，不代理、不抽串流、不繞禁止轉載/
@@ -4484,7 +4704,12 @@ def mic_subtitle_chunk(audio, mime, cfg, source_lang="auto",
                     "note": "這一塊沒有收到足夠聲音（語音約 %.2f 秒），已略過不送辨識，不產生幻覺字幕。請確認官方頁正在播放、喇叭有開且沒戴耳機。" % stats["speech_s"],
                     **labels, "session": session.snapshot()}
         session.chunks += 1
-        text, lang = stt_transcribe(path, cfg2)
+        _r = stt_transcribe_with_fallback(path, cfg2)
+        text, lang = _r["text"], _r["language"]
+        labels = {**labels, "stt_engine": _r["engine"],
+                  "stt_engine_actual": _r["engine"],
+                  "stt_fallback_used": _r["fallback_used"],
+                  "stt_warning": _r["warning"]}
     text = (text or "").strip()
     if not text:
         session.empty_results += 1
@@ -4521,7 +4746,8 @@ def mic_subtitle_chunk(audio, mime, cfg, source_lang="auto",
             "rms": round(stats["rms"], 4) if stats else None,
             "measured": measured,
             "note": ("" if cues else "已辨識到原文，等待停頓/句末斷句定稿後顯示譯文（短碎片會與下一句合併）。")
-                    + ("" if measured else "（本機無 ffmpeg 可量測音量，靠瀏覽器音量門檻擋無聲。）"),
+                    + ("" if measured else "（本機無 ffmpeg 可量測音量，靠瀏覽器音量門檻擋無聲。）")
+                    + (_r["warning"] or ""),
             **labels, "session": session.snapshot()}
 
 def feature_status(cfg):
@@ -8096,7 +8322,7 @@ function toggleSubtitleVisible(){setSubtitleVisible(!subtitleVisible);
  document.getElementById('pipeStatus').textContent=subtitleVisible?'翻譯字幕已顯示':'翻譯字幕已隱藏（聊天不受影響）'}
 function collapseSearchAndShowStage(){setSearchCollapsed(true);
  setTimeout(()=>document.getElementById('playerCard').scrollIntoView({behavior:'smooth',block:'start'}),60)}
-const LANGS={'zh-TW':'繁體中文','zh-CN':'簡體中文','en':'英文','ja':'日文','ko':'韓文','es':'西班牙文','fr':'法文','de':'德文','vi':'越南文','th':'泰文','id':'印尼文'};
+const LANGS={'zh-TW':'繁體中文','zh-CN':'簡體中文','en':'英文','ja':'日文','ko':'韓文','yue':'粵語','es':'西班牙文','fr':'法文','de':'德文','vi':'越南文','th':'泰文','id':'印尼文'};
 async function init(){const s=await api('/api/status');cfg=s.config;
  const sel=document.getElementById('targetLang');
  const langOpts=Object.entries(LANGS).map(([k,v])=>`<option value="${k}">${v}</option>`).join('');
@@ -8493,8 +8719,8 @@ function micSubSend(blob,pause){if(!micSub)return;
     micSubSetStatus('聆聽中：已辨識原文、等待斷句定稿…'+escapeHtml(d.note||''))}
    else micSubSetStatus('聆聽中：'+escapeHtml(d.note||'這一塊辨識沒有回字，繼續播放即可。'));
    if(d.warning)micSubSetStatus(document.getElementById('micSubStatus').innerHTML+' '+escapeHtml(d.warning));
-  }catch(e){micSubSetStatus('<span class="err">辨識/翻譯失敗：'+escapeHtml(e.message)
-    +'（聆聽繼續中，下一塊會再試；若一直失敗請檢查設定頁引擎）</span>')}})}
+  }catch(e){micSubSetStatus(errHtml(e)
+    +'<br>（聆聽繼續中，下一塊會再試；若一直失敗請檢查設定頁引擎）')}})}
 function stopMicSub(){if(!micSub)return;
  clearInterval(micSub.timer);
  try{if(micSub.mr&&micSub.mr.state!=='inactive')micSub.mr.stop()}catch(e){}
@@ -8919,6 +9145,11 @@ function renderFeatureStatus(f){featureStatus=f;
    (t.found&&t.packs_have.length?'':escapeHtml(t.install_hint)+'<br>')+
    (f.ocr.cloud_configured?'':escapeHtml(f.ocr.cloud_hint));}}
 async function loadFeatureStatus(){try{renderFeatureStatus(await api('/api/features/status'))}catch(e){}}
+// v1.6.16 錯誤白話化：只顯示原因＋下一步，原始訊息收進診斷詳情
+function errHtml(e){const d=(e&&e.data)||{};let h='<span class="err">'+escapeHtml(e.message||'失敗')+'</span>';
+ if(d.next_step)h+='<br>'+escapeHtml(d.next_step);
+ if(d.error_detail)h+='<details><summary>診斷詳情</summary><span class="mut">'+escapeHtml(d.error_detail)+'</span></details>';
+ return h}
 async function copyText(t){if(!t)return;
  try{await navigator.clipboard.writeText(t);alert('已複製')}
  catch(e){const ta=document.createElement('textarea');ta.value=t;document.body.appendChild(ta);
@@ -8975,15 +9206,15 @@ async function dialogTextTranslate(side){const{a,b}=dialogLangs();
  try{const d=await api('/api/dialog/translate',{method:'POST',body:JSON.stringify(
    {text,source_lang:side==='A'?a:b,target_lang:side==='A'?b:a})});
   dialogShow(side,d.source_text,d.translated,d.warning)}
- catch(e){st.innerHTML='<span class="err">'+escapeHtml(e.message)+'</span>'}}
+ catch(e){st.innerHTML=errHtml(e)}}
 function dialogRecord(side){const{a,b}=dialogLangs();
  toggleRecord(document.getElementById('dialogRec'+side),document.getElementById('dialogStatus'),
   async(b64,mime)=>{const st=document.getElementById('dialogStatus');
    try{const d=await api('/api/dialog/voice',{method:'POST',body:JSON.stringify(
      {audio_base64:b64,mime,source_lang:side==='A'?a:b,target_lang:side==='A'?b:a})});
     if(!d.text){st.textContent=d.note||'沒有辨識到語音，請再錄一次。';return}
-    dialogShow(side,d.text,d.translated,d.warning)}
-   catch(e){st.innerHTML='<span class="err">'+escapeHtml(e.message)+'</span>'}})}
+    dialogShow(side,d.text,d.translated,[d.warning,d.stt_engine?'辨識引擎：'+d.stt_engine:''].filter(Boolean).join(' '))}
+   catch(e){st.innerHTML=errHtml(e)}})}
 // 語音
 function voiceRecord(){const st=document.getElementById('voiceStatus');
  toggleRecord(document.getElementById('voiceRecBtn'),st,async(b64,mime)=>{
@@ -8993,8 +9224,8 @@ function voiceRecord(){const st=document.getElementById('voiceStatus');
    if(!d.text){st.textContent=d.note||'沒有辨識到語音，請再錄一次。';return}
    document.getElementById('voiceResult').innerHTML=
     `<span class="orig">${escapeHtml(d.text)}</span>${escapeHtml(d.translated)}`;
-   st.textContent=d.warning||'完成。'}
-  catch(e){st.innerHTML='<span class="err">'+escapeHtml(e.message)+'</span>'}})}
+   st.textContent=[d.warning,d.stt_engine?'辨識引擎：'+d.stt_engine:''].filter(Boolean).join(' ')||'完成。'}
+  catch(e){st.innerHTML=errHtml(e)}})}
 // 畫面/截圖/文字
 async function screenTextTranslate(){const text=document.getElementById('screenText').value.trim();
  const el=document.getElementById('screenTextResult');
@@ -9963,24 +10194,34 @@ def make_handler(app):
                 return self._json({"error": str(e)}, 400)
             cfg2 = dict(cfg); cfg2["source_lang"] = source; cfg2["target_lang"] = target
             try:
-                text, lang = transcribe_audio_bytes(audio, body.get("mime") or "audio/webm", cfg2)
+                _r = transcribe_audio_bytes_meta(audio, body.get("mime") or "audio/webm", cfg2)
+                text, lang = _r["text"], _r["language"]
             except Exception as e:
-                return self._json({"ok": False, "error": f"語音辨識失敗：{e}",
-                                   "next_step": STT_SETUP_HINT}, 502)
+                info = stt_error_info(e, cfg2)
+                return self._json({"ok": False, "error": info["error"],
+                                   "next_step": info["next_step"],
+                                   "error_detail": info["error_detail"]}, 502)
             if not text:
                 return self._json({"ok": True, "text": "", "translated": "",
                                    "language": lang or "", "source_lang": source,
                                    "target_lang": target,
+                                   "stt_engine": _r["engine"],
+                                   "warning": _r["warning"],
                                    "note": "沒有辨識到語音：請靠近麥克風、說大聲一點再錄一次。"})
             try:
                 translated, via, warning = translate_with_fallback(text, source, target, cfg, prompt_kind="text")
             except Exception as e:
-                return self._json({"ok": False, "text": text, "error": str(e),
-                                   "next_step": TRANSLATE_SETUP_HINT}, 502)
+                return self._json({"ok": False, "text": text,
+                                   "error": "已辨識到原文，但翻譯失敗。",
+                                   "next_step": TRANSLATE_SETUP_HINT,
+                                   "error_detail": str(e)[:500]}, 502)
+            warning = " ".join(x for x in (_r["warning"], warning) if x)
             return self._json({"ok": True, "text": text, "source_text": text,
                                "translated": translated, "translation": translated,
                                "language": lang or source, "source_lang": source,
-                               "target_lang": target, "via": via, "warning": warning})
+                               "target_lang": target, "via": via, "warning": warning,
+                               "stt_engine": _r["engine"],
+                               "stt_fallback_used": _r["fallback_used"]})
 
         def _mic_subtitle_chunk(self, body, cfg):
             # 官方開啟＋麥克風字幕：一塊錄音→辨識＋翻譯（無聲不送辨識）
@@ -9999,7 +10240,10 @@ def make_handler(app):
                         elapsed=body.get("elapsed"),
                         final=bool(body.get("final")))
             except Exception as e:
-                return self._json({"ok": False, "error": str(e),
+                info = stt_error_info(e, cfg)
+                return self._json({"ok": False, "error": info["error"],
+                                   "next_step": info["next_step"],
+                                   "error_detail": info["error_detail"],
                                    **mic_engine_labels(cfg)}, 502)
             return self._json(out)
         def _ocr(self, body, cfg):
