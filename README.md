@@ -11,18 +11,17 @@
 
 ## 六版與下載
 
-| 版本 | 目錄 | 目前已發佈 | 下一版（程式完成、待 CI 發版） |
+| 版本 | 目錄 | 目前已發佈 | 本版重點 |
 |---|---|---|---|
-| Android App | `apps/android/` | [v1.6.22 prerelease](https://github.com/JovianPulse/AITranslator/releases/tag/android-v1.6.22)（debug 簽章、split ABI） | v1.6.23：本地模型自我測試、全螢幕翻面、影片留言翻譯、Google/Twitch 登入死按鈕修復、Bilibili QR 登入 |
-| Windows 本地版 | `apps/windows/` | [v1.6.16 preview](https://github.com/JovianPulse/AITranslator/releases/tag/windows-v1.6.16) | v1.6.17：自我測試、翻面、留言＋插件代理、Bilibili QR 登入、登入盤點 |
+| Android App | `apps/android/` | [v1.6.23 prerelease](https://github.com/JovianPulse/AITranslator/releases/tag/android-v1.6.23)（debug 簽章、split ABI，arm64-v8a 29,849,689 bytes） | 本地模型自我測試、全螢幕翻面、影片留言翻譯、Google/Twitch 登入死按鈕修復、Bilibili QR 登入 |
+| Windows 本地版 | `apps/windows/` | [v1.6.17 preview](https://github.com/JovianPulse/AITranslator/releases/tag/windows-v1.6.17)（ZIP 694,826 bytes） | 自我測試、翻面、留言＋插件代理、Bilibili QR 登入、登入盤點 |
 | 瀏覽器插件 | `apps/extension/` | [v0.7.6](https://github.com/JovianPulse/AITranslator/releases/tag/extension-v0.7.6)（XPI 未簽章，zip／xpi 各 152,201 bytes） | — |
-| iOS 原型 | `apps/ios/` | [v0.4.4 unsigned](https://github.com/JovianPulse/AITranslator/releases/tag/ios-v0.4.4)（IPA 666,213 bytes，不能裝真 iPhone） | v0.4.5：雲端設定修復、自我測試、翻面、留言、登入盤點、Bilibili QR 登入 |
-| macOS 版 | `apps/macos/` | [v0.1.5 universal 未公證](https://github.com/JovianPulse/AITranslator/releases/tag/macos-v0.1.5)（DMG 1,541,258 bytes） | v0.1.6：自我測試、翻面、留言、登入入口補齊、Bilibili QR 登入 |
+| iOS 原型 | `apps/ios/` | [v0.4.5 unsigned](https://github.com/JovianPulse/AITranslator/releases/tag/ios-v0.4.5)（IPA 857,008 bytes，不能裝真 iPhone） | 雲端設定修復、自我測試、翻面、留言、登入盤點、Bilibili QR 登入 |
+| macOS 版 | `apps/macos/` | [v0.1.6 universal 未公證](https://github.com/JovianPulse/AITranslator/releases/tag/macos-v0.1.6)（DMG 1,972,558 bytes、app.zip 1,502,605 bytes） | 自我測試、翻面、留言、登入入口補齊、Bilibili QR 登入 |
 | Muse 空間版 | 原始碼不在 repo | space-2026.12.21.20（雲端翻譯前端根因修復、翻面、自我測試、留言、登入盤點、Bilibili QR 登入；.19 閃退防護） | — |
 
-待 CI 發版原因：私人 repo 的 GitHub Actions 免費額度用盡（macOS 建置消耗
-約 10 倍），2026-12-21 起 job 拿不到 runner；解法為 repo 改公開（標準
-runner 不限量），切換前先做全歷史敏感資料掃描。程式都已在 `main`。
+repo 已於 2026-12-21 改公開（切換前全歷史敏感資料掃描乾淨），
+GitHub Actions 標準 runner 不限量；四版 prerelease 已發，待真機／真帳號實測。
 
 ## 功能總覽
 
