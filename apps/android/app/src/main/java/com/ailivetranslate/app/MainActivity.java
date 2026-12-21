@@ -10652,7 +10652,7 @@ public class MainActivity extends Activity {
             + "if(typeof d.info.volume==='number')y.volume=d.info.volume;"
             + "if(typeof d.info.muted==='boolean')y.muted=d.info.muted;"
             + "if(typeof d.info.playbackRate==='number')y.rate=d.info.playbackRate;"
-            + "if(typeof d.info.currentTime==='number'){
+            + "if(typeof d.info.currentTime==='number'){"
             + "if(d.info.currentTime>y.time+0.1)y.lastAdvance=Date.now();"
             + "y.time=d.info.currentTime;}}}catch(err){}});"
             + "setInterval(function(){var f=document.getElementById('yt');"
