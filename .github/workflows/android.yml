@@ -51,7 +51,14 @@ jobs:
           # 一律 assembleRelease：debug 建置原生庫未最佳化，辨識會慢到逾時。
           # 無 keystore secrets 時 build.gradle 退回 debug 簽章（僅供測試）。
           # v1.6.9 先跑聊天解析單元測試（fixture），再一律 assembleRelease
-          gradle testReleaseUnitTest assembleRelease
+          set +e
+          gradle testReleaseUnitTest assembleRelease > build.log 2>&1
+          RC=$?
+          tail -60 build.log
+          if [ $RC -ne 0 ]; then
+            grep -E "error:|FAILED|What went wrong|FAILURE:|Exception|Unresolved reference|^e: |\.java:[0-9]+:" build.log | head -40 | while IFS= read -r l; do echo "::error::$l"; done
+            exit $RC
+          fi
           VER=$(grep -o 'versionName "[^"]*"' app/build.gradle | cut -d'"' -f2)
           if [ "$HAS_KEYSTORE" = "1" ]; then
             echo "簽章：正式 release keystore，可覆蓋更新。" > release-signing-note.md
