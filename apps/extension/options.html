@@ -96,6 +96,17 @@
 <p class="note">插件<b>未實作</b> Google OAuth 與 Bilibili 代登入（不內建共用 Client ID、不讀 Cookie）。需要登入時按下方按鈕開官方頁自行登入；登入後發言走頁面聊天框填入（預覽確認）或複製譯文備援。搜尋、聊天/彈幕/留言讀取與字幕翻譯不需登入。</p>
 <button id="ytLoginBtn" type="button">開啟 YouTube 官方頁登入（Google）</button>
 <button id="biliLoginBtn" type="button">開啟 Bilibili 官方登入頁</button>
+<div id="biliQrBox" style="margin-top:12px;border-top:1px solid #ddd;padding-top:10px">
+<p class="note"><b>Bilibili QR 掃碼登入</b>：先偵測瀏覽器是否已登入，已登入直接顯示帳號不重複登入；未登入顯示 QR（180 秒有效），用 Bilibili App 掃碼並在手機確認。用途：官方字幕、留言/彈幕發言（預覽確認）、帳號顯示。passport generate/poll 為<b>非官方文件端點</b>，Bilibili 改版可能失效；session 只存插件本機（遮罩、不進匯出）、只送 bilibili.com，不申請 cookies 權限（只加 passport.bilibili.com host 權限供掃碼登入）。</p>
+<div id="biliLoginStatus" class="note" style="white-space:pre-wrap">Bilibili 登入狀態偵測中…</div>
+<button id="biliQrBtn" type="button" class="primary">掃碼登入</button>
+<button id="biliQrRegen" type="button" style="display:none">重新產生 QR</button>
+<button id="biliLogoutBtn" type="button">登出 Bilibili（清除本機 session）</button>
+<div id="biliQrArea" style="display:none;margin-top:10px">
+<canvas id="biliQrCanvas" width="220" height="220" style="background:#fff;border:1px solid #ccc;border-radius:8px"></canvas>
+<div id="biliQrState" class="warn" style="margin-top:8px;white-space:pre-wrap"></div>
+</div>
+</div>
 <div id="loginGuideBox" class="warn" style="display:none;margin-top:10px;white-space:pre-wrap"></div>
 </fieldset>
 <details><summary>設定匯出／匯入／恢復預設</summary>
@@ -106,4 +117,4 @@
 <button id="resetBtn" type="button">恢復預設（保留金鑰）</button>
 </details>
 <button id="save" class="primary">儲存設定</button><button id="test">連線測試（分項：位址／金鑰／模型）</button>
-<div id="result"></div><script src="options.js"></script></body></html>
+<div id="result"></div><script src="qrcode.js"></script><script src="options.js"></script></body></html>

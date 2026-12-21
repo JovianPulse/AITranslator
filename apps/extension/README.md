@@ -15,6 +15,7 @@
 - **備援抓取**：DOM 抓不到（未捲到留言區、平台改版、B站 shadow DOM 未載入）時，YouTube 改自寫最小 Innertube 續載抓取（不碰 GPL、不讀 Cookie）；Bilibili 改公開評論介面經 Windows 本地版代理（`POST /api/extension/comments`，比照 Index 412 處理，插件不直連繞風控，需本地版開啟且支援留言代理）。備援失敗白話明示下一步，不假造留言。
 - **邊界**：翻譯走既有後端（Windows 本地版／雲端設定），無後端只顯示原文並明示；留言關閉明示；Twitch 無影片留言區，明示不適用（直播聊天用「聊」面板）；不讀 Cookie、不自動發言。fixture 測試全過（新增 test_comments）；真頁面留言 DOM／Innertube／B站代理待真瀏覽器實測。XPI 未簽章。
 - **登入死按鈕修正（同版）**：Firefox `browser.*` 的 sendMessage 回 promise 不觸發 callback，舊 send 包裝只靠 callback 會永遠等待、按鈕看似沒反應；全部 send 包裝改 callback＋promise 雙路並加 65 秒逾時白話說明。Twitch 裝置碼登入未填 Client ID 先引導並聚焦欄位、授權頁連結可點（自動開頁被擋有備援）、登出按鈕未登入也可按並明示；YouTube／Bilibili 登入未實作明示，設定頁新增按鈕開官方登入頁＋填框/複製備援；聊天發言三按鈕不 disabled，無預覽點擊給說明；popup 新增直達 Twitch 登入設定按鈕。test_login 覆蓋。
+- **Bilibili QR 掃碼登入（同版）**：設定頁先偵測瀏覽器是否已登入（nav isLogin＋B站頁面狀態），已登入直接顯示帳號不重複登入；未登入顯示 QR（passport generate、180 秒倒數、可重新產生），poll 狀態白話顯示（86101 等待掃碼／86090 已掃碼待手機確認／0 成功／86038 過期）。成功 session 只存插件本機儲存（遮罩顯示、不進設定匯出/log）、只送 bilibili.com，登出清除；不申請 cookies 權限，只加 `passport.bilibili.com` host 權限供掃碼登入。用途：官方字幕、留言/彈幕發言預覽確認、帳號顯示。passport generate/poll 為非官方文件端點，Bilibili 改版可能失效，介面明示並保留官方登入頁備援。QR 以自寫產生器在本機繪製，登入 URL 不送第三方。test_bili_qr 覆蓋狀態機/儲存清除；真瀏覽器掃碼待實測。
 
 ## 全螢幕字幕疊加與登入提示明示（v0.7.5）
 

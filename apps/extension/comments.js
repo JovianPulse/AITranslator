@@ -425,6 +425,23 @@
     if (scanTimer) { clearTimeout(scanTimer); scanTimer = null; }
   }
 
+  // Bilibili 頁面登入狀態偵測：供設定頁 QR 登入先判斷已登入不重複掃碼。
+  // 只存是否登入與顯示名（本機），不讀 Cookie。
+  function detectBiliPageLogin() {
+    if (platform !== "bilibili") return;
+    try {
+      const avatar = document.querySelector(
+        ".header-avatar-wrap img, .bili-avatar img, .mini-avatar img, a.header-avatar-wrap");
+      const nameEl = document.querySelector(".header-avatar-wrap .nickname, .user-name, .mini-avatar .name");
+      const loginBtn = document.querySelector(".header-login-entry, .login-btn, a[href*='passport.bilibili.com/login']");
+      const name = nameEl ? nameEl.textContent.trim() : "";
+      const loggedIn = !!avatar && !loginBtn;
+      api.storage.local.set({ biliPageLogin: { loggedIn, name, at: Date.now() } });
+    } catch (e) { /* 偵測失敗不影響留言功能 */ }
+  }
+  detectBiliPageLogin();
+  setInterval(detectBiliPageLogin, 15000);
+
   buildUI();
   // SPA 換片時更新按鈕提示（不自動開啟，避免額外費用）
   setInterval(() => { if (enabled && location.href !== lastHref) scan(false); }, 2000);

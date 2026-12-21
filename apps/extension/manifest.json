@@ -43,7 +43,7 @@
       "run_at": "document_idle"
     }
   ],
-  "description": "愛翻譯（AI 翻譯）：YouTube／Twitch／Bilibili 即時翻譯字幕（雙軌精修：快速軌即時＋Index 批次精修經 Windows 本地版代理，未啟用範本/未連本地版明示不可用）、Bilibili 搜尋結果批次翻譯與關鍵字翻譯、Bilibili 直播彈幕 DOM 翻譯與發言草稿填框（不自動送出、不讀 Cookie）、聊天室、影片留言讀取＋翻譯（YouTube／Bilibili 留言 DOM 主路徑、捲動自動補翻，DOM 抓不到退 Innertube／B站公開評論經 Windows 本地版代理，留言關閉明示，Twitch 不適用）、搜尋、文字與圖片翻譯、語音／對話翻譯。需自備雲端或 Windows 本地後端（可選 Bilibili Index-Translate 免費公開 API 範本，經本地版代理），插件本身不含模型、不能連 Muse。",
+  "description": "愛翻譯（AI 翻譯）：YouTube／Twitch／Bilibili 即時翻譯字幕（雙軌精修：快速軌即時＋Index 批次精修經 Windows 本地版代理，未啟用範本/未連本地版明示不可用）、Bilibili 搜尋結果批次翻譯與關鍵字翻譯、Bilibili 直播彈幕 DOM 翻譯與發言草稿填框（不自動送出、不讀 Cookie）、聊天室、Bilibili QR 掃碼登入（先偵測已登入、QR 180 秒、session 存插件本機遮罩不匯出、只送 bilibili.com、非官方文件端點風險明示；host 權限加 passport.bilibili.com 供掃碼登入、不申請 cookies 權限）、影片留言讀取＋翻譯（YouTube／Bilibili 留言 DOM 主路徑、捲動自動補翻，DOM 抓不到退 Innertube／B站公開評論經 Windows 本地版代理，留言關閉明示，Twitch 不適用）、搜尋、文字與圖片翻譯、語音／對話翻譯。需自備雲端或 Windows 本地後端（可選 Bilibili Index-Translate 免費公開 API 範本，經本地版代理），插件本身不含模型、不能連 Muse。",
   "host_permissions": [
     "*://*.youtube.com/*",
     "*://*.twitch.tv/*",
@@ -52,7 +52,8 @@
     "https://api.twitch.tv/*",
     "https://id.twitch.tv/*",
     "https://api.bilibili.com/*",
-    "https://b23.tv/*"
+    "https://b23.tv/*",
+    "https://passport.bilibili.com/*"
   ],
   "manifest_version": 3,
   "name": "愛翻譯（AI 翻譯）",

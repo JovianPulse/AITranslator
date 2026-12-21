@@ -299,5 +299,84 @@ $("ytLoginBtn").addEventListener("click",()=>loginGuide(
 $("biliLoginBtn").addEventListener("click",()=>loginGuide(
   "Bilibili 登入：插件不代登入、不讀取/外傳 SESSDATA Cookie、不要求貼 Cookie。已為你開啟 Bilibili 官方登入頁，請自行登入；登入後回影片頁，插件只用頁面顯示內容（字幕 DOM／播放音訊／留言 DOM）。未登入也可匿名觀看與搜尋（畫質/官方字幕可能受限，跳出登入提示可關閉繼續看）。",
   "https://passport.bilibili.com/login"));
+
+// Bilibili QR 掃碼登入：先偵測已登入不重複登入；QR 180 秒倒數/重新產生；
+// poll 狀態白話顯示；成功 session 存插件本機（背景處理，遮罩顯示）。
+let biliQrTimer=null,biliQrKey="",biliQrLeft=0;
+function stopBiliQr(){if(biliQrTimer){clearInterval(biliQrTimer);biliQrTimer=null;}}
+async function refreshBiliLoginStatus(){
+  const el=$("biliLoginStatus");
+  const r=await send({type:"biliLoginStatus"});
+  if(!r||!r.ok){el.textContent="Bilibili 登入狀態偵測失敗："+((r&&r.error)||"無回應")+"。下一步：重新整理設定頁，或開 Bilibili 頁確認登入狀態。";return null;}
+  el.textContent=r.note+(r.sessionMasked?"｜session "+r.sessionMasked:"");
+  $("biliQrBtn").textContent=r.loggedIn?"已登入（重新掃碼同步）":"掃碼登入";
+  return r;
+}
+async function pollBiliQr(){
+  if(!biliQrKey)return;
+  const r=await send({type:"biliQrPoll",qrcodeKey:biliQrKey});
+  const stateEl=$("biliQrState");
+  if(r&&r.state==="done"){
+    stopBiliQr();biliQrKey="";
+    stateEl.textContent=r.note;
+    $("biliQrRegen").style.display="none";
+    refreshBiliLoginStatus();
+    return;
+  }
+  if(r&&(r.state==="waiting"||r.state==="scanned")){
+    stateEl.textContent=r.note+"（QR 剩餘約 "+biliQrLeft+" 秒）";
+    return;
+  }
+  stopBiliQr();
+  stateEl.textContent=(r&&(r.note||r.error))||"掃碼登入失敗：無回應。下一步：重新產生 QR 再試。";
+  $("biliQrRegen").style.display="";
+}
+async function startBiliQr(){
+  stopBiliQr();
+  const area=$("biliQrArea"),stateEl=$("biliQrState");
+  area.style.display="block";stateEl.textContent="偵測登入狀態中…";
+  const st=await refreshBiliLoginStatus();
+  if(st&&st.loggedIn){
+    stateEl.textContent="瀏覽器已登入 Bilibili"+(st.account?"（"+st.account+"）":"")+"，不需重複掃碼。若要換帳號，先按「登出 Bilibili」或在官方頁登出後再掃碼。";
+    return;
+  }
+  stateEl.textContent="產生 QR 中…";
+  const r=await send({type:"biliQrGenerate"});
+  if(!r||!r.ok){stateEl.textContent="QR 產生失敗："+((r&&r.error)||"無回應");$("biliQrRegen").style.display="";return;}
+  biliQrKey=r.qrcodeKey;biliQrLeft=r.expiresIn||180;
+  try{
+    if(typeof AiltQr==="undefined")throw new Error("QR 產生器未載入");
+    AiltQr.drawToCanvas($("biliQrCanvas"),r.url,5);
+  }catch(e){
+    stateEl.textContent="QR 繪製失敗："+String(e&&e.message||e)+"。下一步：重新整理設定頁，或開官方登入頁自行登入。";
+    $("biliQrRegen").style.display="";return;
+  }
+  $("biliQrRegen").style.display="none";
+  stateEl.textContent=r.note+"（QR 剩餘約 "+biliQrLeft+" 秒）";
+  let tick=0;
+  biliQrTimer=setInterval(()=>{
+    biliQrLeft-=1;tick+=1;
+    if(biliQrLeft<=0){
+      stopBiliQr();biliQrKey="";
+      stateEl.textContent="QR 已過期（180 秒），請按「重新產生 QR」。";
+      $("biliQrRegen").style.display="";
+      return;
+    }
+    if(tick%2===0)pollBiliQr();
+    else if(/剩餘約/.test(stateEl.textContent))
+      stateEl.textContent=stateEl.textContent.replace(/剩餘約 \d+ 秒/,"剩餘約 "+biliQrLeft+" 秒");
+  },1000);
+}
+$("biliQrBtn").addEventListener("click",startBiliQr);
+$("biliQrRegen").addEventListener("click",startBiliQr);
+$("biliLogoutBtn").addEventListener("click",async()=>{
+  stopBiliQr();biliQrKey="";
+  const el=$("biliLoginStatus");el.textContent="登出 Bilibili 中…";
+  const r=await send({type:"biliLogout"});
+  el.textContent=(r&&r.note)||"登出失敗："+((r&&r.error)||"無回應");
+  $("biliQrArea").style.display="none";
+  refreshBiliLoginStatus();
+});
+refreshBiliLoginStatus();
 load();
 refreshTwitchStatus();

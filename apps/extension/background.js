@@ -1856,6 +1856,134 @@ async function commentsFetch(s, msg) {
   }
 }
 
+
+// ---------- Bilibili QR 掃碼登入（v0.7.6，非官方文件端點） ----------
+// passport generate/poll 為非官方文件端點，Bilibili 改版可能失效，UI 明示風險。
+// 先偵測瀏覽器是否已登入（nav isLogin＋頁面狀態），已登入不重複登入。
+// session 只存插件本機儲存（獨立鍵 biliSession，遮罩顯示、不進匯出/log），
+// 只送 bilibili.com（瀏覽器 cookie 同步），不送 Windows 本地版或第三方。
+// 不申請 cookies 權限；只加 passport.bilibili.com host 權限（manifest 明示）。
+function classifyBiliQrPoll(data) {
+  const d = (data && data.data) || {};
+  const code = typeof d.code === "number" ? d.code : null;
+  if (code === 0) return { state: "done", code, label: "登入成功" };
+  if (code === 86101) return { state: "waiting", code, label: "等待掃碼：請用 Bilibili App 掃描 QR" };
+  if (code === 86090) return { state: "scanned", code, label: "已掃碼，請在手機上確認登入" };
+  if (code === 86038) return { state: "expired", code, label: "QR 已過期，請重新產生" };
+  return { state: "error", code,
+    label: "掃碼登入狀態異常（code " + (code == null ? "未知" : code) + "）：" +
+      String(d.message || (data && data.message) || "") + "。下一步：重新產生 QR 再試。" };
+}
+function parseBiliSessionUrl(url) {
+  try {
+    const u = new URL(String(url || ""));
+    if (!/(^|\.)bilibili\.com$/i.test(u.hostname)) return null;
+    const get = (k) => u.searchParams.get(k) || "";
+    const sess = get("SESSDATA");
+    if (!sess) return null;
+    return { sessdata: sess, biliJct: get("bili_jct"), dedeUserId: get("DedeUserID"),
+             dedeUserIdCkMd5: get("DedeUserID__ckMd5"), sid: get("sid") };
+  } catch (e) { return null; }
+}
+function maskBiliSession(sess) {
+  if (!sess || !sess.sessdata) return "";
+  return sess.sessdata.slice(0, 4) + "…" + sess.sessdata.slice(-4) + "（遮罩）";
+}
+async function getBiliSession() {
+  const got = await api.storage.local.get("biliSession");
+  return (got && got.biliSession) || null;
+}
+async function biliLoginStatus() {
+  let nav = null, navError = "";
+  try {
+    const r = await fetchRawJson(BILI_API + "/x/web-interface/nav",
+      { credentials: "include" }, 15000, "Bilibili 登入狀態");
+    nav = r.data && r.data.data;
+    if (!r.ok) navError = "HTTP " + r.status;
+  } catch (e) { navError = String(e && e.message || e); }
+  const got = await api.storage.local.get(["biliSession", "biliPageLogin"]);
+  const sess = got && got.biliSession;
+  const page = got && got.biliPageLogin;
+  const pageFresh = page && page.at && (Date.now() - page.at < 10 * 60 * 1000);
+  if (nav && nav.isLogin) {
+    return { ok: true, loggedIn: true, source: "browser",
+      account: nav.uname || "", mid: nav.mid || "",
+      sessionMasked: maskBiliSession(sess),
+      note: "瀏覽器已登入 Bilibili" + (nav.uname ? "（" + nav.uname + "）" : "") +
+        "，不需重複掃碼。官方字幕/留言/彈幕以頁面登入狀態為準。" };
+  }
+  if (pageFresh && page.loggedIn) {
+    return { ok: true, loggedIn: true, source: "page",
+      account: page.name || "", mid: "", sessionMasked: maskBiliSession(sess),
+      note: "Bilibili 頁面顯示已登入" + (page.name ? "（" + page.name + "）" : "") +
+        "，不需重複掃碼。" };
+  }
+  return { ok: true, loggedIn: false, source: sess ? "stored-session" : "none",
+    account: (sess && sess.account) || "", mid: (sess && sess.dedeUserId) || "",
+    sessionMasked: maskBiliSession(sess),
+    note: sess
+      ? "插件存有先前掃碼 session（" + maskBiliSession(sess) + "），但瀏覽器目前未偵測到登入狀態；可重新掃碼同步，或先開 Bilibili 頁確認。"
+      : "尚未登入 Bilibili。可掃碼登入，或開官方登入頁自行登入；未登入也可匿名觀看/搜尋。" +
+        (navError ? "（狀態偵測失敗：" + navError + "）" : "") };
+}
+async function biliQrGenerate() {
+  const r = await fetchRawJson(
+    "https://passport.bilibili.com/x/passport-login/web/qrcode/generate",
+    { credentials: "include" }, 15000, "Bilibili QR 產生");
+  const d = r.data && r.data.data;
+  if (!r.ok || !d || !d.url || !d.qrcode_key)
+    return { ok: false, error: "QR 產生失敗（HTTP " + r.status + "）。非官方文件端點可能已改版；下一步：重新產生，或開官方登入頁自行登入。" };
+  return { ok: true, url: d.url, qrcodeKey: d.qrcode_key, expiresIn: 180,
+    note: "請用 Bilibili App 掃碼並在手機確認（180 秒內有效）。非官方文件端點，Bilibili 改版可能失效。" };
+}
+async function biliQrPoll(qrcodeKey) {
+  if (!qrcodeKey) return { ok: false, state: "error", error: "沒有進行中的掃碼登入。下一步：按「掃碼登入」產生 QR。" };
+  const r = await fetchRawJson(
+    "https://passport.bilibili.com/x/passport-login/web/qrcode/poll?qrcode_key=" +
+      encodeURIComponent(qrcodeKey),
+    { credentials: "include" }, 15000, "Bilibili QR 輪詢");
+  if (!r.ok)
+    return { ok: false, state: "error",
+      error: "掃碼狀態查詢失敗（HTTP " + r.status + "）。非官方文件端點可能已改版；下一步：重新產生 QR，或開官方登入頁自行登入。" };
+  const cls = classifyBiliQrPoll(r.data);
+  if (cls.state !== "done")
+    return { ok: cls.state !== "error", state: cls.state, code: cls.code, note: cls.label,
+             error: cls.state === "error" ? cls.label : "" };
+  const d = (r.data && r.data.data) || {};
+  const sess = parseBiliSessionUrl(d.url) || {};
+  const stored = Object.assign({}, sess, {
+    refreshToken: d.refresh_token || "", savedAt: Date.now(), account: "" });
+  // 取帳號顯示（瀏覽器 cookie 已由 poll 回應同步；失敗不擋登入）
+  try {
+    const navR = await fetchRawJson(BILI_API + "/x/web-interface/nav",
+      { credentials: "include" }, 15000, "Bilibili 登入狀態");
+    const nav = navR.data && navR.data.data;
+    if (nav && nav.isLogin) stored.account = nav.uname || "";
+    if (nav && nav.mid && !stored.dedeUserId) stored.dedeUserId = String(nav.mid);
+  } catch (e) { /* 帳號顯示失敗不擋登入 */ }
+  await api.storage.local.set({ biliSession: stored });
+  return { ok: true, state: "done", code: 0, account: stored.account,
+    sessionMasked: maskBiliSession(stored),
+    note: "掃碼登入成功" + (stored.account ? "（" + stored.account + "）" : "") +
+      "。session 只存插件本機（" + maskBiliSession(stored) +
+      "）、不進匯出、只送 bilibili.com；官方字幕/留言/彈幕以登入狀態為準，發言仍需預覽確認。" };
+}
+async function biliLogout() {
+  let exited = false;
+  try {
+    const r = await fetchRawJson("https://passport.bilibili.com/login/exit/v2",
+      { method: "POST", credentials: "include",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: "" },
+      10000, "Bilibili 登出");
+    exited = r.ok;
+  } catch (e) { exited = false; }
+  if (api.storage.local.remove) await api.storage.local.remove(["biliSession", "biliPageLogin"]);
+  else await api.storage.local.set({ biliSession: null, biliPageLogin: null });
+  return { ok: true, exited,
+    note: "已清除插件本機 Bilibili session" +
+      (exited ? "，並已向 Bilibili 送出登出。" : "（官方登出請求未成功，瀏覽器 cookie 可能仍在；如需完全登出請在 Bilibili 官方頁登出）。") };
+}
+
 api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   (async () => {
     try {
@@ -1998,6 +2126,14 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           translated_display: stripTerminalPeriod(translated),
           segment: segDiag, segment_reason: segReason,
           ms: Date.now() - t0, backend: usedBackend, diagnostics: diagSnapshot() });
+      } else if (msg.type === "biliLoginStatus") {
+        sendResponse(await biliLoginStatus());
+      } else if (msg.type === "biliQrGenerate") {
+        sendResponse(await biliQrGenerate());
+      } else if (msg.type === "biliQrPoll") {
+        sendResponse(await biliQrPoll(msg.qrcodeKey));
+      } else if (msg.type === "biliLogout") {
+        sendResponse(await biliLogout());
       } else if (msg.type === "commentsFetch") {
         sendResponse(await commentsFetch(s, msg));
       } else if (msg.type === "bilibiliSearch") {
@@ -2031,5 +2167,5 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { INDEX_TRANSLATE, isIndexEndpoint, indexPrompt, parseNumberedBatch, translate, translateOpenAI, translateBatchOpenAI, ocrViaLocalProxy, toTraditional, maybeTraditional, finalizeTraditional, simplifiedResidual, stripTerminalPeriod, SentenceSegmenter, extSegmenter, S2T_DIAG, DIAG, diagSnapshot, fetchJson, TRANSLATE_TIMEOUT_MS, STT_TIMEOUT_MS, recommendPath, backendOrder, backendReadyFor, DEFAULTS, PROVIDER_PRESETS, normalizeSettings, sanitizeExport, mergeImport, backendStatus, parseStreamText, listModels, testConnection, parseBatchJson, translateBatch, TWITCH_PUBLIC_CLIENT_ID, TWITCH_SCOPE, TWITCH_LOGIN_STEPS, maskSecret, twitchGqlBlocked, parseTwitchDirectory, parseTwitchUser, parseTwitchHelix, mergeTwitchResults, twitchDeviceBody, twitchDeviceTokenBody, twitchRefreshBody, classifyTwitchError, twitchSearchGuidance, twitchDirectorySearch, twitchSearch, bilibiliSearch, bilibiliResolve, bilibiliStatus, refineStatus, refineBatch, translateSearchTexts, composeDraft, refineState, commentsFetch, parseInnertubeComments, parseBiliReplyApi, extractYtInitialData, findCommentsContinuation, twitchAuthStatus, twitchDeviceStart, twitchDevicePoll, twitchLogout };
+  module.exports = { INDEX_TRANSLATE, isIndexEndpoint, indexPrompt, parseNumberedBatch, translate, translateOpenAI, translateBatchOpenAI, ocrViaLocalProxy, toTraditional, maybeTraditional, finalizeTraditional, simplifiedResidual, stripTerminalPeriod, SentenceSegmenter, extSegmenter, S2T_DIAG, DIAG, diagSnapshot, fetchJson, TRANSLATE_TIMEOUT_MS, STT_TIMEOUT_MS, recommendPath, backendOrder, backendReadyFor, DEFAULTS, PROVIDER_PRESETS, normalizeSettings, sanitizeExport, mergeImport, backendStatus, parseStreamText, listModels, testConnection, parseBatchJson, translateBatch, TWITCH_PUBLIC_CLIENT_ID, TWITCH_SCOPE, TWITCH_LOGIN_STEPS, maskSecret, twitchGqlBlocked, parseTwitchDirectory, parseTwitchUser, parseTwitchHelix, mergeTwitchResults, twitchDeviceBody, twitchDeviceTokenBody, twitchRefreshBody, classifyTwitchError, twitchSearchGuidance, twitchDirectorySearch, twitchSearch, bilibiliSearch, bilibiliResolve, bilibiliStatus, refineStatus, refineBatch, translateSearchTexts, composeDraft, refineState, biliLoginStatus, biliQrGenerate, biliQrPoll, biliLogout, classifyBiliQrPoll, parseBiliSessionUrl, maskBiliSession, commentsFetch, parseInnertubeComments, parseBiliReplyApi, extractYtInitialData, findCommentsContinuation, twitchAuthStatus, twitchDeviceStart, twitchDevicePoll, twitchLogout };
 }
