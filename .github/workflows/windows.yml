@@ -79,7 +79,10 @@ jobs:
             - 解壓縮後雙擊 `AILiveTranslate/start.bat`，瀏覽器開啟 `http://127.0.0.1:8772`；黑色視窗不要關。
             - 手機連區網：`start.bat --lan`，用主控台顯示的含 token 網址開啟，勿外流 token。
 
-            ## 本版內容（v1.6.12 全螢幕防卡住；含 v1.6.11 B站 AI 翻譯與雲端翻譯設定修正、v1.6.10 全螢幕整合/登入提示/延遲診斷）
+            ## 本版內容（v1.6.13 Bilibili 嵌入播放器覆寫 bug 修正；含 v1.6.12 全螢幕防卡住、v1.6.11 B站 AI 翻譯與雲端翻譯設定修正）
+            - 根因：影片頁 loadPlayer 把 Bilibili 官方嵌入 iframe（或禁止轉載白話說明＋「在 Bilibili 開啟」）放進播放器區後，後段平台分支對 Bilibili 也落入最後 else，覆寫成「此平台無法嵌入播放」——可嵌入影片看不到播放器、禁止轉載也看不到原因與替代路。改為 Bilibili 分支完整處理不再被覆寫（YouTube/Twitch/HLS/其他平台不變）。
+            - 搜尋結果標示轉載狀態：結果顯示後分批查證 rights.no_reprint（快取＋自我限流，不擋搜尋點選），標「禁止轉載 · 嵌入不能播」或「可嵌入播放」，查不到標未知不假裝。
+            - view 查詢失敗缺 aid/cid 時 pagelist 補 cid/分P；仍缺明示嵌入參數不完整與重試/官方頁下一步，不假裝正常。官方參數 aid/bvid/cid/p/isOutside、多P、番劇 episodeId/seasonId、直播 blanc、登入提示/地區/付費/刪除偵測、不可播停字幕管線維持。
             - 查證空間版全螢幕卡住同型問題：有同型，但不在 iframe 權限——YouTube/Twitch/Bilibili iframe 維持刻意不給 fullscreen/allowfullscreen（播放器內全螢幕會把字幕與聊天疊加留在跨來源 iframe 外；我方全螢幕對本頁播放器容器呼叫，不需要 iframe 權限，補上反而讓疊加消失）。
             - 我方「全螢幕＋聊天疊加」按鈕修正：2.5 秒逾時、防連按、進入/退出驗證（以實際全螢幕狀態為準）、全螢幕內右上角退出按鈕、Esc 退出還原聊天疊加開關、webkit/moz 前綴備援（Edge/Chrome/Firefox 標準 API 為主），可反覆進出。
             - 瀏覽器拒絕或逾時不進系統全螢幕時自動降級頁內放大：不移動/重載播放器、播放不中斷，翻譯字幕與聊天疊加保留，畫面明示不是系統全螢幕，按「退出放大」或 Esc 還原，不會卡住沒反應。
@@ -91,4 +94,4 @@ jobs:
             - 沿用 v1.6.10 全螢幕整合/Bilibili 登入提示/延遲診斷、v1.6.9 狀態查證與幻覺把關、v1.6.8 四項修正、v1.6.7 精修、v1.6.6 範本與插件代理。
 
             ## 未驗證
-            - Edge/Chrome/Firefox 真瀏覽器全螢幕進出（播放中反覆進出、字幕/聊天疊加同框、退出還原、拒絕時頁內放大）、Windows 真機雙擊/手感、真直播停頓斷句與 partial 替換、本地 STT 模型（Breeze/faster-whisper/SenseVoice）與雲端 STT、官方字幕/聊天彈幕/搜尋/圖文/對話語音各路徑繁體與句點、Index-Translate 長期可用性/限流，皆待使用者真機實測；不宣稱真機已確認。沙盒驗證：280 單元測試＋JS 全螢幕狀態機 Node DOM stub 實跑 7 情境通過（CI 見 Actions run），不宣稱真機已確認。
+            - Bilibili 可嵌入影片真瀏覽器實際播放、禁止轉載第一眼說明與官方頁替代、搜尋轉載標示、番劇/直播嵌入、Edge/Chrome/Firefox 全螢幕進出、Windows 真機雙擊/手感、真直播停頓斷句與 partial 替換、本地 STT 模型（Breeze/faster-whisper/SenseVoice）與雲端 STT、官方字幕/聊天彈幕/搜尋/圖文/對話語音各路徑繁體與句點、Index-Translate 長期可用性/限流，皆待使用者真機實測；不宣稱真機已確認。沙盒驗證：286 單元測試＋Node DOM stub 實跑 loadPlayer 五情境（可嵌入/禁止轉載/YouTube/HLS/其他）＋真連線查證 BV19AngzXEaF 禁止轉載與可嵌入影片完整參數通過（CI 見 Actions run），不宣稱真機已確認。
