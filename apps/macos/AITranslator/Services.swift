@@ -45,18 +45,26 @@ public func languageName(_ code: String) -> String {
 enum KeychainStore {
     private static let service = "com.ailivetranslate.app"
 
-    static func save(_ value: String, account: String) {
+    // v0.1.5：回傳是否真的寫入。先前忽略 SecItemAdd 結果，
+    // 寫入失敗介面仍顯示已設定、重啟後金鑰消失卻無提示。
+    @discardableResult
+    static func save(_ value: String, account: String) -> Bool {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
         ]
         SecItemDelete(query as CFDictionary)
-        if value.isEmpty { return }
+        if value.isEmpty {
+            return load(account: account).isEmpty
+        }
         var add = query
         add[kSecValueData as String] = Data(value.utf8)
         add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-        SecItemAdd(add as CFDictionary, nil)
+        guard SecItemAdd(add as CFDictionary, nil) == errSecSuccess
+        else { return false }
+        // 讀回驗證：寫入後讀不到就不算保存成功
+        return load(account: account) == value
     }
 
     static func load(account: String) -> String {
@@ -605,6 +613,13 @@ public enum TraditionalChinese {
                                  targetLang: String) -> String {
         guard targetLang == "zh-TW" else { return text }
         var out = text
+        // 保護「台灣」：Hans-Hant 可能把台→臺誤轉成「臺灣」；
+        // 本 App 台灣用語一律「台灣」，先佔位、後還原，
+        // 模型輸出「臺灣」也統一回「台灣」。
+        out = out.replacingOccurrences(of: "臺灣", with: "台灣")
+        let taiwanPlaceholder = "\u{E000}TW\u{E001}"
+        out = out.replacingOccurrences(
+            of: "台灣", with: taiwanPlaceholder)
         // 長詞優先，避免短詞先替換破壞長詞
         for (from, to) in taiwanVocabulary
             .sorted(by: { $0.0.count > $1.0.count }) where from != to {
@@ -617,19 +632,56 @@ public enum TraditionalChinese {
             .sorted(by: { $0.0.count > $1.0.count }) where from != to {
             out = out.replacingOccurrences(of: from, with: to)
         }
+        out = out.replacingOccurrences(
+            of: taiwanPlaceholder, with: "台灣")
+        out = out.replacingOccurrences(of: "臺灣", with: "台灣")
         if containsSimplifiedOnly(out) {
             lastDiagnostic =
                 "繁體保障：後處理後仍偵測到簡體專用字，已加強 prompt 重試一次；若仍出現請回報樣句。"
+        } else if BilibiliCore.containsCantonese(out) {
+            lastDiagnostic =
+                "繁體保障：譯文仍有粵語書面語字詞，已加強 prompt 重試一次；若仍出現請回報樣句。"
         }
         return out
     }
     public static let promptRequirement =
         "輸出必須是繁體中文（台灣）——嚴禁簡體字、嚴禁簡體中文詞彙"
-        + "（例如軟體不是软件、影片不是视频、網路不是网络）；"
-        + "每一個漢字都要用繁體字形。"
+        + "（例如軟體不是软件、影片不是视频、網路不是网络），"
+        + "嚴禁粵語書面語（不要用嘅、咗、喺、唔係等粵語字詞）；"
+        + "每一個漢字都要用繁體字形，台灣寫作「台灣」。"
+}
+
+// 雲端供應商範本（v0.1.5）：只預填端點，金鑰／模型由使用者
+// 填（本地端點免金鑰）；套用後讀回驗證，失敗明示、不假裝。
+public struct CloudProviderPreset: Identifiable {
+    public let id: String
+    public let name: String
+    public let endpoint: String
+    public let note: String
+    public static let all: [CloudProviderPreset] = [
+        CloudProviderPreset(
+            id: "openai", name: "OpenAI",
+            endpoint: "https://api.openai.com/v1",
+            note: "需自備 API 金鑰（存 Keychain、遮罩）"),
+        CloudProviderPreset(
+            id: "openrouter", name: "OpenRouter",
+            endpoint: "https://openrouter.ai/api/v1",
+            note: "需自備 API 金鑰（存 Keychain、遮罩）"),
+        CloudProviderPreset(
+            id: "ollama", name: "Ollama（自己電腦）",
+            endpoint: "http://192.168.1.10:11434/v1",
+            note: "IP 改成自己電腦區網 IP；本地端點免金鑰"),
+        CloudProviderPreset(
+            id: "lmstudio", name: "LM Studio（自己電腦）",
+            endpoint: "http://192.168.1.10:1234/v1",
+            note: "IP 改成自己電腦區網 IP；本地端點免金鑰"),
+    ]
 }
 
 public final class SettingsStore: ObservableObject {
+    // 保存失敗明示（v0.1.5）：Keychain／UserDefaults 寫入或
+    // 讀回驗證失敗時顯示，不再看起來已設定、實際用舊設定。
+    @Published public var lastSaveError: String = ""
     @Published public var backendType: BackendType {
         didSet { UserDefaults.standard.set(backendType.rawValue, forKey: "backendType") }
     }
@@ -655,10 +707,22 @@ public final class SettingsStore: ObservableObject {
     }
     // 金鑰只存 Keychain，不進 UserDefaults、不進 repo、介面遮罩顯示。
     @Published public var apiKey: String {
-        didSet { KeychainStore.save(apiKey, account: "apiKey") }
+        didSet {
+            if !KeychainStore.save(apiKey, account: "apiKey") {
+                lastSaveError = "金鑰保存失敗（Keychain 寫入後讀回不一致），重啟後可能消失；請重新輸入或檢查鑰匙圈權限。"
+            } else if lastSaveError.hasPrefix("金鑰保存失敗") {
+                lastSaveError = ""
+            }
+        }
     }
     @Published public var lanToken: String {
-        didSet { KeychainStore.save(lanToken, account: "lanToken") }
+        didSet {
+            if !KeychainStore.save(lanToken, account: "lanToken") {
+                lastSaveError = "金鑰保存失敗（Keychain 寫入後讀回不一致），重啟後可能消失；請重新輸入或檢查鑰匙圈權限。"
+            } else if lastSaveError.hasPrefix("金鑰保存失敗") {
+                lastSaveError = ""
+            }
+        }
     }
     // 發言三條路：自建 Client ID（不內建共用 ID）；token 存 Keychain。
     @Published public var googleClientId: String {
@@ -669,7 +733,13 @@ public final class SettingsStore: ObservableObject {
     }
     // 搜尋官方 API 金鑰備援（選填，Keychain 保存、遮罩顯示）
     @Published public var ytApiKey: String {
-        didSet { KeychainStore.save(ytApiKey, account: "ytApiKey") }
+        didSet {
+            if !KeychainStore.save(ytApiKey, account: "ytApiKey") {
+                lastSaveError = "金鑰保存失敗（Keychain 寫入後讀回不一致），重啟後可能消失；請重新輸入或檢查鑰匙圈權限。"
+            } else if lastSaveError.hasPrefix("金鑰保存失敗") {
+                lastSaveError = ""
+            }
+        }
     }
     @Published public var chatFontSize: Double {
         didSet { UserDefaults.standard.set(chatFontSize, forKey: "chatFontSize") }
@@ -790,6 +860,70 @@ public final class SettingsStore: ObservableObject {
         Self.subtitleToggleLabel(visible: subtitleVisible)
     }
 
+    // 範本套用＋讀回驗證（v0.1.5）：寫入後從 UserDefaults
+    // 讀回比對，成功才回 true；介面依此顯示已套用／失敗，
+    // 不再無條件宣稱已套用、實際仍用舊引擎。
+    @discardableResult
+    public func applyBackend(_ type: BackendType) -> Bool {
+        backendType = type
+        let ok = UserDefaults.standard.string(forKey: "backendType")
+            == type.rawValue && backendType == type
+        if !ok {
+            lastSaveError = "翻譯引擎保存失敗（讀回不一致），目前仍是舊引擎；請再試一次或重新啟動 App 後檢查。"
+        }
+        return ok
+    }
+    @discardableResult
+    public func applyIndexTemplate() -> Bool {
+        applyBackend(.indexTranslate)
+    }
+    @discardableResult
+    public func disableIndexTemplate() -> Bool {
+        // 停用後退回既有設定：有端點＋模型用 OpenAI 相容，
+        // 有 Windows 位址用區網，否則未設定（只顯示原文）。
+        if !endpoint.trimmingCharacters(in: .whitespaces).isEmpty
+            && !model.trimmingCharacters(in: .whitespaces).isEmpty {
+            return applyBackend(.openAICompatible)
+        }
+        if !windowsURL.trimmingCharacters(in: .whitespaces).isEmpty {
+            return applyBackend(.windowsLocal)
+        }
+        return applyBackend(.none)
+    }
+    @discardableResult
+    public func applyProviderPreset(
+        _ preset: CloudProviderPreset) -> Bool {
+        endpoint = preset.endpoint
+        let endpointOK = UserDefaults.standard.string(
+            forKey: "endpoint") == preset.endpoint
+        let backendOK = applyBackend(.openAICompatible)
+        let ok = endpointOK && backendOK
+        if !ok {
+            lastSaveError = "供應商範本套用失敗（保存讀回不一致），端點可能仍是舊值；請檢查後再試。"
+        }
+        return ok
+    }
+    // 目前有效設定（介面顯示用）：引擎＋實際端點／模型／金鑰狀態
+    public var effectiveEngineSummary: String {
+        switch backendType {
+        case .none:
+            return "目前翻譯引擎：未設定（只顯示原文）"
+        case .indexTranslate:
+            return "目前翻譯引擎："
+                + BilibiliCore.indexTranslateTemplateName
+                + "（\(BilibiliCore.indexTranslateModel)，免金鑰，"
+                + "文字送 Bilibili）"
+        case .openAICompatible:
+            return "目前翻譯引擎：OpenAI 相容端點"
+                + "（\(endpoint.isEmpty ? "端點未填" : endpoint)"
+                + "／模型 \(model.isEmpty ? "未填" : model)"
+                + "／金鑰 \(maskedSecret(apiKey))）"
+        case .windowsLocal:
+            return "目前翻譯引擎：Windows 本地版（區網）"
+                + "（\(windowsURL.isEmpty ? "位址未填" : windowsURL)）"
+        }
+    }
+
     public var hasBackend: Bool {
         switch backendType {
         case .none: return false
@@ -836,6 +970,21 @@ public enum TranslationError: LocalizedError {
         case .badURL:
             return "後端位址格式不正確，請檢查設定。"
         case .http(let code, let body):
+            // 412：端點 WAF 擋下非瀏覽器身分請求（Index-Translate
+            // 已查證）；白話明示、不無限重試，呼叫端退回既有後端。
+            if code == 412 {
+                return "翻譯端點暫時擋下請求（HTTP 412，網站防護 WAF）。"
+                    + "已自動退回既有後端（有設定時）或顯示原文，"
+                    + "不會無限重試；稍後再試，或改用其他翻譯引擎。"
+            }
+            if code == 429 {
+                return "翻譯端點要求放慢請求（HTTP 429 限流）。"
+                    + "已退回既有後端或顯示原文，稍後再試。"
+            }
+            if code == 401 || code == 403 {
+                return "翻譯端點拒絕存取（HTTP \(code)），"
+                    + "請檢查 API 金鑰與模型名稱是否正確。"
+            }
             return "後端回應 HTTP \(code)\(body.isEmpty ? "" : "：\(body)")"
         case .badResponse:
             return "後端回傳格式不符，無法取得譯文。"
@@ -963,9 +1112,11 @@ public struct TranslationService {
         req.timeoutInterval = 30
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if indexTemplate {
-            // iOS 直連必須自訂 UA（特定 UA 會被 WAF 回 412）
-            req.setValue(BilibiliCore.indexTranslateUserAgent,
-                         forHTTPHeaderField: "User-Agent")
+            // WAF：帶瀏覽器 UA＋Referer/Origin（非瀏覽器身分
+            // 可能回 HTTP 412）；412 白話明示退回、不重試。
+            for (field, value) in BilibiliCore.indexTranslateHeaders {
+                req.setValue(value, forHTTPHeaderField: field)
+            }
         }
         if useKey && !settings.apiKey.isEmpty {
             req.setValue("Bearer \(settings.apiKey)", forHTTPHeaderField: "Authorization")
@@ -990,8 +1141,9 @@ public struct TranslationService {
         if target == "zh-TW" {
             systemPrompt += "\n" + TraditionalChinese.promptRequirement
             if isZhRetry {
-                systemPrompt += "上一版仍有簡體字，這次逐字檢查，"
-                    + "全部改用繁體字形與台灣詞彙。"
+                systemPrompt += "上一版仍有簡體字或粵語書面語，"
+                    + "這次逐字檢查，全部改用繁體字形與台灣詞彙，"
+                    + "不要用嘅、咗、喺、唔係等粵語字詞。"
             }
         }
         systemPrompt += SentenceSegmenter.contextInstruction(
@@ -1020,7 +1172,8 @@ public struct TranslationService {
         var out = content.trimmingCharacters(in: .whitespacesAndNewlines)
         out = TraditionalChinese.normalize(out, targetLang: target)
         if target == "zh-TW" && !isZhRetry
-            && TraditionalChinese.containsSimplifiedOnly(out) {
+            && (TraditionalChinese.containsSimplifiedOnly(out)
+                || BilibiliCore.containsCantonese(out)) {
             // 仍有簡體專用字：加強 prompt 重試一次（診斷已記錄）
             if let retry = try? await translateOpenAI(
                 text, target: target, baseOverride: baseOverride,
@@ -1157,8 +1310,9 @@ public struct TranslationService {
             req.timeoutInterval = 60
             req.setValue("application/json",
                          forHTTPHeaderField: "Content-Type")
-            req.setValue(BilibiliCore.indexTranslateUserAgent,
-                         forHTTPHeaderField: "User-Agent")
+            for (field, value) in BilibiliCore.indexTranslateHeaders {
+                req.setValue(value, forHTTPHeaderField: field)
+            }
             let dataURL = "data:image/jpeg;base64,"
                 + jpegData.base64EncodedString()
             let body: [String: Any] = [
@@ -1201,8 +1355,79 @@ public struct TranslationService {
         }
     }
 
-    // 連線測試（設定頁一鍵驗證）：文字與圖文分開測，
-    // 回傳白話結果含延遲；不要求假金鑰。
+    // 模型清單（v0.1.5）：GET {端點}/models；Index 範本帶
+    // 瀏覽器身分標頭、免金鑰；自訂端點帶使用者金鑰（有填時）。
+    public func fetchModels() async throws -> [String] {
+        let base: String
+        var headers: [String: String] = [:]
+        if settings.backendType == .indexTranslate {
+            base = BilibiliCore.indexTranslateBaseURL
+            headers = BilibiliCore.indexTranslateHeaders
+        } else {
+            base = settings.endpoint
+                .trimmingCharacters(in: .whitespaces)
+            if !settings.apiKey.isEmpty {
+                headers["Authorization"] = "Bearer \(settings.apiKey)"
+            }
+        }
+        var trimmed = base
+        while trimmed.hasSuffix("/") { trimmed.removeLast() }
+        guard !trimmed.isEmpty,
+              let url = URL(string: trimmed + "/models") else {
+            throw TranslationError.badURL
+        }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 20
+        for (field, value) in headers {
+            req.setValue(value, forHTTPHeaderField: field)
+        }
+        let data = try await perform(req)
+        guard let json = LiveChatCore.parseJSON(data),
+              let list = json["data"] as? [Any] else {
+            throw TranslationError.badResponse
+        }
+        return list.compactMap {
+            ($0 as? [String: Any])?["id"] as? String
+        }.sorted()
+    }
+    public func testModels() async -> String {
+        let start = Date()
+        do {
+            let models = try await fetchModels()
+            let sec = Date().timeIntervalSince(start)
+            if models.isEmpty {
+                return String(format: "模型清單測試：端點有回應"
+                    + "（%.1f 秒）但清單是空的，請確認端點正確。", sec)
+            }
+            return String(format: "模型清單測試成功（%.1f 秒，"
+                + "共 %d 個）：%@", sec, models.count,
+                models.prefix(8).joined(separator: "、"))
+        } catch {
+            let msg = (error as? LocalizedError)?.errorDescription
+                ?? error.localizedDescription
+            return "模型清單測試失敗：\(msg)"
+        }
+    }
+    // 連線分項測試（v0.1.5）：文字／模型清單／圖文分開測，
+    // 各自白話結果含延遲；不要求假金鑰、不無限重試。
+    public func testText() async -> String {
+        if settings.backendType == .indexTranslate {
+            return await testIndexText()
+        }
+        let start = Date()
+        do {
+            let out = try await translate(
+                "こんにちは、今日の配信へようこそ！",
+                targetLang: "zh-TW", purpose: .chat)
+            let sec = Date().timeIntervalSince(start)
+            return String(format: "文字測試成功（%.1f 秒）：%@",
+                          sec, out)
+        } catch {
+            let msg = (error as? LocalizedError)?.errorDescription
+                ?? error.localizedDescription
+            return "文字測試失敗：\(msg)"
+        }
+    }
     public func testIndexText() async -> String {
         let start = Date()
         do {

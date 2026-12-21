@@ -925,10 +925,56 @@ public enum BilibiliCore {
     public static let indexTranslateBaseURL =
         "https://index-translate.bilibili.com/v1"
     public static let indexTranslateModel = "Index-Translate-35B-A3B"
+    // v0.1.5：端點 WAF 對非瀏覽器身分請求可能回 HTTP 412
+    // （空間版已查證）；改帶瀏覽器 UA＋Referer/Origin。412 時
+    // 白話明示並退回既有後端，不無限重試（見 TranslationError）。
     public static let indexTranslateUserAgent =
-        "Index-Translate-Client/1.0"
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+        + "AppleWebKit/605.1.15 (KHTML, like Gecko) "
+        + "Version/17.4 Safari/605.1.15"
+    public static let indexTranslateReferer =
+        "https://index-translate.bilibili.com/"
+    public static let indexTranslateOrigin =
+        "https://index-translate.bilibili.com"
+    public static var indexTranslateHeaders: [String: String] {
+        ["User-Agent": indexTranslateUserAgent,
+         "Referer": indexTranslateReferer,
+         "Origin": indexTranslateOrigin]
+    }
     public static let indexTranslateTemplateName =
-        "Bilibili Index-Translate（免費公開 API，免申請）"
+        "B站 AI 翻譯（Index-Translate，免費免金鑰）"
+    // 粵語書面語殘留標記（繁體台灣目標不得出現）：偵測後加強
+    // prompt 重試一次，仍殘留則明示診斷，不假裝台灣繁體。
+    public static let cantoneseMarkers: [String] = [
+        "嘅", "咗", "喺", "唔係", "唔好", "冇", "佢哋", "我哋",
+        "你哋", "點解", "乜嘢", "咁樣", "嗰個", "呢個", "嚟",
+        "畀", "睇", "瞓", "食咗", "去咗", "係咪", "唔該",
+    ]
+    public static func containsCantonese(_ text: String) -> Bool {
+        cantoneseMarkers.contains { text.contains($0) }
+    }
+    // prompt 語言名一律中文：英文語言名混入 prompt 曾造成
+    // 粵語書面語輸出（空間版已查證）；代碼先映射中文名。
+    public static func promptTargetName(_ targetLang: String) -> String {
+        switch targetLang {
+        case "zh-TW":
+            return "繁體中文（台灣）——嚴禁簡體字、嚴禁簡體中文詞彙"
+                + "（軟體不是软件、影片不是视频、網路不是网络），"
+                + "嚴禁粵語書面語（不要用嘅、咗、喺、唔係等粵語字詞），"
+                + "使用台灣慣用詞彙與標點，每一個漢字都要用繁體字形"
+        case "zh-CN": return "簡體中文"
+        case "ja": return "日文"
+        case "en": return "英文"
+        case "ko": return "韓文"
+        case "es": return "西班牙文"
+        case "fr": return "法文"
+        case "de": return "德文"
+        case "vi": return "越南文"
+        case "th": return "泰文"
+        case "id": return "印尼文"
+        default: return targetLang
+        }
+    }
 
     // 用途分開 prompt：聊天／彈幕、字幕、圖文各自模板。
     public enum IndexPurpose: String {
@@ -940,11 +986,7 @@ public enum BilibiliCore {
     public static func indexPrompt(purpose: IndexPurpose,
                                    targetLang: String,
                                    glossary: String = "") -> String {
-        let target = targetLang == "zh-TW"
-            ? "繁體中文（台灣）——嚴禁簡體字、嚴禁簡體中文詞彙"
-                + "（軟體不是软件、影片不是视频、網路不是网络），"
-                + "使用台灣慣用詞彙與標點，每一個漢字都要用繁體字形"
-            : targetLang
+        let target = promptTargetName(targetLang)
         var prompt: String
         switch purpose {
         case .chat:
@@ -1023,11 +1065,7 @@ public enum BilibiliCore {
     public static func refinePrompt(targetLang: String,
                                     context: String,
                                     glossary: String = "") -> String {
-        let target = targetLang == "zh-TW"
-            ? "繁體中文（台灣）——嚴禁簡體字、嚴禁簡體中文詞彙"
-                + "（軟體不是软件、影片不是视频、網路不是网络），"
-                + "使用台灣慣用詞彙與標點，每一個漢字都要用繁體字形"
-            : targetLang
+        let target = promptTargetName(targetLang)
         var prompt = "你是字幕／彈幕精修翻譯。依前後文、角色名與"
             + "術語表，把編號行精修翻譯為\(target)，只輸出譯文，"
             + "保留行數、順序與行首編號，專有名詞與人名一致，"

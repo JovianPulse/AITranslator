@@ -414,10 +414,15 @@ final class BilibiliCoreTests: XCTestCase {
             targetLang: "zh-TW")
         XCTAssertTrue(prompt.contains("繁體中文（台灣）"))
         XCTAssertTrue(prompt.contains("嚴禁簡體字"))
-        XCTAssertEqual(BilibiliCore.indexTranslateUserAgent,
-                       "Index-Translate-Client/1.0")
+        // v0.1.5：瀏覽器身分 UA＋Referer/Origin（WAF 412 對策）
+        XCTAssertTrue(BilibiliCore.indexTranslateUserAgent
+            .hasPrefix("Mozilla/5.0"))
+        XCTAssertEqual(BilibiliCore.indexTranslateHeaders["Referer"],
+                       "https://index-translate.bilibili.com/")
+        XCTAssertEqual(BilibiliCore.indexTranslateHeaders["Origin"],
+                       "https://index-translate.bilibili.com")
         XCTAssertEqual(BilibiliCore.indexTranslateTemplateName,
-                       "Bilibili Index-Translate（免費公開 API，免申請）")
+                       "B站 AI 翻譯（Index-Translate，免費免金鑰）")
         // 用途分開 prompt＋術語表
         let sub = BilibiliCore.indexPrompt(
             purpose: .subtitle, targetLang: "zh-TW",

@@ -12,6 +12,14 @@ import UniformTypeIdentifiers
 // 檔案選取、截圖 OCR）。邊界：不能直接連 Muse；官方播放器全螢幕由
 // 系統接管時無法疊加翻譯字幕；會員／地區／付費限制不繞過。
 
+// 版號可見（v0.1.5）：側邊欄底部＋設定頁頂部顯示，
+// 不用捲到「關於」才看得到。
+ var appVersionText: String {
+    let v = Bundle.main.infoDictionary?[
+        "CFBundleShortVersionString"] as? String ?? "0.1.5"
+    return "愛翻譯 macOS v\(v)（ad-hoc 簽章、未公證）"
+}
+
 struct ContentView: View {
     @EnvironmentObject var settings: SettingsStore
     @State private var selection: String? = "video"
@@ -32,7 +40,18 @@ struct ContentView: View {
                     .tag("settings")
             }
             .navigationTitle("愛翻譯")
-            .frame(minWidth: 190)
+            .frame(minWidth: 170)
+            .safeAreaInset(edge: .bottom) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(appVersionText).font(.caption2)
+                        .foregroundColor(.secondary)
+                    Text(settings.effectiveEngineSummary)
+                        .font(.caption2).foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(8)
+            }
         } detail: {
             switch selection ?? "video" {
             case "conversation": ConversationView()
@@ -464,6 +483,29 @@ struct VideoView: View {
                     }
                     .help("App 視窗全螢幕（字幕疊加保留）；播放器自己的全螢幕由系統接管，請改用字幕浮動視窗")
                 }
+                // 目前翻譯引擎＋切換入口（播放器附近，v0.1.5）：
+                // 不用進設定才知道現在用哪個引擎；切換即保存驗證。
+                HStack(spacing: 8) {
+                    Text(settings.effectiveEngineSummary)
+                        .font(.footnote).foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Menu("切換翻譯引擎") {
+                        ForEach(BackendType.allCases, id: \.self) { type in
+                            Button(type.label) {
+                                if type == .indexTranslate {
+                                    _ = settings.applyIndexTemplate()
+                                } else {
+                                    _ = settings.applyBackend(type)
+                                }
+                                statusText = settings.lastSaveError.isEmpty
+                                    ? settings.effectiveEngineSummary
+                                    : settings.lastSaveError
+                            }
+                        }
+                    }
+                    .fixedSize()
+                }
                 if biliBlocked {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("🔒 這支內容可能需要 Bilibili 登入／會員，或禁止轉載")
@@ -553,7 +595,7 @@ struct VideoView: View {
                 Spacer()
             }
             .padding(14)
-            .frame(minWidth: 560)
+            .frame(minWidth: 460)
 
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
@@ -653,7 +695,7 @@ struct VideoView: View {
                 }
             }
             .padding(14)
-            .frame(minWidth: 320, maxWidth: 420)
+            .frame(minWidth: 300, maxWidth: 400)
         }
         .onAppear {
             bridge.onLoginRedirect = {
@@ -1489,6 +1531,8 @@ struct SettingsView: View {
     @EnvironmentObject var settings: SettingsStore
     @EnvironmentObject var auth: ChatAuthService
     @State private var testResult: String = ""
+    @State private var advancedExpanded: Bool = false
+    @State private var fetchedModels: [String] = []
 
     var body: some View {
         Form {
@@ -1498,31 +1542,121 @@ struct SettingsView: View {
                 BoundaryNote(text: PipelineCopy.textOnlyPathsNote)
             }
             Section("② 文字翻譯（翻譯後端）") {
+                Text(appVersionText).font(.footnote)
+                    .foregroundColor(.secondary)
+                // 目前有效設定直接顯示（v0.1.5）
+                Text(settings.effectiveEngineSummary)
+                    .font(.subheadline).bold()
+                    .fixedSize(horizontal: false, vertical: true)
+                if !settings.lastSaveError.isEmpty {
+                    Text("⚠️ " + settings.lastSaveError)
+                        .font(.footnote).foregroundColor(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 BoundaryNote(text: PipelineCopy.translationDownloadNote(settings.backendType))
-                Picker("後端", selection: $settings.backendType) {
+                // B站 AI 翻譯卡片直接顯示、啟用/停用（非預設）
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(BilibiliCore.indexTranslateTemplateName)
+                        .font(.headline)
+                    Text("免申請、免金鑰、不需下載模型；要翻譯的文字／圖片會送到 Bilibili 伺服器，請勿送敏感內容。非 SLA，可能限流／變慢／下線；失敗自動退回既有後端。不是預設，需你主動啟用；不改 ① 語音辨識。")
+                        .font(.footnote).foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        if settings.backendType == .indexTranslate {
+                            Text("狀態：已啟用").font(.footnote)
+                                .foregroundColor(.green)
+                            Button("停用") {
+                                let ok = settings.disableIndexTemplate()
+                                testResult = ok
+                                    ? "已停用 B站 AI 翻譯。" + settings.effectiveEngineSummary
+                                    : "停用失敗：" + settings.lastSaveError
+                            }
+                        } else {
+                            Text("狀態：未啟用").font(.footnote)
+                                .foregroundColor(.secondary)
+                            Button("啟用 B站 AI 翻譯") {
+                                let ok = settings.applyIndexTemplate()
+                                testResult = ok
+                                    ? "已啟用並保存：" + settings.effectiveEngineSummary + "。文字／圖片會送 Bilibili，失敗退回既有後端。"
+                                    : "啟用失敗：" + settings.lastSaveError + "目前仍是舊引擎。"
+                            }
+                        }
+                    }
+                }
+                .padding(10)
+                .background(Color.accentColor.opacity(0.08))
+                .cornerRadius(10)
+                Picker("翻譯引擎", selection: Binding(
+                    get: { settings.backendType },
+                    set: { type in
+                        let ok = settings.applyBackend(type)
+                        testResult = ok
+                            ? "已切換並保存：" + settings.effectiveEngineSummary
+                            : "切換失敗：" + settings.lastSaveError
+                    })) {
                     ForEach(BackendType.allCases, id: \.self) { type in
                         Text(type.label).tag(type)
                     }
                 }
-                Button("一鍵套用 Index-Translate 範本（免費公開 API，免申請）") {
-                    settings.backendType = .indexTranslate
-                    testResult = "已套用：只設定 ② 文字翻譯的雲端端點與模型名稱，不需下載模型、不改 ① 語音辨識；文字／圖片會送 Bilibili，免費額度與限流無保證，失敗退回既有後端。不是預設，需你主動啟用。"
+                // 供應商範本：套用後讀回驗證，失敗明示
+                Menu("套用雲端供應商範本（預填端點）") {
+                    ForEach(CloudProviderPreset.all) { preset in
+                        Button("\(preset.name) — \(preset.note)") {
+                            let ok = settings.applyProviderPreset(preset)
+                            advancedExpanded = true
+                            testResult = ok
+                                ? "已套用 \(preset.name) 範本並保存：端點 \(preset.endpoint)。\(preset.note)；請再填模型名稱（可用下方模型清單）。"
+                                : "範本套用失敗：" + settings.lastSaveError
+                        }
+                    }
                 }
-                if settings.backendType == .openAICompatible {
+                // 進階收合：自訂端點／模型／金鑰
+                DisclosureGroup("進階設定（自訂端點／模型／金鑰）",
+                                isExpanded: $advancedExpanded) {
                     TextField("端點（OpenAI 相容）", text: $settings.endpoint)
                     TextField("雲端模型名稱（只填名稱、不需下載模型）", text: $settings.model)
-                    SecureField("API 金鑰（存 Keychain，遮罩）",
+                    SecureField("API 金鑰（存 Keychain，遮罩顯示、不匯出）",
                                 text: $settings.apiKey)
-                    Text(maskedSecret(settings.apiKey)).font(.footnote)
-                }
-                if settings.backendType == .windowsLocal {
+                    Text("金鑰狀態：" + maskedSecret(settings.apiKey))
+                        .font(.footnote)
                     TextField("Windows 本地版區網位址", text: $settings.windowsURL)
                     SecureField("區網 token（存 Keychain，遮罩）",
                                 text: $settings.lanToken)
+                    Text("區網 token 狀態：" + maskedSecret(settings.lanToken))
+                        .font(.footnote)
+                    if !fetchedModels.isEmpty {
+                        Picker("從模型清單選模型", selection: $settings.model) {
+                            ForEach(fetchedModels, id: \.self) { name in
+                                Text(name).tag(name)
+                            }
+                        }
+                    }
                 }
                 Text(settings.backendDescription).font(.footnote)
                     .foregroundColor(.secondary)
-                Button("測試連線") { testConnection() }
+                    .fixedSize(horizontal: false, vertical: true)
+                // 連線分項測試：文字／模型清單／圖文分開
+                HStack {
+                    Button("測試文字翻譯") { testConnection() }
+                    Button("測試模型清單") {
+                        testResult = "模型清單測試中…"
+                        Task {
+                            let service = TranslationService(settings: settings)
+                            testResult = await service.testModels()
+                            fetchedModels = (try? await service.fetchModels()) ?? fetchedModels
+                        }
+                    }
+                    if settings.backendType == .indexTranslate {
+                        Button("測試圖文翻譯") {
+                            testResult = "圖文測試中…"
+                            Task {
+                                let service = TranslationService(settings: settings)
+                                testResult = await service.testIndexImage(
+                                    jpegData: Self.testImageJPEG())
+                            }
+                        }
+                    }
+                }
                 if !testResult.isEmpty {
                     Text(testResult).font(.footnote)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1598,7 +1732,7 @@ struct SettingsView: View {
                 BoundaryNote(text: "登入只用於發言與 Twitch 官方搜尋；配額與身分記在你自己的專案／帳號。讀聊天不用登入，免登入複製貼上發言也可用。Bilibili 登入不實作：官方 OAuth 非主站登入，不能解鎖字幕／會員。")
             }
             Section("關於") {
-                Text("愛翻譯（AI 翻譯）macOS v0.1.4（問題盤點修正：聊天重播跟隨接上播放進度＋模式切換、番劇選集／分 P 選單、字幕浮動視窗全螢幕疊加、Bilibili 登入導向攔截＋提示卡、Google 用戶端類型說明與登入錯誤／Twitch 代碼顯示、翻譯延遲診斷與譯文快取、系統音訊狀態恢復與辨識分段重啟。沿用 v0.1.3 修正 Bilibili 播放錯誤與幻覺字幕：播放前查狀態、禁止轉載／刪除等明示＋「在 Bilibili 開啟」備援、不載錯誤頁；無聲不送辨識、低信心幻覺丟棄。沿用 v0.1.2 修正雲端翻譯下載提示）")
+                Text("愛翻譯（AI 翻譯）macOS v0.1.5（雲端翻譯設定一致性修正：B站 AI 翻譯卡片啟用/停用＋目前引擎顯示、範本套用讀回驗證失敗明示、瀏覽器身分標頭與 412 白話退回、全中文 prompt＋簡體/粵語把關與台灣用語後處理、供應商範本、模型清單與連線分項測試、影片頁引擎列與切換、版號可見。沿用 v0.1.4 問題盤點修正：聊天重播跟隨接上播放進度＋模式切換、番劇選集／分 P 選單、字幕浮動視窗全螢幕疊加、Bilibili 登入導向攔截＋提示卡、Google 用戶端類型說明與登入錯誤／Twitch 代碼顯示、翻譯延遲診斷與譯文快取、系統音訊狀態恢復與辨識分段重啟。沿用 v0.1.3 修正 Bilibili 播放錯誤與幻覺字幕：播放前查狀態、禁止轉載／刪除等明示＋「在 Bilibili 開啟」備援、不載錯誤頁；無聲不送辨識、低信心幻覺丟棄。沿用 v0.1.2 修正雲端翻譯下載提示）")
                 BoundaryNote(text: "macOS 版不能直接連 Muse。系統音訊字幕需螢幕錄製權限；ad-hoc 簽章未公證，更新後權限可能需重新授權。金鑰只存 Keychain、遮罩顯示、不進匯出。")
             }
         }
@@ -1607,17 +1741,31 @@ struct SettingsView: View {
     }
 
     private func testConnection() {
-        testResult = "測試中…"
+        testResult = "文字測試中…"
         Task {
             let service = TranslationService(settings: settings)
-            if settings.backendType == .indexTranslate {
-                testResult = await service.testIndexText()
-            } else if let out = try? await service.translate(
-                "こんにちは", targetLang: "zh-TW", purpose: .chat) {
-                testResult = "連線成功，測試譯文：\(out)"
-            } else {
-                testResult = "連線失敗或未設定後端，請檢查端點／模型／金鑰。"
-            }
+            testResult = await service.testText()
         }
+    }
+
+    // 圖文分項測試用內建小圖（文字會送 Bilibili，僅測試字樣）
+    static func testImageJPEG() -> Data {
+        let size = NSSize(width: 320, height: 120)
+        let image = NSImage(size: size)
+        image.lockFocus()
+        NSColor.white.setFill()
+        NSRect(origin: .zero, size: size).fill()
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 28),
+            .foregroundColor: NSColor.black,
+        ]
+        ("こんにちは" as NSString).draw(
+            at: NSPoint(x: 30, y: 45), withAttributes: attrs)
+        image.unlockFocus()
+        guard let tiff = image.tiffRepresentation,
+              let rep = NSBitmapImageRep(data: tiff),
+              let jpeg = rep.representation(
+                using: .jpeg, properties: [:]) else { return Data() }
+        return jpeg
     }
 }
