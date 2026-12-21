@@ -28,9 +28,9 @@ CFG = {"stt_provider": "faster-whisper", "stt_model": "small",
 
 class TestV1614(unittest.TestCase):
     def test_version_changelog(self):
-        self.assertEqual(app.VERSION, "1.6.14")
-        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.14")
-        joined = " ".join(app.CHANGELOG[0]["items"])
+        self.assertEqual(app.VERSION, "1.6.15")
+        self.assertEqual(app.CHANGELOG[1]["version"], "1.6.14")
+        joined = " ".join(app.CHANGELOG[1]["items"])
         for k in ("官方開啟＋麥克風字幕", "不要戴耳機", "WASAPI",
                   "無聲音不送辨識", "不繞過"):
             self.assertIn(k, joined)
@@ -167,7 +167,7 @@ class TestV1614(unittest.TestCase):
                 h.index("async function loadPlan")]
         self.assertIn("micSubEntryHtml(d.bilibili)", seg)
         self.assertIn('id="biliPlayerFrame"', seg)  # v1.6.13 修正保留
-        self.assertIn("else{renderBiliBar(null);", seg)
+        self.assertIn("renderBiliBar(null);renderMicSubPanel(null);", seg)
 
 if __name__ == "__main__":
     unittest.main()

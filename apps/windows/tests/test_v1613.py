@@ -15,8 +15,8 @@ import app  # noqa: E402
 
 class TestV1613(unittest.TestCase):
     def test_version_changelog(self):
-        self.assertEqual(app.VERSION, "1.6.14")
-        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.14")
+        self.assertEqual(app.VERSION, "1.6.15")
+        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.15")
         joined = " ".join(next(c for c in app.CHANGELOG if c["version"]=="1.6.13")["items"])
         for k in ("覆寫", "禁止轉載 · 嵌入不能播", "可嵌入播放",
                   "pagelist", "嵌入參數不完整"):
@@ -25,7 +25,7 @@ class TestV1613(unittest.TestCase):
         h = app.HTML
         seg = h[h.index("async function loadPlayer"):
                 h.index("async function loadPlan")]
-        self.assertIn("else{renderBiliBar(null);", seg)
+        self.assertIn("renderBiliBar(null);renderMicSubPanel(null);", seg)
         self.assertIn('id="biliPlayerFrame"', seg)
         self.assertIn("在 Bilibili 開啟", seg)
         self.assertNotIn("else renderBiliBar(null);\n if(d.platform!=='bilibili'",

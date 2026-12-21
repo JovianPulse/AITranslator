@@ -14,9 +14,14 @@ from pathlib import Path
 BASE = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("AILT_DATA_DIR", BASE / "data"))
 TOOLS = BASE / "tools"
-VERSION = "1.6.14"
+VERSION = "1.6.15"
 SETTINGS_VERSION = 6
 CHANGELOG = [
+    {"version": "1.6.15", "date": "2026-12-21",
+     "items": ["全螢幕有感修正（同步空間版實測回報「全螢幕沒有作用」）：根因盤點——v1.6.12 狀態機本身有逾時/降級，但按鈕在播放器下方第二列、說明是長段落、狀態只寫在頁面下方 embedNote，按了是否生效第一眼看不出來，容易被當成沒作用。本版按鈕移入播放器正下方控制列（緊鄰開始翻譯）改名「⛶ 全螢幕（字幕＋聊天）」，旁邊加「頁內放大（含字幕）」直接按鈕（不經系統全螢幕、立刻鋪滿視窗），按鈕下方即時狀態列顯示目前是系統全螢幕/頁內放大/一般畫面與退出方式；字幕疊加預設定位 bottom:5%＋z-index 明確分層（字幕不擋點擊、退出鈕最上層），頁內放大直式視窗提示橫向觀看",
+               "嵌入播放器內建全螢幕取捨在按鈕旁一句講清：YouTube/Twitch/Bilibili iframe 刻意不給全螢幕權限，因為用播放器自己的全螢幕，翻譯字幕與聊天疊加會留在跨來源 iframe 外看不到；要用我們的全螢幕/放大才有字幕。桌面瀏覽器保留系統全螢幕（2.5 秒逾時/拒絕自動降級頁內放大、不重載播放器、字幕聊天保留、Esc/右上角退出），與空間版手機 WebView 當機情境不同",
+               "AI 語音翻譯同頁整合（嵌入可播影片）：YouTube/Twitch/Bilibili 可嵌入/HLS 載入後，播放器下方直接出現「AI 語音翻譯（同頁麥克風字幕）」面板，不必切官方頁——影片在本頁播放出聲，按「開始 AI 語音翻譯」允許麥克風，麥克風聽喇叭即時辨識翻譯，字幕同時顯示在面板大字幕與播放器字幕疊加（全螢幕/放大也看得到）、保留歷史。誠實標示實際來源是瀏覽器麥克風聽喇叭聲（本地版沒有 WASAPI loopback 系統音訊擷取，不假裝有）、不要戴耳機。重用 v1.6.14 麥克風元件：音量條、原文/譯文、引擎顯示、權限拒絕白話、無聲音不送辨識不幻覺、停頓斷句/碎片合併/上下文/繁體把關/句尾不強制句點",
+               "字幕來源講清不卡死：載入後自動檢查官方字幕，有官方字幕優先翻譯顯示；無官方字幕時計畫區明示三條路（開始翻譯走公開音訊辨識／同頁 AI 語音翻譯麥克風聽喇叭／只看聊天），按開始翻譯失敗不再只跳 alert，改就地顯示原因＋下一步並捲到同頁麥克風面板。引擎誠實顯示①STT 實際引擎與是否需下載本地辨識模型、②翻譯實際引擎（雲端翻譯不需下載模型），未設定明示缺什麼與設定入口，不假裝聆聽。禁止轉載官方開啟麥克風模式、B站判定/嵌入/搜尋標示、聊天/重播/搜尋、字幕隱藏維持；不代理繞過禁止轉載、不抽串流、不讀 Cookie"]},
     {"version": "1.6.14", "date": "2026-12-21",
      "items": ["新增「官方開啟＋麥克風字幕」模式（禁止轉載/不可嵌入的替代路）：Bilibili 禁止轉載（rights.no_reprint=1）、地區/會員付費、番劇無集數或嵌入參數不完整時，播放器區與 Bilibili 列第一眼顯示三步流程——①按「在 Bilibili 官方頁播放」到官方頁播放並開喇叭 ②切回本頁按「開始聆聽」 ③麥克風聽喇叭聲音即時辨識翻譯成大字幕（原文＋譯文）。官方開啟只開官方頁，不代理、不抽串流、不繞過禁止轉載/地區/會員/付費限制；禁止轉載仍不載入嵌入播放器、不啟動公開音訊字幕管線",
                "麥克風字幕沿用既有引擎與規則：辨識用設定頁①語音轉文字（faster-whisper/Breeze/SenseVoice/whisper.cpp/雲端 STT，畫面顯示實際引擎不假標籤）、翻譯用②文字翻譯（含已啟用的 B站 AI 翻譯 Index-Translate，未啟用不送出）；前端以音量停頓約 0.8 秒/最長約 7 秒切段、後端 SentenceSegmenter 合併短碎片與未完句、翻譯附前文上下文、繁體後處理與句尾不強制句點沿用。無聲音不送辨識：前端音量未達門檻不切段送出，後端轉 wav 後量測語音秒數不足約 0.35 秒略過不辨識，不產生幻覺字幕；收音音量條與狀態分清「有沒有收到聲音」與「辨識有沒有回字」",
@@ -625,6 +630,8 @@ def recommend_subtitle_source(url, cfg, official_probe=None):
                "why": probe.get("reason", "") + " 目前沒有可用的辨識供應商；"
                       "雲端翻譯不需下載模型，要下載的是本地語音辨識模型。",
                "next_step": "下載本地辨識模型／設定雲端辨識／只看官方字幕與聊天，"
+                            "或用播放器下方「AI 語音翻譯（同頁麥克風字幕）"
+                            "（需先設定①辨識②翻譯），"
                             "或在「其他方式」上傳 SRT/VTT 翻譯。"}
     overview = engine_overview(cfg)
     return {"recommended": rec, "official": probe, "engines": overview,
@@ -4373,14 +4380,55 @@ class MicSubtitleSession:
 MIC_SESSION = MicSubtitleSession()
 _MIC_LOCK = threading.Lock()
 
+EMBED_MIC_STEPS = [
+    "① 在本頁播放影片並開喇叭（不要戴耳機，耳機聲音麥克風聽不到）",
+    "② 按「開始 AI 語音翻譯」並允許麥克風（同一畫面完成，不必切官方頁）",
+    "③ 麥克風聽喇叭聲音，即時辨識＋翻譯，字幕顯示在播放器與下方大字幕",
+]
+
+def embed_mic_offer(platform, playable, playback=None):
+    """同頁麥克風字幕入口（純函式）：嵌入可播→same_page 同頁模式；
+    禁止轉載等不可嵌入→official 官方開啟模式（v1.6.14）；
+    其餘不可播（下架等）不出現。兩模式共用麥克風元件與引擎。"""
+    official = mic_subtitle_offer(playback)
+    if official["available"]:
+        return {"available": True, "mode": "official",
+                "title": "官方開啟＋麥克風字幕",
+                "steps": list(MIC_SUBTITLE_STEPS),
+                "system_audio": system_audio_status(),
+                "note": official["note"]}
+    if playable and platform in ("youtube", "twitch", "bilibili", "hls"):
+        return {"available": True, "mode": "same_page",
+                "title": "AI 語音翻譯（同頁麥克風字幕）",
+                "steps": list(EMBED_MIC_STEPS),
+                "system_audio": system_audio_status(),
+                "note": ("影片在本頁播放出聲，麥克風聽喇叭即時辨識翻譯，"
+                         "字幕疊在播放器上（全螢幕/放大也看得到）；"
+                         "實際來源是瀏覽器麥克風聽喇叭聲，沒有系統音訊"
+                         "擷取，不要戴耳機。")}
+    return {"available": False, "mode": "", "title": "", "steps": [],
+            "system_audio": system_audio_status(), "note": ""}
+
 def mic_engine_labels(cfg):
     ov = engine_overview(cfg)
+    missing = []
+    if not ov["stt"]["configured"]:
+        missing.append("①語音轉文字（辨識 STT）尚未設定：到設定頁下載"
+                       "本地辨識模型（語音辨識模型，不是翻譯模型）或"
+                       "設定雲端辨識（不需下載）")
+    if not ov["translate"]["configured"]:
+        missing.append("②文字翻譯尚未設定：到設定頁設定翻譯"
+                       "（雲端翻譯不需下載模型，只送文字）")
     return {"stt_engine": ov["stt"]["engine"],
             "stt_configured": ov["stt"]["configured"],
+            "stt_download_label": ov["stt"]["download_label"],
             "translate_engine": ov["translate"]["engine"],
             "translate_configured": ov["translate"]["configured"],
+            "translate_download_label": ov["translate"]["download_label"],
+            "missing": missing,
             "system_audio": system_audio_status(),
-            "steps": list(MIC_SUBTITLE_STEPS)}
+            "steps": list(MIC_SUBTITLE_STEPS),
+            "embed_steps": list(EMBED_MIC_STEPS)}
 
 def _mic_prepare_wav(audio, mime, cfg, td):
     """錄音→可辨識路徑＋語音量測。回 (path, stats|None)。
@@ -7424,7 +7472,7 @@ input,select,textarea{width:100%;padding:11px;border-radius:10px;border:1px soli
 label{font-size:13px;color:var(--mut)}.row{display:flex;gap:8px}.row>*{flex:1}
 #playerWrap{position:relative;background:#000;border-radius:14px;overflow:hidden;aspect-ratio:16/9}
 #playerWrap iframe,#playerWrap video{width:100%;height:100%;border:0}
-#subtitle{position:absolute;left:4%;right:4%;text-align:center;pointer-events:none;line-height:1.35}
+#subtitle{position:absolute;left:4%;right:4%;bottom:5%;z-index:5;text-align:center;pointer-events:none;line-height:1.35}
 #subtitle span{background:rgba(0,0,0,.65);padding:4px 10px;border-radius:8px;display:inline-block;max-width:100%;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 #subtitle .src{display:block;font-size:.72em;color:#cfe3ff}
 .result{display:flex;gap:10px;padding:10px 0;border-bottom:1px solid #2a3752;cursor:pointer}
@@ -7465,6 +7513,8 @@ textarea{font-size:17px}select,input{min-height:50px}
 /* v1.6.12 頁內放大降級：只改 CSS、不移動/重載 iframe，播放不中斷，字幕/聊天疊加保留 */
 #playerWrap.page-zoom{position:fixed;inset:0;width:100vw;height:100dvh;z-index:999;aspect-ratio:auto;border-radius:0}
 body.fs-zoom-lock{overflow:hidden}
+#playerWrap.page-zoom iframe,#playerWrap.page-zoom video{width:100%;height:100%}
+#fsStatus{margin-top:6px;font-weight:600}
 #fsExitBtn{position:absolute;top:8px;right:8px;z-index:7;min-height:48px;padding:8px 14px;border-radius:10px;background:rgba(5,10,24,.72);color:#fff;border:1px solid rgba(255,255,255,.35);font-size:15px;font-weight:700;display:none}
 #playerWrap.fs-on #fsExitBtn{display:block}
 #playerWrap.fs-on #chatOverlay{top:64px}
@@ -7535,12 +7585,15 @@ input,select,textarea{scroll-margin-bottom:45vh;font-size:16px}
   <div id="chatOverlay" aria-label="全螢幕聊天疊加"></div>
   <div id="subtitle"><span id="subText">字幕會顯示在這裡</span></div></div>
   <div class="row stickybar" style="margin-top:8px"><button id="startBtn" style="flex:2" onclick="startTranslate()">開始翻譯</button>
+  <button class="ghost" id="fsToggleBtn" style="flex:2" onclick="togglePlayerFullscreen()">⛶ 全螢幕（字幕＋聊天）</button>
   <button class="ghost" id="subtitleToggleBtn2" onclick="toggleSubtitleVisible()">字幕：開</button>
   <button class="ghost" onclick="stopTranslate()">停止</button></div>
   <div class="row" style="margin-top:8px">
-   <button class="ghost" id="fsToggleBtn" onclick="togglePlayerFullscreen()">⛶ 全螢幕＋聊天疊加</button>
+   <button class="ghost" id="fsZoomBtn" onclick="togglePageZoom()">頁內放大（含字幕）</button>
    <button class="ghost" id="overlayToggleBtn" onclick="toggleChatOverlay()">聊天疊加：關</button>
   </div>
+  <div id="fsStatus" class="mut" role="status">畫面：一般大小。按「⛶ 全螢幕（字幕＋聊天）」進系統全螢幕；瀏覽器不允許時會自動改頁內放大，也可直接按「頁內放大（含字幕）」。</div>
+  <p class="mut" style="margin:6px 0">為什麼不用播放器自己的全螢幕？YouTube／Twitch／Bilibili 嵌入播放器刻意不給全螢幕權限：用播放器內全螢幕，翻譯字幕與聊天疊加會留在跨來源 iframe 外看不到——<b>用我們的全螢幕／放大才有字幕</b>。</p>
   <p class="mut">字幕開關在播放器左上角（本頁全螢幕也能切，偏好會記住）；隱藏只藏翻譯字幕，聊天不受影響。嵌入播放器（YouTube／Twitch／Bilibili）已停用播放器內全螢幕：用播放器內全螢幕時字幕與聊天疊加會被留在跨來源 iframe 外面看不到也切不了——請用上方本頁「全螢幕＋聊天疊加」按鈕，字幕開關與疊加都在全螢幕內。疊加層不擋播放器控制（點擊穿透），字幕會縮寬避開，退出全螢幕自動還原（右上角有退出按鈕，也可按 Esc）。瀏覽器若拒絕或逾時不進系統全螢幕，會自動改用頁內放大（畫面會明示不是系統全螢幕，播放不中斷、字幕與聊天疊加保留，按「退出放大」或 Esc 還原），不會卡住沒反應。</p>
   <div class="row" style="margin-top:10px">
    <div><label>目標語言</label><select id="targetLang"></select></div>
@@ -7580,11 +7633,11 @@ input,select,textarea{scroll-margin-bottom:45vh;font-size:16px}
   </div>
   </div>
   <div id="micSubPanel" class="hidden">
-   <h3 style="margin:4px 0">官方開啟＋麥克風字幕（嵌入播不了的替代路）</h3>
-   <p class="mut" style="margin:6px 0">這支影片嵌入播不了，改這樣看字幕：<b>① 在 Bilibili 官方頁播放（開喇叭）</b> → <b>② 切回本頁按「開始聆聽」</b> → <b>③ 麥克風聽喇叭聲音即時辨識翻譯成大字幕</b>。同一台電腦分頁切換即可。只開官方頁，不繞過禁止轉載/地區/會員/付費限制。</p>
+   <h3 id="micSubTitle" style="margin:4px 0">官方開啟＋麥克風字幕（嵌入播不了的替代路）</h3>
+   <p class="mut" id="micSubIntro" style="margin:6px 0">這支影片嵌入播不了，改這樣看字幕：<b>① 在 Bilibili 官方頁播放（開喇叭）</b> → <b>② 切回本頁按「開始聆聽」</b> → <b>③ 麥克風聽喇叭聲音即時辨識翻譯成大字幕</b>。同一台電腦分頁切換即可。只開官方頁，不繞過禁止轉載/地區/會員/付費限制。</p>
    <p class="mut" style="margin:6px 0">實際來源：<b>瀏覽器麥克風聽喇叭聲</b>（本地版沒有系統音訊/WASAPI loopback 擷取，不假裝有）。<b>不要戴耳機</b>（耳機聲音麥克風聽不到），喇叭開大一點並靠近麥克風。</p>
    <div class="row">
-    <button style="flex:2" onclick="openBiliOfficial()">① 在 Bilibili 官方頁播放（開喇叭）</button>
+    <button id="micOfficialBtn" style="flex:2" onclick="openBiliOfficial()">① 在 Bilibili 官方頁播放（開喇叭）</button>
     <button class="ghost" id="micSubBtn" style="flex:2" onclick="toggleMicSub()">② 開始聆聽</button>
    </div>
    <div id="micSubEngines" class="mut" style="margin-top:8px">辨識/翻譯引擎：按開始聆聽後顯示實際使用的引擎（沿用設定頁①②，含已啟用的 B站 AI 翻譯）。</div>
@@ -8322,9 +8375,28 @@ function micSubEntryHtml(info){const o=micSubOffer(info);
   +'<br><span>實際來源：瀏覽器麥克風聽喇叭聲（沒有系統音訊擷取）；不要戴耳機。</span>'
   +'<br><button style="margin-top:10px" onclick="openBiliOfficial()">① 在 Bilibili 官方頁播放（開喇叭）</button>'
   +' <button class="ghost" style="margin-top:10px" onclick="scrollToMicSub()">② 回本頁開始聆聽</button>'}
+let micMode='official'; // official=官方開啟(v1.6.14) / same_page=嵌入同頁(v1.6.15)
+let embedPlayable=false,embedPlatform='';
+function micStartLabel(){return micMode==='same_page'?'🎙 開始 AI 語音翻譯（麥克風聽喇叭）':'② 開始聆聽'}
 function renderMicSubPanel(info){const panel=document.getElementById('micSubPanel');
  if(!panel)return;const o=micSubOffer(info);
- panel.classList.toggle('hidden',!(o&&o.available))}
+ const official=!!(o&&o.available);
+ const samePage=!official&&embedPlayable;
+ micMode=official?'official':'same_page';
+ panel.classList.toggle('hidden',!(official||samePage));
+ if(!(official||samePage))return;
+ document.getElementById('micSubTitle').textContent=official
+  ?'官方開啟＋麥克風字幕（嵌入播不了的替代路）'
+  :'AI 語音翻譯（同頁麥克風字幕，影片在本頁播放）';
+ document.getElementById('micSubIntro').innerHTML=official
+  ?'這支影片嵌入播不了，改這樣看字幕：<b>① 在 Bilibili 官方頁播放（開喇叭）</b> → <b>② 切回本頁按「開始聆聽」</b> → <b>③ 麥克風聽喇叭聲音即時辨識翻譯成大字幕</b>。同一台電腦分頁切換即可。只開官方頁，不繞過禁止轉載/地區/會員/付費限制。'
+  :'影片在本頁播放出聲，<b>同一畫面</b>出字幕：<b>① 本頁播放並開喇叭（不要戴耳機）</b> → <b>② 按「開始 AI 語音翻譯」允許麥克風</b> → <b>③ 麥克風聽喇叭即時辨識翻譯，字幕疊在播放器上（全螢幕／放大也看得到）</b>。有官方字幕時優先用官方字幕翻譯；無官方字幕、或公開音訊管線抓不到時用這條。';
+ document.getElementById('micOfficialBtn').classList.toggle('hidden',!official);
+ const btn=document.getElementById('micSubBtn');
+ if(!micSub)btn.textContent=micStartLabel();
+ if(!micSub)micSubSetStatus(official
+  ?'狀態：未開始。先到官方頁播放，再回來按開始聆聽。'
+  :'狀態：未開始。先在本頁播放影片並開喇叭，再按「開始 AI 語音翻譯」。')}
 function scrollToMicSub(){const panel=document.getElementById('micSubPanel');
  if(panel){panel.classList.remove('hidden');
   panel.scrollIntoView({behavior:'smooth',block:'center'})}}
@@ -8342,8 +8414,10 @@ let micSub=null; // {stream,ctx,analyser,mr,chunks,segStart,lastVoice,speaking,s
 function micSubSetStatus(html){document.getElementById('micSubStatus').innerHTML=html}
 function micSubShowEngines(d){if(!d)return;
  document.getElementById('micSubEngines').innerHTML=
-  '①辨識引擎：<b>'+escapeHtml(d.stt_engine||'尚未設定')+'</b>　②翻譯引擎：<b>'
-  +escapeHtml(d.translate_engine||'尚未設定')+'</b><br>實際來源：瀏覽器麥克風聽喇叭聲（沒有系統音訊/WASAPI 擷取）；不要戴耳機。'}
+  '①辨識引擎：<b>'+escapeHtml(d.stt_engine||'尚未設定')+'</b>（'+escapeHtml(d.stt_download_label||'')+'）<br>②翻譯引擎：<b>'
+  +escapeHtml(d.translate_engine||'尚未設定')+'</b>（'+escapeHtml(d.translate_download_label||'雲端翻譯不需下載模型')+'）'
+  +((d.missing&&d.missing.length)?'<br><span class="err">還缺：'+escapeHtml(d.missing.join('；'))+'</span>':'')
+  +'<br>實際來源：瀏覽器麥克風聽喇叭聲（沒有系統音訊/WASAPI 擷取，不假裝系統音訊）；不要戴耳機。'}
 async function toggleMicSub(){if(micSub){stopMicSub();return}await startMicSub()}
 async function startMicSub(){
  const btn=document.getElementById('micSubBtn');
@@ -8360,9 +8434,8 @@ async function startMicSub(){
  if(startInfo&&(!startInfo.stt_configured||!startInfo.translate_configured)){
   stream.getTracks().forEach(t=>t.stop());
   micSubSetStatus('<span class="err">還缺設定：'
-   +(!startInfo.stt_configured?'①語音轉文字（辨識）尚未設定；':'')
-   +(!startInfo.translate_configured?'②文字翻譯尚未設定；':'')
-   +'請到設定頁選好引擎再回來按開始聆聽（不會假裝聆聽中）。</span> '
+   +escapeHtml((startInfo.missing||[]).join('；')||'①辨識或②翻譯尚未設定')
+   +'。請到設定頁選好引擎再回來按開始（不會假裝聆聽中）。</span> '
    +'<button class="ghost" onclick="show(\'settings\')">去設定</button>');return}
  const ctx=new (window.AudioContext||window.webkitAudioContext)();
  const analyser=ctx.createAnalyser();analyser.fftSize=2048;
@@ -8370,7 +8443,7 @@ async function startMicSub(){
  micSub={stream,ctx,analyser,mr:null,chunks:[],segStart:0,lastVoice:0,
   speaking:false,startedAt:Date.now(),queue:Promise.resolve(),timer:null};
  btn.textContent='⏹ 停止聆聽';btn.classList.add('recording');
- micSubSetStatus('聆聽中：等待聲音…請確認官方頁正在播放、喇叭有開、沒戴耳機。音量條有動代表有收到聲音。');
+ micSubSetStatus('聆聽中：等待聲音…請確認影片正在播放、喇叭有開、沒戴耳機。音量條有動代表有收到聲音。');
  micSubSegment();micSub.timer=setInterval(micSubTick,100)}
 function micSubSegment(){if(!micSub)return;
  micSub.chunks=[];micSub.segStart=Date.now();micSub.speaking=false;micSub.lastVoice=0;
@@ -8393,7 +8466,7 @@ function micSubTick(){if(!micSub)return;
  else if(micSub.speaking&&(now-micSub.lastVoice)>=800){micSub.mr.stop()}
  else if(segSec>=7&&micSub.speaking){micSub.mr.stop()}
  else if(segSec>=7&&!micSub.speaking){micSub.mr.stop();
-  micSubSetStatus('聆聽中：<b>還沒收到聲音</b>（音量條沒動，不送辨識、不產生幻覺字幕）。請確認官方頁正在播放、喇叭有開、沒戴耳機、麥克風沒靜音。')}}
+  micSubSetStatus('聆聽中：<b>還沒收到聲音</b>（音量條沒動，不送辨識、不產生幻覺字幕）。請確認影片正在播放、喇叭有開、沒戴耳機、麥克風沒靜音。')}}
 function micSubSend(blob,pause){if(!micSub)return;
  const elapsed=(Date.now()-micSub.startedAt)/1000;
  micSub.queue=micSub.queue.then(async()=>{
@@ -8405,6 +8478,7 @@ function micSubSend(blob,pause){if(!micSub)return;
      pause_after:pause,elapsed})});
    micSubShowEngines(d);
    if(d.cues&&d.cues.length){d.cues.forEach(c=>{
+     showCue({translated:c.translated_display||c.translated||'',source:c.source_display||c.source||'',index:-1});
      document.getElementById('micSubTranslated').textContent=c.translated_display||c.translated||'';
      document.getElementById('micSubSource').textContent=c.source_display||c.source||'';
      const h=document.createElement('div');h.className='cue';
@@ -8429,7 +8503,7 @@ function stopMicSub(){if(!micSub)return;
  micSub=null;
  document.getElementById('micLevel').style.width='0%';
  const btn=document.getElementById('micSubBtn');
- btn.textContent='② 開始聆聽';btn.classList.remove('recording');
+ btn.textContent=micStartLabel();btn.classList.remove('recording');
  micSubSetStatus('已停止聆聽。字幕保留在上方；再按開始聆聽可繼續。');
  api('/api/mic-subtitle/stop',{method:'POST',body:'{}'}).catch(()=>{})}
 function renderBiliBar(info){biliInfo=info;const bar=document.getElementById('biliBar');
@@ -8457,6 +8531,7 @@ async function reloadBiliEmbed(extra={}){if(!biliInfo)return;
  const d=await api('/api/embed',{method:'POST',body:JSON.stringify(
   {url,p:extra.p||biliInfo.p,danmaku:biliDanmaku,t:Math.floor(biliClockPos())})});
  const pb=(d.bilibili&&d.bilibili.playback)||{};
+ embedPlatform='bilibili';embedPlayable=!(pb.level==='blocked'||!d.embed);
  document.getElementById('player').innerHTML=(pb.level==='blocked'||!d.embed)
   ?'<div class="mut" style="padding:20px"><span class="err">'+escapeHtml(pb.message||'此影片無法播放。')+'</span><br>下一步：'+escapeHtml(pb.next_step||'')+micSubEntryHtml(d.bilibili)+'</div>'
   :`<iframe id="biliPlayerFrame" src="${d.embed}" allow="autoplay;encrypted-media" referrerpolicy="strict-origin-when-cross-origin"></iframe>`;
@@ -8497,6 +8572,7 @@ async function loadPlayer(){const url=document.getElementById('url').value.trim(
  if(d.platform==='bilibili'&&d.bilibili){biliCues=[];setBiliClock(d.bilibili.t||0,false);
   currentUrl=d.bilibili.canonical_url;document.getElementById('url').value=currentUrl;
   const pb=d.bilibili.playback||{};
+  embedPlatform='bilibili';embedPlayable=!(pb.level==='blocked'||!d.embed);
   if(pb.level==='blocked'||!d.embed){
    p.innerHTML='<div class="mut" style="padding:20px"><span class="err">'+escapeHtml(pb.message||'此影片無法播放。')+'</span><br>下一步：'+escapeHtml(pb.next_step||'換一支影片，或在 Bilibili 開啟確認。')+micSubEntryHtml(d.bilibili)+'</div>';
    renderBiliBar(d.bilibili);
@@ -8506,7 +8582,8 @@ async function loadPlayer(){const url=document.getElementById('url').value.trim(
    p.innerHTML=`<iframe id="biliPlayerFrame" src="${d.embed}" allow="autoplay;encrypted-media" referrerpolicy="strict-origin-when-cross-origin"></iframe>`;
    renderBiliBar(d.bilibili);
    document.getElementById('biliSubMsg').textContent=(d.bilibili.title?'「'+d.bilibili.title+'」':'')+'官方播放器已載入。下一步：載入官方字幕翻譯，或按開始翻譯走公開音訊辨識。'}}
- else{renderBiliBar(null);
+ else{embedPlatform=d.platform||'';embedPlayable=!!d.embed||d.platform==='hls';
+  renderBiliBar(null);renderMicSubPanel(null);
   if(d.embed){p.innerHTML=`<iframe id="ytPlayerFrame" src="${d.embed}" allow="autoplay;encrypted-media" referrerpolicy="strict-origin-when-cross-origin"></iframe>`;
    setupYtPlayer()}
   else if(d.platform==='hls'){p.innerHTML='<video id="hlsv" controls controlslist="nofullscreen" autoplay playsinline></video>';
@@ -8553,7 +8630,9 @@ async function startTranslate(){const url=document.getElementById('url').value.t
   document.getElementById('pipeStatus').textContent='狀態：官方字幕計時同步中（暫停/seek 後請用計時校正重新對位）';return}
  await saveDisplaySilent();
  try{const d=await api('/api/session/start',{method:'POST',body:JSON.stringify({url})});
-  document.getElementById('pipeStatus').textContent='狀態：'+d.status}catch(e){alert(e.message)}}
+  document.getElementById('pipeStatus').textContent='狀態：'+d.status+'（無官方字幕時走公開音訊辨識；抓不到或沒聲音時，改用下方同頁 AI 語音翻譯）'}
+ catch(e){document.getElementById('pipeStatus').innerHTML='<span class="err">開始翻譯失敗：'+escapeHtml(e.message)+'</span> 下一步：確認①辨識②翻譯與 yt-dlp/ffmpeg 元件（設定/元件頁），或改用下方「AI 語音翻譯（同頁麥克風字幕）」——本頁播放開喇叭、麥克風聽聲音出字幕。';
+  renderMicSubPanel(biliInfo);scrollToMicSub()}}
 async function saveDisplaySilent(){try{await api('/api/settings',{method:'POST',body:JSON.stringify({
  target_lang:document.getElementById('targetLang').value,mode:document.getElementById('mode').value})})}catch(e){}}
 async function stopTranslate(){await api('/api/session/stop',{method:'POST',body:'{}'})}
@@ -9079,20 +9158,32 @@ function fsRestoreOverlay(){
  const prev=fsPrevOverlay;fsPrevOverlay=null;
  const el=document.getElementById('chatOverlayEnabled');
  if(el.value!==prev){el.value=prev;chatUiSettingsChanged()}else updateOverlayVisibility()}
+function fsSetStatus(t){const el=document.getElementById('fsStatus');if(el)el.textContent=t}
 function fsSyncUi(){
  const wrap=document.getElementById('playerWrap');
  wrap.classList.toggle('fs-on',!!fsElement()||fsZoom);
  const btn=document.getElementById('fsToggleBtn');
- if(btn)btn.textContent=fsZoom?'退出放大':(fsElement()?'退出全螢幕':'⛶ 全螢幕＋聊天疊加');
+ if(btn)btn.textContent=fsZoom?'退出放大':(fsElement()?'退出全螢幕':'⛶ 全螢幕（字幕＋聊天）');
+ const zoomBtn=document.getElementById('fsZoomBtn');
+ if(zoomBtn)zoomBtn.textContent=fsZoom?'退出放大':'頁內放大（含字幕）';
  const exitBtn=document.getElementById('fsExitBtn');
  if(exitBtn)exitBtn.textContent=fsZoom?'✕ 退出放大':'✕ 退出全螢幕';
+ if(fsElement())fsSetStatus('畫面：系統全螢幕中（字幕＋聊天疊加保留）。按右上角「✕ 退出全螢幕」或 Esc 還原。');
+ else if(fsZoom)fsSetStatus('畫面：頁內放大中（不是系統全螢幕，瀏覽器工具列仍會顯示；字幕＋聊天疊加保留、播放不中斷）。按右上角「✕ 退出放大」或 Esc 還原。');
+ else fsSetStatus('畫面：一般大小。按「⛶ 全螢幕（字幕＋聊天）」進系統全螢幕；瀏覽器不允許時會自動改頁內放大，也可直接按「頁內放大（含字幕）」。');
  updateOverlayVisibility()}
+function togglePageZoom(){
+ if(fsZoom){fsExitZoom();return}
+ if(fsElement()){togglePlayerFullscreen();return}
+ if(fsPrevOverlay===null)fsPrevOverlay=document.getElementById('chatOverlayEnabled').value;
+ document.getElementById('chatOverlayEnabled').value='1';chatUiSettingsChanged();
+ fsEnterZoom('你直接選擇頁內放大')}
 function fsEnterZoom(reason){
  fsZoom=true;
  document.getElementById('playerWrap').classList.add('page-zoom');
  document.body.classList.add('fs-zoom-lock');
  const note=document.getElementById('fsZoomNote');
- note.textContent='瀏覽器未允許系統全螢幕（'+reason+'），已改用頁內放大——這不是系統全螢幕，瀏覽器工具列仍會顯示。播放不中斷，翻譯字幕與聊天疊加保留；按右上角「退出放大」或 Esc 還原。';
+ note.textContent='頁內放大中（'+reason+'）——這不是系統全螢幕，瀏覽器工具列仍會顯示。播放不中斷，翻譯字幕與聊天疊加保留；按右上角「退出放大」或 Esc 還原。'+(window.innerHeight>window.innerWidth?' 目前是直式視窗，橫向（把視窗拉寬/裝置橫放）畫面會更大。':'');
  note.classList.remove('hidden');
  fsSyncUi()}
 function fsExitZoom(){
