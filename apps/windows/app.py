@@ -14,9 +14,13 @@ from pathlib import Path
 BASE = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("AILT_DATA_DIR", BASE / "data"))
 TOOLS = BASE / "tools"
-VERSION = "1.6.13"
+VERSION = "1.6.14"
 SETTINGS_VERSION = 6
 CHANGELOG = [
+    {"version": "1.6.14", "date": "2026-12-21",
+     "items": ["新增「官方開啟＋麥克風字幕」模式（禁止轉載/不可嵌入的替代路）：Bilibili 禁止轉載（rights.no_reprint=1）、地區/會員付費、番劇無集數或嵌入參數不完整時，播放器區與 Bilibili 列第一眼顯示三步流程——①按「在 Bilibili 官方頁播放」到官方頁播放並開喇叭 ②切回本頁按「開始聆聽」 ③麥克風聽喇叭聲音即時辨識翻譯成大字幕（原文＋譯文）。官方開啟只開官方頁，不代理、不抽串流、不繞過禁止轉載/地區/會員/付費限制；禁止轉載仍不載入嵌入播放器、不啟動公開音訊字幕管線",
+               "麥克風字幕沿用既有引擎與規則：辨識用設定頁①語音轉文字（faster-whisper/Breeze/SenseVoice/whisper.cpp/雲端 STT，畫面顯示實際引擎不假標籤）、翻譯用②文字翻譯（含已啟用的 B站 AI 翻譯 Index-Translate，未啟用不送出）；前端以音量停頓約 0.8 秒/最長約 7 秒切段、後端 SentenceSegmenter 合併短碎片與未完句、翻譯附前文上下文、繁體後處理與句尾不強制句點沿用。無聲音不送辨識：前端音量未達門檻不切段送出，後端轉 wav 後量測語音秒數不足約 0.35 秒略過不辨識，不產生幻覺字幕；收音音量條與狀態分清「有沒有收到聲音」與「辨識有沒有回字」",
+               "系統音訊盤點（誠實標示）：本地版目前沒有 WASAPI loopback/系統音訊擷取路徑（只有瀏覽器麥克風 getUserMedia 與公開串流音訊擷取），本模式實際來源是瀏覽器麥克風聽喇叭聲，畫面明示不要戴耳機（耳機聲音麥克風聽不到）、喇叭開大聲並靠近麥克風；不假裝有系統音訊。麥克風權限拒絕/找不到裝置/被其他程式占用/非 localhost 被封鎖時白話明示原因與下一步；STT 或翻譯未設定時明示缺什麼與設定入口，不假裝聆聽中"]},
     {"version": "1.6.13", "date": "2026-12-21",
      "items": ["修正 Bilibili 嵌入播放器載入後立刻被覆寫的 bug（根因）：影片頁 loadPlayer 先依 Bilibili 解析結果把官方嵌入 iframe（或禁止轉載/下架的白話說明＋「在 Bilibili 開啟」）放進播放器區，緊接著的平台分支卻對 Bilibili 也落入最後 else，把播放器區覆寫成「此平台無法嵌入播放」——可嵌入影片看不到播放器、禁止轉載影片也看不到正確原因與替代路。改為 Bilibili 分支完整處理後不再被後段覆寫；YouTube/Twitch/HLS/其他平台分支不變",
                "Bilibili 搜尋結果標示轉載狀態：搜尋介面本身不回 rights，結果先顯示後再分批查證每支影片的 rights.no_reprint（快取＋自我限流，不擋搜尋與點選），卡片標「禁止轉載 · 嵌入不能播」或「可嵌入播放」，查不到標「轉載狀態未知（點開查證）」不假裝；禁止轉載點開仍明示原因＋官方頁替代路並停止字幕管線",
@@ -4292,6 +4296,186 @@ def transcribe_audio_bytes(audio, mime, cfg):
                                    "或把 STT 改為 OpenAI 相容／雲端 STT。")
         return stt_transcribe(path, cfg)
 
+# ---------- v1.6.14 官方開啟＋麥克風字幕（禁止轉載/不可嵌入替代路） ----------
+# 邊界：官方開啟只開 Bilibili 官方頁，不代理、不抽串流、不繞禁止轉載/
+# 地區/會員/付費。本地版沒有 WASAPI loopback/系統音訊擷取路徑（盤點：
+# 只有瀏覽器麥克風 getUserMedia 與 yt-dlp/ffmpeg 公開串流擷取），
+# 本模式實際來源＝瀏覽器麥克風聽喇叭聲，介面明示不要戴耳機。
+MIC_SUBTITLE_STEPS = [
+    "① 在 Bilibili 官方頁播放（開喇叭、不要戴耳機，耳機聲音麥克風聽不到）",
+    "② 切回本頁（同一台電腦分頁切換即可），按「開始聆聽」並允許麥克風",
+    "③ 麥克風聽喇叭聲音，即時辨識＋翻譯成下方大字幕（原文＋譯文）",
+]
+MIC_SUBTITLE_CATEGORIES = ("no_reprint", "region_or_pay", "no_episode",
+                           "embed_params_incomplete")
+
+def system_audio_status():
+    """系統音訊盤點結果（誠實標示）：目前無 WASAPI loopback 路徑。"""
+    return {"available": False, "source": "瀏覽器麥克風（getUserMedia）",
+            "label": "實際來源：瀏覽器麥克風聽喇叭聲（本地版沒有系統音訊/WASAPI loopback 擷取，不假裝有）",
+            "note": "請開喇叭、不要戴耳機（耳機聲音麥克風聽不到），"
+                    "喇叭音量開大一點並靠近麥克風，辨識會比較準。"}
+
+def mic_subtitle_offer(playback):
+    """入口出現條件（純函式）：禁止轉載/地區付費/無集數/參數不完整才出現；
+    可嵌入（ok/warn 一般）與影片不存在（官方頁也播不了）不出現。"""
+    pb = playback or {}
+    cat = pb.get("category") or ""
+    available = cat in MIC_SUBTITLE_CATEGORIES
+    return {"available": available, "category": cat,
+            "title": "官方開啟＋麥克風字幕",
+            "steps": list(MIC_SUBTITLE_STEPS) if available else [],
+            "system_audio": system_audio_status(),
+            "note": ("嵌入播不了時改用官方頁播放＋麥克風聽聲音出字幕；"
+                     "只開官方頁，不繞過任何限制。"
+                     if available else "")}
+
+def mic_error_message(name):
+    """麥克風錯誤白話對照（純函式，前端 micErrorText 同文案）。"""
+    table = {
+        "NotAllowedError": "麥克風權限被拒絕：請點瀏覽器網址列旁的麥克風/權限圖示改為「允許」，再按一次開始聆聽；若是用區網 http 開啟被封鎖，請改在電腦本機（127.0.0.1）開啟本頁。",
+        "SecurityError": "瀏覽器因安全性封鎖麥克風（通常是區網 http）：請改在電腦本機（127.0.0.1）或 https 開啟本頁再試。",
+        "NotFoundError": "找不到麥克風裝置：請確認麥克風已插上/已啟用（Windows 設定→系統→音效→輸入），再按一次開始聆聽。",
+        "OverconstrainedError": "找不到符合條件的麥克風裝置：請確認麥克風已插上/已啟用，再按一次開始聆聽。",
+        "NotReadableError": "麥克風被其他程式占用或讀不到：請關閉正在用麥克風的程式（會議/錄音軟體），再按一次開始聆聽。",
+        "AbortError": "麥克風啟動被中斷：請再按一次開始聆聽；若一直失敗，重新整理本頁再試。",
+        "NotSupportedError": "這個瀏覽器不支援麥克風錄音：請改用 Edge/Chrome 在電腦本機（127.0.0.1）開啟本頁。",
+    }
+    return table.get(name or "", "拿不到麥克風（%s）：請允許麥克風權限、確認裝置已插上，並在電腦本機（127.0.0.1）開啟本頁再試。" % (name or "未知錯誤"))
+
+class MicSubtitleSession:
+    """麥克風字幕狀態機＋斷句（純邏輯可測）：idle→listening→stopped/error。
+    feed_text 依停頓/句末定稿並翻譯；無聲塊由呼叫端先擋（不進辨識）。"""
+    def __init__(self):
+        self.state = "idle"; self.segmenter = SentenceSegmenter()
+        self.context = []; self.cues = []; self.error = ""
+        self.chunks = 0; self.skipped_silence = 0; self.empty_results = 0
+    def start(self):
+        self.state = "listening"; self.error = ""
+        self.segmenter.reset(); self.context = []; self.cues = []
+        self.chunks = 0; self.skipped_silence = 0; self.empty_results = 0
+        return self.snapshot()
+    def stop(self):
+        if self.state == "listening":
+            self.state = "stopped"
+        return self.snapshot()
+    def fail(self, message):
+        self.state = "error"; self.error = message or ""
+        return self.snapshot()
+    def snapshot(self):
+        return {"state": self.state, "error": self.error,
+                "chunks": self.chunks,
+                "skipped_silence": self.skipped_silence,
+                "empty_results": self.empty_results,
+                "cues": len(self.cues),
+                "partial": self.segmenter.partial}
+
+MIC_SESSION = MicSubtitleSession()
+_MIC_LOCK = threading.Lock()
+
+def mic_engine_labels(cfg):
+    ov = engine_overview(cfg)
+    return {"stt_engine": ov["stt"]["engine"],
+            "stt_configured": ov["stt"]["configured"],
+            "translate_engine": ov["translate"]["engine"],
+            "translate_configured": ov["translate"]["configured"],
+            "system_audio": system_audio_status(),
+            "steps": list(MIC_SUBTITLE_STEPS)}
+
+def _mic_prepare_wav(audio, mime, cfg, td):
+    """錄音→可辨識路徑＋語音量測。回 (path, stats|None)。
+    非 wav 且有 ffmpeg 先轉 16k 單聲道 wav 並量測；無 ffmpeg 且
+    STT 為 OpenAI 相容時原樣送（stats=None，靠前端音量門檻擋無聲，
+    回應明示未量測）；其他引擎無 ffmpeg 明示下一步。"""
+    mime = (mime or "audio/webm").split(";")[0].strip().lower()
+    ext = {"audio/webm": ".webm", "audio/ogg": ".ogg", "audio/wav": ".wav",
+           "audio/x-wav": ".wav", "audio/mpeg": ".mp3", "audio/mp3": ".mp3",
+           "audio/mp4": ".m4a", "audio/x-m4a": ".m4a"}.get(mime, ".webm")
+    src = Path(td) / ("mic" + ext); src.write_bytes(audio)
+    if ext == ".wav":
+        return str(src), wav_speech_stats(audio)
+    ffmpeg = find_tool("ffmpeg")
+    if ffmpeg:
+        wav = Path(td) / "mic.wav"
+        r = subprocess.run([ffmpeg, "-y", "-v", "error", "-i", str(src),
+                            "-ar", "16000", "-ac", "1", str(wav)],
+                           capture_output=True, text=True, timeout=60)
+        if r.returncode == 0 and wav.exists():
+            return str(wav), wav_speech_stats(wav.read_bytes())
+        if cfg.get("stt_provider") != "openai":
+            raise RuntimeError("ffmpeg 無法轉換錄音格式：" + (r.stderr or "")[:200]
+                               + "。請換瀏覽器重試，或把 STT 改為 OpenAI 相容端點。")
+        return str(src), None
+    if cfg.get("stt_provider") != "openai":
+        raise RuntimeError("錄音不是 wav 且找不到 ffmpeg 轉換：請到元件頁下載 ffmpeg（LGPL 外部元件、確認後下載），或把 STT 改為 OpenAI 相容／雲端 STT。")
+    return str(src), None
+
+def mic_subtitle_chunk(audio, mime, cfg, source_lang="auto",
+                       target_lang="zh-TW", pause_after=None,
+                       elapsed=None, final=False, session=None):
+    """一塊麥克風錄音→字幕句。無聲不送辨識（不幻覺）；辨識沿用①STT、
+    翻譯沿用②（含已啟用 B站 AI 翻譯）、斷句/繁體/句尾規則沿用。"""
+    session = session if session is not None else MIC_SESSION
+    cfg = effective_stt_cfg(cfg)
+    labels = mic_engine_labels(cfg)
+    if cfg.get("stt_provider") in (None, "none", ""):
+        raise RuntimeError("尚未設定①語音轉文字（辨識 STT），麥克風字幕還不能用。" + STT_SETUP_HINT)
+    if not translate_available(cfg):
+        raise RuntimeError("尚未設定②文字翻譯，麥克風字幕還不能用。" + TRANSLATE_SETUP_HINT)
+    cfg2 = dict(cfg); cfg2["source_lang"] = source_lang
+    cfg2["target_lang"] = target_lang
+    with tempfile.TemporaryDirectory(prefix="ailt-micsub-") as td:
+        path, stats = _mic_prepare_wav(audio, mime, cfg2, td)
+        measured = stats is not None
+        if measured and not chunk_has_speech(stats):
+            session.skipped_silence += 1
+            return {"ok": True, "skipped_silence": True, "cues": [],
+                    "partial": session.segmenter.partial,
+                    "speech_s": round(stats["speech_s"], 2),
+                    "rms": round(stats["rms"], 4), "measured": True,
+                    "note": "這一塊沒有收到足夠聲音（語音約 %.2f 秒），已略過不送辨識，不產生幻覺字幕。請確認官方頁正在播放、喇叭有開且沒戴耳機。" % stats["speech_s"],
+                    **labels, "session": session.snapshot()}
+        session.chunks += 1
+        text, lang = stt_transcribe(path, cfg2)
+    text = (text or "").strip()
+    if not text:
+        session.empty_results += 1
+        return {"ok": True, "skipped_silence": False, "cues": [],
+                "partial": session.segmenter.partial, "language": lang or "",
+                "speech_s": round(stats["speech_s"], 2) if stats else None,
+                "rms": round(stats["rms"], 4) if stats else None,
+                "measured": measured,
+                "note": "有收到聲音，但這一塊辨識沒有回字（可能是音樂/音效或聲音太小）：請把喇叭開大一點、靠近麥克風，繼續播放即可，不用重按。",
+                **labels, "session": session.snapshot()}
+    start = float(elapsed) if elapsed is not None else None
+    emitted = session.segmenter.feed(
+        text, start=start,
+        end=(start + (stats["duration_s"] if stats else 0)) if start is not None else None,
+        pause_after=pause_after, final=final)
+    cues = []
+    for seg in emitted:
+        src = seg["text"]
+        translated, via, warning = translate_with_fallback(
+            src, source_lang, target_lang, cfg,
+            context=session.context[-2:] or None, prompt_kind="subtitle")
+        cue = {"source": src, "translated": translated,
+               "source_display": strip_terminal_period(src),
+               "translated_display": strip_terminal_period(translated),
+               "via": via, "warning": warning,
+               "segment_reason": seg.get("reason", ""),
+               "language": lang or source_lang}
+        cues.append(cue); session.cues.append(cue)
+        session.context.append((src, translated))
+    return {"ok": True, "skipped_silence": False, "cues": cues,
+            "partial": session.segmenter.partial,
+            "recognized": text, "language": lang or source_lang,
+            "speech_s": round(stats["speech_s"], 2) if stats else None,
+            "rms": round(stats["rms"], 4) if stats else None,
+            "measured": measured,
+            "note": ("" if cues else "已辨識到原文，等待停頓/句末斷句定稿後顯示譯文（短碎片會與下一句合併）。")
+                    + ("" if measured else "（本機無 ffmpeg 可量測音量，靠瀏覽器音量門檻擋無聲。）"),
+            **labels, "session": session.snapshot()}
+
 def feature_status(cfg):
     eff = effective_stt_cfg(cfg)
     stt_ok = eff.get("stt_provider") not in (None, "none", "")
@@ -4366,6 +4550,7 @@ def feature_status(cfg):
         "twitch_auth": twitch_auth_status(cfg),
         "changelog": CHANGELOG,
         "ocr": ocr_status(cfg),
+        "mic_subtitle": {**mic_engine_labels(cfg), "session": MIC_SESSION.snapshot()},
         "mic_note": "瀏覽器麥克風通常只在 localhost 或 https 可用；用區網 http 開啟時可能被瀏覽器封鎖，"
                     "請改在電腦本機（127.0.0.1）使用對話/語音錄音，或改用文字輸入。",
     }
@@ -6349,6 +6534,7 @@ def resolve_bilibili(text, enrich=True, p_override=None):
                          "錯誤時請勿啟動字幕管線。",
             "can_embed": True, "can_start_subtitles": True,
             "code": info["playback"].get("code"), "api_message": ""}
+    info["mic_subtitle"] = mic_subtitle_offer(info["playback"])
     info["canonical_url"] = canonical_bilibili_url(info)
     info["open_url"] = info["canonical_url"]
     # blocked（下架/地區付費/無集數）：不載入官方錯誤頁 iframe，
@@ -7294,6 +7480,13 @@ input,select,textarea{scroll-margin-bottom:45vh;font-size:16px}
  padding:8px 14px;border-radius:10px;background:rgba(5,10,24,.72);color:#fff;
  border:1px solid rgba(255,255,255,.35);font-size:15px;font-weight:700}
 #playerWrap.sub-off #subtitle{display:none}
+/* v1.6.14 官方開啟＋麥克風字幕 */
+#micSubPanel{margin-top:10px;border:1px solid #2a4a7a;border-radius:12px;padding:12px;background:#0d1830}
+#micSubBig{background:#000;border-radius:12px;padding:18px 14px;text-align:center;min-height:96px;display:flex;flex-direction:column;justify-content:center;gap:6px}
+#micSubTranslated{font-size:30px;line-height:1.4;font-weight:700;word-break:break-word}
+#micSubSource{font-size:17px;color:#cfe3ff;word-break:break-word}
+#micLevelWrap{height:14px;background:#1b2740;border-radius:7px;overflow:hidden;margin:8px 0 4px}
+#micLevel{height:100%;width:0%;background:#3fae5a;transition:width .08s linear}
 .entrygrid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .entrygrid .entry{margin:0;min-height:64px;padding:12px}
 @media(max-width:640px){.row{flex-wrap:wrap}.row>*{flex:1 1 140px}main{padding:0 10px 40px}
@@ -7384,6 +7577,24 @@ input,select,textarea{scroll-margin-bottom:45vh;font-size:16px}
    </div>
    <div id="biliClockMsg" class="mut">計時：未開始（0.0 秒）</div>
    <p class="mut" id="biliLoginNote"></p>
+  </div>
+  </div>
+  <div id="micSubPanel" class="hidden">
+   <h3 style="margin:4px 0">官方開啟＋麥克風字幕（嵌入播不了的替代路）</h3>
+   <p class="mut" style="margin:6px 0">這支影片嵌入播不了，改這樣看字幕：<b>① 在 Bilibili 官方頁播放（開喇叭）</b> → <b>② 切回本頁按「開始聆聽」</b> → <b>③ 麥克風聽喇叭聲音即時辨識翻譯成大字幕</b>。同一台電腦分頁切換即可。只開官方頁，不繞過禁止轉載/地區/會員/付費限制。</p>
+   <p class="mut" style="margin:6px 0">實際來源：<b>瀏覽器麥克風聽喇叭聲</b>（本地版沒有系統音訊/WASAPI loopback 擷取，不假裝有）。<b>不要戴耳機</b>（耳機聲音麥克風聽不到），喇叭開大一點並靠近麥克風。</p>
+   <div class="row">
+    <button style="flex:2" onclick="openBiliOfficial()">① 在 Bilibili 官方頁播放（開喇叭）</button>
+    <button class="ghost" id="micSubBtn" style="flex:2" onclick="toggleMicSub()">② 開始聆聽</button>
+   </div>
+   <div id="micSubEngines" class="mut" style="margin-top:8px">辨識/翻譯引擎：按開始聆聽後顯示實際使用的引擎（沿用設定頁①②，含已啟用的 B站 AI 翻譯）。</div>
+   <div id="micLevelWrap" aria-label="收音音量"><div id="micLevel"></div></div>
+   <div id="micSubStatus" class="mut">狀態：未開始。先到官方頁播放，再回來按開始聆聽。</div>
+   <div id="micSubBig" style="margin-top:10px">
+    <div id="micSubTranslated">字幕會顯示在這裡</div>
+    <div id="micSubSource"></div>
+   </div>
+   <div id="micSubHistory" style="margin-top:8px"></div>
   </div>
  </div>
  <div class="card" id="chatCard">
@@ -8099,8 +8310,130 @@ window.addEventListener('message',e=>{try{
  if(typeof t==='number'&&isFinite(t)&&biliInfo){setBiliClock(t,biliClock.playing);
   document.getElementById('biliClockMsg').textContent+='（收到官方播放器進度訊息已對位；此訊息不保證持續，仍可手動校正）'}
 }catch(_){}});
+
+// v1.6.14 官方開啟＋麥克風字幕：官方頁播放（開喇叭）→回本頁開始聆聽→
+// 麥克風聽聲音即時字幕。實際來源瀏覽器麥克風（無系統音訊/WASAPI），
+// 不要戴耳機。前端音量門檻＋停頓約0.8秒/最長約7秒切段，無聲不送出；
+// 後端再量測語音秒數把關，不產生幻覺字幕。
+function micSubOffer(info){return (info&&info.mic_subtitle)||null}
+function micSubEntryHtml(info){const o=micSubOffer(info);
+ if(!o||!o.available)return '<br><button class="ghost" style="margin-top:10px" onclick="openBiliOfficial()">在 Bilibili 開啟</button>';
+ return '<br><b>替代路：官方開啟＋麥克風字幕</b><br>'+o.steps.map(escapeHtml).join('<br>')
+  +'<br><span>實際來源：瀏覽器麥克風聽喇叭聲（沒有系統音訊擷取）；不要戴耳機。</span>'
+  +'<br><button style="margin-top:10px" onclick="openBiliOfficial()">① 在 Bilibili 官方頁播放（開喇叭）</button>'
+  +' <button class="ghost" style="margin-top:10px" onclick="scrollToMicSub()">② 回本頁開始聆聽</button>'}
+function renderMicSubPanel(info){const panel=document.getElementById('micSubPanel');
+ if(!panel)return;const o=micSubOffer(info);
+ panel.classList.toggle('hidden',!(o&&o.available))}
+function scrollToMicSub(){const panel=document.getElementById('micSubPanel');
+ if(panel){panel.classList.remove('hidden');
+  panel.scrollIntoView({behavior:'smooth',block:'center'})}}
+function micErrorText(name){
+ const table={
+  NotAllowedError:'麥克風權限被拒絕：請點瀏覽器網址列旁的麥克風/權限圖示改為「允許」，再按一次開始聆聽；若是用區網 http 開啟被封鎖，請改在電腦本機（127.0.0.1）開啟本頁。',
+  SecurityError:'瀏覽器因安全性封鎖麥克風（通常是區網 http）：請改在電腦本機（127.0.0.1）或 https 開啟本頁再試。',
+  NotFoundError:'找不到麥克風裝置：請確認麥克風已插上/已啟用（Windows 設定→系統→音效→輸入），再按一次開始聆聽。',
+  OverconstrainedError:'找不到符合條件的麥克風裝置：請確認麥克風已插上/已啟用，再按一次開始聆聽。',
+  NotReadableError:'麥克風被其他程式占用或讀不到：請關閉正在用麥克風的程式（會議/錄音軟體），再按一次開始聆聽。',
+  AbortError:'麥克風啟動被中斷：請再按一次開始聆聽；若一直失敗，重新整理本頁再試。',
+  NotSupportedError:'這個瀏覽器不支援麥克風錄音：請改用 Edge/Chrome 在電腦本機（127.0.0.1）開啟本頁。'};
+ return table[name]||('拿不到麥克風（'+(name||'未知錯誤')+'）：請允許麥克風權限、確認裝置已插上，並在電腦本機（127.0.0.1）開啟本頁再試。')}
+let micSub=null; // {stream,ctx,analyser,mr,chunks,segStart,lastVoice,speaking,startedAt,queue}
+function micSubSetStatus(html){document.getElementById('micSubStatus').innerHTML=html}
+function micSubShowEngines(d){if(!d)return;
+ document.getElementById('micSubEngines').innerHTML=
+  '①辨識引擎：<b>'+escapeHtml(d.stt_engine||'尚未設定')+'</b>　②翻譯引擎：<b>'
+  +escapeHtml(d.translate_engine||'尚未設定')+'</b><br>實際來源：瀏覽器麥克風聽喇叭聲（沒有系統音訊/WASAPI 擷取）；不要戴耳機。'}
+async function toggleMicSub(){if(micSub){stopMicSub();return}await startMicSub()}
+async function startMicSub(){
+ const btn=document.getElementById('micSubBtn');
+ if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia||typeof MediaRecorder==='undefined'){
+  micSubSetStatus('<span class="err">'+escapeHtml(micErrorText('NotSupportedError'))+'</span>');return}
+ let stream;
+ try{stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:true}})}
+ catch(e){micSubSetStatus('<span class="err">'+escapeHtml(micErrorText(e.name||''))+'</span>');return}
+ let startInfo=null;
+ try{startInfo=await api('/api/mic-subtitle/start',{method:'POST',body:'{}'})}
+ catch(e){stream.getTracks().forEach(t=>t.stop());
+  micSubSetStatus('<span class="err">開始聆聽失敗：'+escapeHtml(e.message)+'</span>');return}
+ micSubShowEngines(startInfo);
+ if(startInfo&&(!startInfo.stt_configured||!startInfo.translate_configured)){
+  stream.getTracks().forEach(t=>t.stop());
+  micSubSetStatus('<span class="err">還缺設定：'
+   +(!startInfo.stt_configured?'①語音轉文字（辨識）尚未設定；':'')
+   +(!startInfo.translate_configured?'②文字翻譯尚未設定；':'')
+   +'請到設定頁選好引擎再回來按開始聆聽（不會假裝聆聽中）。</span> '
+   +'<button class="ghost" onclick="show(\'settings\')">去設定</button>');return}
+ const ctx=new (window.AudioContext||window.webkitAudioContext)();
+ const analyser=ctx.createAnalyser();analyser.fftSize=2048;
+ ctx.createMediaStreamSource(stream).connect(analyser);
+ micSub={stream,ctx,analyser,mr:null,chunks:[],segStart:0,lastVoice:0,
+  speaking:false,startedAt:Date.now(),queue:Promise.resolve(),timer:null};
+ btn.textContent='⏹ 停止聆聽';btn.classList.add('recording');
+ micSubSetStatus('聆聽中：等待聲音…請確認官方頁正在播放、喇叭有開、沒戴耳機。音量條有動代表有收到聲音。');
+ micSubSegment();micSub.timer=setInterval(micSubTick,100)}
+function micSubSegment(){if(!micSub)return;
+ micSub.chunks=[];micSub.segStart=Date.now();micSub.speaking=false;micSub.lastVoice=0;
+ const mr=new MediaRecorder(micSub.stream);micSub.mr=mr;
+ mr.ondataavailable=e=>{if(e.data.size)micSub&&micSub.chunks.push(e.data)};
+ mr.onstop=()=>{const chunks=micSub?micSub.chunks:[];const spoke=micSub&&micSub.speaking;
+  const pause=micSub&&micSub.lastVoice?Math.max(0,(Date.now()-micSub.lastVoice)/1000):null;
+  if(micSub)micSubSegment();
+  if(spoke&&chunks.length)micSubSend(new Blob(chunks,{type:mr.mimeType||'audio/webm'}),pause)};
+ mr.start()}
+function micSubTick(){if(!micSub)return;
+ const buf=new Uint8Array(micSub.analyser.fftSize);
+ micSub.analyser.getByteTimeDomainData(buf);
+ let sum=0;for(let i=0;i<buf.length;i++){const v=(buf[i]-128)/128;sum+=v*v}
+ const rms=Math.sqrt(sum/buf.length);
+ document.getElementById('micLevel').style.width=Math.min(100,Math.round(rms*400))+'%';
+ const now=Date.now(),segSec=(now-micSub.segStart)/1000;
+ if(rms>=0.02){micSub.speaking=true;micSub.lastVoice=now;
+  micSubSetStatus('聆聽中：<b>有收到聲音</b>（音量 '+(rms*100).toFixed(1)+'%），停頓約 0.8 秒後送辨識…')}
+ else if(micSub.speaking&&(now-micSub.lastVoice)>=800){micSub.mr.stop()}
+ else if(segSec>=7&&micSub.speaking){micSub.mr.stop()}
+ else if(segSec>=7&&!micSub.speaking){micSub.mr.stop();
+  micSubSetStatus('聆聽中：<b>還沒收到聲音</b>（音量條沒動，不送辨識、不產生幻覺字幕）。請確認官方頁正在播放、喇叭有開、沒戴耳機、麥克風沒靜音。')}}
+function micSubSend(blob,pause){if(!micSub)return;
+ const elapsed=(Date.now()-micSub.startedAt)/1000;
+ micSub.queue=micSub.queue.then(async()=>{
+  try{const b64=await blobToBase64(blob);
+   const d=await api('/api/mic-subtitle/chunk',{method:'POST',body:JSON.stringify(
+    {audio_base64:b64,mime:blob.type||'audio/webm',
+     source_lang:'auto',
+     target_lang:document.getElementById('targetLang').value||'zh-TW',
+     pause_after:pause,elapsed})});
+   micSubShowEngines(d);
+   if(d.cues&&d.cues.length){d.cues.forEach(c=>{
+     document.getElementById('micSubTranslated').textContent=c.translated_display||c.translated||'';
+     document.getElementById('micSubSource').textContent=c.source_display||c.source||'';
+     const h=document.createElement('div');h.className='cue';
+     h.innerHTML='<div>'+escapeHtml(c.translated_display||c.translated||'')+'</div><div class="mut">原文：'
+      +escapeHtml(c.source_display||c.source||'')+'</div>';
+     const hist=document.getElementById('micSubHistory');
+     hist.insertBefore(h,hist.firstChild);
+     while(hist.children.length>12)hist.removeChild(hist.lastChild)});
+    micSubSetStatus('聆聽中：已出字幕（辨識有回字）。繼續播放即可，停頓約 0.8 秒出下一句。')}
+   else if(d.skipped_silence){micSubSetStatus('聆聽中：'+escapeHtml(d.note||'這一塊沒有足夠聲音，已略過不送辨識。'))}
+   else if(d.partial){document.getElementById('micSubSource').textContent=d.partial;
+    micSubSetStatus('聆聽中：已辨識原文、等待斷句定稿…'+escapeHtml(d.note||''))}
+   else micSubSetStatus('聆聽中：'+escapeHtml(d.note||'這一塊辨識沒有回字，繼續播放即可。'));
+   if(d.warning)micSubSetStatus(document.getElementById('micSubStatus').innerHTML+' '+escapeHtml(d.warning));
+  }catch(e){micSubSetStatus('<span class="err">辨識/翻譯失敗：'+escapeHtml(e.message)
+    +'（聆聽繼續中，下一塊會再試；若一直失敗請檢查設定頁引擎）</span>')}})}
+function stopMicSub(){if(!micSub)return;
+ clearInterval(micSub.timer);
+ try{if(micSub.mr&&micSub.mr.state!=='inactive')micSub.mr.stop()}catch(e){}
+ micSub.stream.getTracks().forEach(t=>t.stop());
+ try{micSub.ctx.close()}catch(e){}
+ micSub=null;
+ document.getElementById('micLevel').style.width='0%';
+ const btn=document.getElementById('micSubBtn');
+ btn.textContent='② 開始聆聽';btn.classList.remove('recording');
+ micSubSetStatus('已停止聆聽。字幕保留在上方；再按開始聆聽可繼續。');
+ api('/api/mic-subtitle/stop',{method:'POST',body:'{}'}).catch(()=>{})}
 function renderBiliBar(info){biliInfo=info;const bar=document.getElementById('biliBar');
- bar.classList.toggle('hidden',!info);if(!info)return;
+ bar.classList.toggle('hidden',!info);if(!info){renderMicSubPanel(null);return}
  document.getElementById('danmakuBtn').textContent='彈幕：'+(biliDanmaku?'開':'關');
  const ps=document.getElementById('biliPageSel');
  ps.innerHTML=(info.pages||[]).map(pg=>`<option value="${pg.p}">P${pg.p}${pg.part?' · '+escapeHtml(pg.part):''}</option>`).join('')
@@ -8116,7 +8449,7 @@ function renderBiliBar(info){biliInfo=info;const bar=document.getElementById('bi
  if(pm)pm.innerHTML=pb.level==='blocked'
   ?'<span class="err">'+escapeHtml(pb.message||'')+'</span> 下一步：'+escapeHtml(pb.next_step||'')
   :pb.level==='warn'?escapeHtml(pb.message||'')+' 下一步：'+escapeHtml(pb.next_step||''):'';
- renderBiliClock()}
+ renderMicSubPanel(info);renderBiliClock()}
 function openBiliOfficial(){const u=(biliInfo&&(biliInfo.open_url||biliInfo.canonical_url))||currentUrl;
  if(u)window.open(u,'_blank','noopener')}
 async function reloadBiliEmbed(extra={}){if(!biliInfo)return;
@@ -8125,7 +8458,7 @@ async function reloadBiliEmbed(extra={}){if(!biliInfo)return;
   {url,p:extra.p||biliInfo.p,danmaku:biliDanmaku,t:Math.floor(biliClockPos())})});
  const pb=(d.bilibili&&d.bilibili.playback)||{};
  document.getElementById('player').innerHTML=(pb.level==='blocked'||!d.embed)
-  ?'<div class="mut" style="padding:20px"><span class="err">'+escapeHtml(pb.message||'此影片無法播放。')+'</span><br>下一步：'+escapeHtml(pb.next_step||'')+'<br><button class="ghost" style="margin-top:10px" onclick="openBiliOfficial()">在 Bilibili 開啟</button></div>'
+  ?'<div class="mut" style="padding:20px"><span class="err">'+escapeHtml(pb.message||'此影片無法播放。')+'</span><br>下一步：'+escapeHtml(pb.next_step||'')+micSubEntryHtml(d.bilibili)+'</div>'
   :`<iframe id="biliPlayerFrame" src="${d.embed}" allow="autoplay;encrypted-media" referrerpolicy="strict-origin-when-cross-origin"></iframe>`;
  document.getElementById('embedNote').textContent=d.embed_note||'';
  currentUrl=d.bilibili.canonical_url;document.getElementById('url').value=currentUrl;
@@ -8165,7 +8498,7 @@ async function loadPlayer(){const url=document.getElementById('url').value.trim(
   currentUrl=d.bilibili.canonical_url;document.getElementById('url').value=currentUrl;
   const pb=d.bilibili.playback||{};
   if(pb.level==='blocked'||!d.embed){
-   p.innerHTML='<div class="mut" style="padding:20px"><span class="err">'+escapeHtml(pb.message||'此影片無法播放。')+'</span><br>下一步：'+escapeHtml(pb.next_step||'換一支影片，或在 Bilibili 開啟確認。')+'<br><button class="ghost" style="margin-top:10px" onclick="openBiliOfficial()">在 Bilibili 開啟</button></div>';
+   p.innerHTML='<div class="mut" style="padding:20px"><span class="err">'+escapeHtml(pb.message||'此影片無法播放。')+'</span><br>下一步：'+escapeHtml(pb.next_step||'換一支影片，或在 Bilibili 開啟確認。')+micSubEntryHtml(d.bilibili)+'</div>';
    renderBiliBar(d.bilibili);
    document.getElementById('biliSubMsg').textContent='播放狀態異常，已停止載入播放器與字幕管線，不會產生幻覺字幕。';
    document.getElementById('pipeStatus').textContent='狀態：無法播放（'+(pb.category||'blocked')+'），字幕管線未啟動。下一步：'+(pb.next_step||'');
@@ -9557,6 +9890,27 @@ def make_handler(app):
                                "translated": translated, "translation": translated,
                                "language": lang or source, "source_lang": source,
                                "target_lang": target, "via": via, "warning": warning})
+
+        def _mic_subtitle_chunk(self, body, cfg):
+            # 官方開啟＋麥克風字幕：一塊錄音→辨識＋翻譯（無聲不送辨識）
+            try:
+                source, target = self._lang_pair(body, cfg)
+                audio = self._decode_b64(body, "audio_base64",
+                                         15 * 1024 * 1024, "錄音")
+            except ValueError as e:
+                return self._json({"error": str(e)}, 400)
+            try:
+                with _MIC_LOCK:
+                    out = mic_subtitle_chunk(
+                        audio, body.get("mime") or "audio/webm", cfg,
+                        source_lang=source, target_lang=target,
+                        pause_after=body.get("pause_after"),
+                        elapsed=body.get("elapsed"),
+                        final=bool(body.get("final")))
+            except Exception as e:
+                return self._json({"ok": False, "error": str(e),
+                                   **mic_engine_labels(cfg)}, 502)
+            return self._json(out)
         def _ocr(self, body, cfg):
             mime = (body.get("mime") or "image/png").split(";")[0].strip().lower()
             if mime not in ("image/png", "image/jpeg", "image/webp", "image/gif", "image/bmp"):
@@ -9620,6 +9974,17 @@ def make_handler(app):
                     return self._one_shot_translate(body, cfg)
                 if u.path in ("/api/voice/translate", "/api/dialog/voice"):
                     return self._voice_translate(body, cfg)
+                if u.path == "/api/mic-subtitle/start":
+                    with _MIC_LOCK:
+                        snap = MIC_SESSION.start()
+                    return self._json({"ok": True, **mic_engine_labels(cfg),
+                                       "session": snap})
+                if u.path == "/api/mic-subtitle/stop":
+                    with _MIC_LOCK:
+                        snap = MIC_SESSION.stop()
+                    return self._json({"ok": True, "session": snap})
+                if u.path == "/api/mic-subtitle/chunk":
+                    return self._mic_subtitle_chunk(body, cfg)
                 if u.path == "/api/ocr":
                     return self._ocr(body, cfg)
                 if u.path in ("/api/cloud/test", "/api/cloud/models"):

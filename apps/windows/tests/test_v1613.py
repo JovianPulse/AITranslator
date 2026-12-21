@@ -15,9 +15,9 @@ import app  # noqa: E402
 
 class TestV1613(unittest.TestCase):
     def test_version_changelog(self):
-        self.assertEqual(app.VERSION, "1.6.13")
-        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.13")
-        joined = " ".join(app.CHANGELOG[0]["items"])
+        self.assertEqual(app.VERSION, "1.6.14")
+        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.14")
+        joined = " ".join(next(c for c in app.CHANGELOG if c["version"]=="1.6.13")["items"])
         for k in ("覆寫", "禁止轉載 · 嵌入不能播", "可嵌入播放",
                   "pagelist", "嵌入參數不完整"):
             self.assertIn(k, joined)

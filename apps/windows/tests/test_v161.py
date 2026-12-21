@@ -32,8 +32,8 @@ def replay_action(offset, mid, text, author="@a", kind_renderer="liveChatTextMes
 
 class TestVersionSettings(unittest.TestCase):
     def test_version_and_defaults(self):
-        self.assertEqual(app.VERSION, "1.6.13")
-        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.13")
+        self.assertEqual(app.VERSION, "1.6.14")
+        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.14")
         cfg = app.normalize_config({})
         self.assertEqual(cfg["chat_replay_mode"], "follow")
         self.assertEqual(cfg["chat_font_size"], 15)
