@@ -14,9 +14,13 @@ from pathlib import Path
 BASE = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("AILT_DATA_DIR", BASE / "data"))
 TOOLS = BASE / "tools"
-VERSION = "1.6.12"
+VERSION = "1.6.13"
 SETTINGS_VERSION = 6
 CHANGELOG = [
+    {"version": "1.6.13", "date": "2026-12-21",
+     "items": ["修正 Bilibili 嵌入播放器載入後立刻被覆寫的 bug（根因）：影片頁 loadPlayer 先依 Bilibili 解析結果把官方嵌入 iframe（或禁止轉載/下架的白話說明＋「在 Bilibili 開啟」）放進播放器區，緊接著的平台分支卻對 Bilibili 也落入最後 else，把播放器區覆寫成「此平台無法嵌入播放」——可嵌入影片看不到播放器、禁止轉載影片也看不到正確原因與替代路。改為 Bilibili 分支完整處理後不再被後段覆寫；YouTube/Twitch/HLS/其他平台分支不變",
+               "Bilibili 搜尋結果標示轉載狀態：搜尋介面本身不回 rights，結果先顯示後再分批查證每支影片的 rights.no_reprint（快取＋自我限流，不擋搜尋與點選），卡片標「禁止轉載 · 嵌入不能播」或「可嵌入播放」，查不到標「轉載狀態未知（點開查證）」不假裝；禁止轉載點開仍明示原因＋官方頁替代路並停止字幕管線",
+               "嵌入參數不完整明示：公開查詢失敗（412/風控/網路）導致 aid/cid 缺失時，先以 pagelist 備援補 cid/分P；仍缺 aid 或 cid 時明示「嵌入參數不完整、官方播放器可能顯示錯誤頁」與重試/官方頁下一步，不再假裝正常載入。官方嵌入參數 aid/bvid/cid/p/isOutside、多P cid 校正、番劇 episodeId/seasonId、直播 blanc 維持完整；登入提示/地區/付費/刪除事前偵測與字幕管線停止維持"]},
     {"version": "1.6.12", "date": "2026-12-21",
      "items": ["全螢幕防卡住（查證空間版同型問題）：我方「全螢幕＋聊天疊加」按鈕舊版裸 await requestFullscreen/exitFullscreen，無逾時、無防連按、無進入驗證，瀏覽器拒絕或不回應時只在頁面下方留一行字、全螢幕內沒有退出按鈕（只能 Esc）、強制開啟的聊天疊加退出後不還原——本版全修：2.5 秒逾時、防連按、進入/退出驗證（以 fullscreenElement 實際狀態為準）、全螢幕/放大內右上角退出按鈕、Esc 退出還原進全螢幕前的聊天疊加開關，可反覆進出",
                "瀏覽器拒絕或逾時不進系統全螢幕時，自動降級「頁內放大」：只加 CSS 鋪滿視窗、不移動或重載播放器 iframe，播放不中斷，翻譯字幕與聊天疊加保留，畫面明示「不是系統全螢幕」，按右上角「退出放大」或 Esc 還原；逾時後系統全螢幕才進入時自動接管並收掉頁內放大",
@@ -6319,6 +6323,13 @@ def resolve_bilibili(text, enrich=True, p_override=None):
                     "公開資料補齊失敗（" + str(e) + "）；播放器仍用官方"
                     "外鏈，若已下架/地區/會員限定，官方播放器會如實"
                     "顯示，本程式不繞過。")
+    if info["kind"] == "video" and not (info.get("aid") and info.get("cid")):
+        # view 查詢失敗時 aid/cid 可能缺失：先以 pagelist 備援補 cid/分P，
+        # 避免只帶 bvid 的嵌入進官方錯誤頁還假裝正常。
+        try:
+            _bili_enrich_pagelist(info)
+        except BilibiliError:
+            pass
     if "playback" not in info:
         info["playback"] = bilibili_playback_status(
             kind=info["kind"], code=0, state=info.get("state", 0),
@@ -6326,6 +6337,18 @@ def resolve_bilibili(text, enrich=True, p_override=None):
             live=info.get("live") if info["kind"] == "live" else None,
             has_episode=bool(info.get("episode_id"))
             if info["kind"] == "bangumi" else True)
+    if info["kind"] == "video" and info["playback"]["level"] != "blocked" \
+            and not (info.get("aid") and info.get("cid")):
+        info["playback"] = {
+            "level": "warn", "category": "embed_params_incomplete",
+            "message": "公開查詢暫時失敗，嵌入參數不完整（缺 aid 或 "
+                       "cid），官方播放器可能顯示錯誤頁；這不代表影片"
+                       "本身不能播。",
+            "next_step": "稍等幾分鐘重新載入（參數補齊後再嵌入），或按"
+                         "「在 Bilibili 開啟」到官方頁觀看；播放器顯示"
+                         "錯誤時請勿啟動字幕管線。",
+            "can_embed": True, "can_start_subtitles": True,
+            "code": info["playback"].get("code"), "api_message": ""}
     info["canonical_url"] = canonical_bilibili_url(info)
     info["open_url"] = info["canonical_url"]
     # blocked（下架/地區付費/無集數）：不載入官方錯誤頁 iframe，
@@ -6334,6 +6357,65 @@ def resolve_bilibili(text, enrich=True, p_override=None):
                      else bilibili_embed_url(info))
     info["login_note"] = BILI_LOGIN_NOTE
     return info
+
+def _bili_enrich_pagelist(info):
+    params = {}
+    if info.get("bvid"):
+        params["bvid"] = info["bvid"]
+    elif info.get("aid"):
+        params["aid"] = info["aid"]
+    else:
+        return
+    data = _bili_json("https://api.bilibili.com/x/player/pagelist?"
+                      + urllib.parse.urlencode(params))
+    err = _bili_api_error(data, "影片分P")
+    if err:
+        raise err
+    pages = []
+    for pg in data.get("data") or []:
+        pages.append({"p": _bili_int(pg.get("page"), len(pages) + 1),
+                      "cid": pg.get("cid"),
+                      "part": pg.get("part") or "",
+                      "duration": _bili_int(pg.get("duration"))})
+    if pages and not info.get("pages"):
+        info["pages"] = pages
+    if pages and not info.get("cid"):
+        p = min(max(1, _bili_int(info.get("p"), 1)), len(pages))
+        info["p"] = p
+        info["cid"] = pages[p - 1].get("cid")
+
+def bilibili_rights_batch(bvids):
+    """搜尋結果轉載狀態查證：搜尋介面不回 rights，逐支以 view 查
+    rights.no_reprint（快取 1 小時＋自我限流）。查不到回 no_reprint=None
+    （未知），不假裝可嵌入。"""
+    out = {}
+    for bvid in (bvids or [])[:25]:
+        bvid = str(bvid or "").strip()
+        if not re.fullmatch(r"BV[0-9A-Za-z]{10}", bvid):
+            continue
+        hit = _bili_cache_get(("rights", bvid), 3600)
+        if hit is not None:
+            out[bvid] = hit
+            continue
+        try:
+            data = _bili_json(
+                "https://api.bilibili.com/x/web-interface/view?"
+                + urllib.parse.urlencode({"bvid": bvid}))
+            err = _bili_api_error(data, "影片")
+            if err:
+                raise err
+            rights = (data.get("data") or {}).get("rights") or {}
+            entry = {"no_reprint": bool(rights.get("no_reprint")),
+                     "label": ("禁止轉載 · 嵌入不能播"
+                               if rights.get("no_reprint")
+                               else "可嵌入播放")}
+        except BilibiliError as e:
+            entry = {"no_reprint": None,
+                     "label": "轉載狀態未知（點開查證）",
+                     "error": str(e)}
+        out[bvid] = _bili_cache_put(("rights", bvid), entry) \
+            if entry["no_reprint"] is not None else entry
+    return out
 
 def _bili_api_error(data, what):
     code = data.get("code")
@@ -7404,7 +7486,7 @@ input,select,textarea{scroll-margin-bottom:45vh;font-size:16px}
      <option value="bangumi">番劇</option><option value="ft">影視</option></select></div>
    </div>
    <div id="biliSearchNote" class="sendcard hidden" style="margin:8px 0">
-    <div class="mut">Bilibili 搜尋免登入、免金鑰（自寫 WBI 簽名、快取＋自我限流）；<b>搜尋關鍵字會送到 Bilibili</b>。排序適用影片分類；直播/番劇/影視依官方回傳順序。412/風控或介面變更會明示並給 Bilibili 搜尋頁備援，不顯示假結果。點結果直接播放（番劇/影視開第一集或所選集，地區/大會員/付費由官方播放器如實顯示）。<br>
+    <div class="mut">Bilibili 搜尋免登入、免金鑰（自寫 WBI 簽名、快取＋自我限流）；<b>搜尋關鍵字會送到 Bilibili</b>。排序適用影片分類；直播/番劇/影視依官方回傳順序。412/風控或介面變更會明示並給 Bilibili 搜尋頁備援，不顯示假結果。點結果直接播放（番劇/影視開第一集或所選集，地區/大會員/付費由官方播放器如實顯示）；影片結果會分批標示「禁止轉載 · 嵌入不能播」或「可嵌入播放」（搜尋介面不回轉載狀態，逐支查證需幾秒，查不到標未知不假裝）。<br>
     登入邊界：不實作主站 Cookie 登入；官方 OAuth 不等於主站登入，不能解鎖大會員/付費/地區/官方字幕軌；不要貼 SESSDATA/Cookie，本程式也不會讀取或外傳 Cookie。</div>
    </div>
    <div id="twitchAuthBox" class="sendcard hidden" style="margin:8px 0">
@@ -7876,8 +7958,13 @@ function resultHtml(r){
  const desc=pickField(r.description||'',r.description_translated);
  const origLine=(!showSearchOriginal&&r.title_translated&&r.title_translated!==r.title)
   ?`<div class="mut">原文：${escapeHtml(r.title)}</div>`:'';
+ const rightsBadge=(r.platform==='bilibili'&&r.kind==='video')
+  ?(r.no_reprint===true?' <span class="badge" style="background:#c0392b">禁止轉載 · 嵌入不能播</span>'
+    :r.no_reprint===false?' <span class="badge" style="background:#277da1">可嵌入播放</span>'
+    :r.no_reprint==='unknown'?' <span class="badge" style="background:#888">轉載狀態未知（點開查證）</span>'
+    :' <span class="badge" style="background:#888">轉載狀態查證中…</span>'):'';
  return `<div class="result" onclick="pick('${r.url.replace(/'/g,"")}')">
-  ${r.thumbnail?`<img src="${escapeHtml(r.thumbnail)}">`:''}<div><div>${badge}${escapeHtml(title)}</div>
+  ${r.thumbnail?`<img src="${escapeHtml(r.thumbnail)}">`:''}<div><div>${badge}${escapeHtml(title)}${rightsBadge}</div>
   ${origLine}<div class="mut">${escapeHtml(channel)}${r.meta?' · '+escapeHtml(r.meta):(r.viewers?' · '+escapeHtml(r.viewers):'')}</div>
   ${desc?`<div class="mut">${escapeHtml(desc)}</div>`:''}</div></div>`}
 /* v1.6.3 Twitch 官方登入（裝置代碼，同步 Android v1.6.15）：搜尋頁未設定
@@ -7941,12 +8028,20 @@ async function doSearch(){const q=document.getElementById('q').value.trim();if(!
     +(d.note?'<br>'+escapeHtml(d.note):'')+guideBtn
    :`<span class="err">${escapeHtml(d.error||'無結果')}</span><br>`+(d.attempts||[]).map(escapeHtml).join('<br>')+guideBtn;
   d.results.forEach(r=>searchState.seen.add(r.platform+':'+r.id));
-  searchState.results=d.results;renderAllResults();
+  searchState.results=d.results;renderAllResults();markBiliRights(d.results);
   searchState.continuation=d.continuation||'';searchState.apiKey=d.api_key||'';
   searchState.clientVersion=d.client_version||'';
   document.getElementById('searchNextBtn').classList.toggle('hidden',!searchState.continuation);
   const h=await api('/api/history');renderSearchHistory(h.history);
  }catch(e){msg.innerHTML='<span class="err">'+escapeHtml(e.message)+'</span>'}}
+async function markBiliRights(results){
+ const targets=(results||[]).filter(r=>r.platform==='bilibili'&&r.kind==='video'&&r.no_reprint===undefined);
+ for(let i=0;i<targets.length;i+=5){
+  const batch=targets.slice(i,i+5);
+  try{const d=await api('/api/bilibili/rights',{method:'POST',body:JSON.stringify({bvids:batch.map(r=>r.id)})});
+   batch.forEach(r=>{const v=(d.rights||{})[r.id];r.no_reprint=v?(v.no_reprint===null?'unknown':!!v.no_reprint):'unknown'})}
+  catch(e){batch.forEach(r=>{r.no_reprint='unknown'})}
+  renderAllResults()}}
 async function searchNextPage(){if(!searchState.continuation)return;
  const msg=document.getElementById('searchMsg');msg.textContent='載入下一頁…';
  try{const d=await api('/api/search',{method:'POST',body:JSON.stringify(
@@ -7959,7 +8054,7 @@ async function searchNextPage(){if(!searchState.continuation)return;
    document.getElementById('searchNextBtn').classList.add('hidden');return}
   const fresh=d.results.filter(r=>!searchState.seen.has(r.platform+':'+r.id));
   fresh.forEach(r=>searchState.seen.add(r.platform+':'+r.id));
-  searchState.results=searchState.results.concat(fresh);renderAllResults();
+  searchState.results=searchState.results.concat(fresh);renderAllResults();markBiliRights(fresh);
   searchState.continuation=d.continuation||'';searchState.apiKey=d.api_key||searchState.apiKey;
   searchState.clientVersion=d.client_version||searchState.clientVersion;
   document.getElementById('searchNextBtn').classList.toggle('hidden',!searchState.continuation);
@@ -8078,14 +8173,14 @@ async function loadPlayer(){const url=document.getElementById('url').value.trim(
    p.innerHTML=`<iframe id="biliPlayerFrame" src="${d.embed}" allow="autoplay;encrypted-media" referrerpolicy="strict-origin-when-cross-origin"></iframe>`;
    renderBiliBar(d.bilibili);
    document.getElementById('biliSubMsg').textContent=(d.bilibili.title?'「'+d.bilibili.title+'」':'')+'官方播放器已載入。下一步：載入官方字幕翻譯，或按開始翻譯走公開音訊辨識。'}}
- else renderBiliBar(null);
- if(d.platform!=='bilibili'&&d.embed){p.innerHTML=`<iframe id="ytPlayerFrame" src="${d.embed}" allow="autoplay;encrypted-media" referrerpolicy="strict-origin-when-cross-origin"></iframe>`;
-  setupYtPlayer()}
- else if(d.platform==='hls'){p.innerHTML='<video id="hlsv" controls controlslist="nofullscreen" autoplay playsinline></video>';
-  const v=document.getElementById('hlsv');
-  if(window.Hls&&Hls.isSupported()){const h=new Hls();h.loadSource(url);h.attachMedia(v)}
-  else v.src=url}
- else p.innerHTML='<div class="mut" style="padding:20px">此平台無法嵌入播放，但仍可按開始翻譯，字幕會顯示在下方。</div>';
+ else{renderBiliBar(null);
+  if(d.embed){p.innerHTML=`<iframe id="ytPlayerFrame" src="${d.embed}" allow="autoplay;encrypted-media" referrerpolicy="strict-origin-when-cross-origin"></iframe>`;
+   setupYtPlayer()}
+  else if(d.platform==='hls'){p.innerHTML='<video id="hlsv" controls controlslist="nofullscreen" autoplay playsinline></video>';
+   const v=document.getElementById('hlsv');
+   if(window.Hls&&Hls.isSupported()){const h=new Hls();h.loadSource(url);h.attachMedia(v)}
+   else v.src=url}
+  else p.innerHTML='<div class="mut" style="padding:20px">此平台無法嵌入播放，但仍可按開始翻譯，字幕會顯示在下方。</div>'}
  loadPlan(url);updateChatHint(url);collapseSearchAndShowStage()}
 async function loadPlan(url){const box=document.getElementById('planBox');
  box.textContent='自動檢查官方字幕軌與可用來源中…';
@@ -9747,6 +9842,13 @@ def make_handler(app):
                     return self._json({"platform": plat,
                                        "embed": embed_url(url, host, origin, cfg.get("target_lang")),
                                        "embed_origin": origin, "embed_note": note})
+                if u.path == "/api/bilibili/rights":
+                    bvids = body.get("bvids") or []
+                    if not isinstance(bvids, list):
+                        return self._json({"ok": False,
+                                           "error": "bvids 必須是陣列"}, 400)
+                    return self._json({"ok": True,
+                                       "rights": bilibili_rights_batch(bvids)})
                 if u.path == "/api/bilibili/subtitles":
                     url = (body.get("url") or "").strip()
                     if not extract_bilibili_input(url):
