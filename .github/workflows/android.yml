@@ -69,7 +69,7 @@ jobs:
             echo ""
             echo "各包 versionCode：arm64-v8a 431、armeabi-v7a 432、x86_64 433、x86 434。"
             echo ""
-                        echo "## v1.6.23 更新（自我測試＋翻面＋留言＋登入修復＋Bilibili QR）"
+            echo "## v1.6.23 更新（自我測試＋翻面＋留言＋登入修復＋Bilibili QR）"
             echo ""
             echo "- 一鍵本地模型自我測試（設定①語音轉文字）：內建已知答案日文＋中文測試音，走就緒→載入→辨識對照→目前引擎翻繁中，逐步判定、可取消、不需麥克風。"
             echo "- 全螢幕翻面：沉浸全螢幕切換橫向兩方向，字幕/聊天疊加跟著翻、不重載播放器、記住方向、退出還原。"
@@ -89,7 +89,7 @@ jobs:
             echo "- [ ] 對話翻譯對方語音"
             echo "- [ ] 登入提示與翻譯延遲"
             echo ""
-echo "## 資產大小與 ABI 驗證（CI 解包檢查：每包只含對應 ABI .so）"
+            echo "## 資產大小與 ABI 驗證（CI 解包檢查：每包只含對應 ABI .so）"
             echo ""
           } >> release-signing-note.md
           for abi in arm64-v8a armeabi-v7a x86_64 x86; do
