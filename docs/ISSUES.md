@@ -9,12 +9,12 @@ XPI 未簽章，非正式版；正式版門檻見文末。嚴重度：高＝擋�
 
 | 項目 | 狀態 | 下一步 |
 |---|---|---|
-| Actions 額度阻塞 | 私人 repo 免費額度用盡（macOS 建置約 10 倍消耗），2026-12-21 18:40 起全 repo job 拿不到 runner、數秒即時失敗，非程式失敗 | repo 改公開取得標準 runner 不限量；切換前全歷史敏感資料掃描（無金鑰／token／私鑰；commit 作者 email 為真實信箱，公開即曝光，待使用者確認） |
-| 四版待發版 | Android v1.6.23、Windows v1.6.17（tag 已建）、macOS v0.1.6、iOS v0.4.5 程式皆已在 main，Release 未產生 | 公開後重跑 CI→切 tag 發 prerelease→核對大小與說明；iOS 第一輪可能修編譯錯誤 |
+| Actions 額度阻塞（已解除） | 私人 repo 免費額度用盡曾使 job 拿不到 runner；全歷史敏感掃描乾淨（commit 作者 email 公開經使用者同意），repo 已改公開、標準 runner 不限量 | 無；CI 正常運作 |
+| 四版已發 prerelease | Android v1.6.23（arm64 29,849,689 bytes）、Windows v1.6.17（ZIP 694,826）、macOS v0.1.6（DMG 1,972,558）、iOS v0.4.5（IPA 857,008）皆已發；過程中修 Android 編譯錯誤（Map import／變數重複）、留言 fixture、iOS 兩項測試文案 | 真機／真帳號實測（見各版清單） |
 | 空間版雲端翻譯 | .20 根因：伺服器 Index 本身可用（累計成功 58 次），前端把成功通知寫進錯誤欄、引擎競態、cloud 未走快取、佇列積壓；已修＋「最近一次雲端呼叫」診斷 | 真機複測各入口，異常附診斷截圖 |
 | 空間版閃退 | .19 記憶體防護（單例、尖峰約 720MB→239MB、背壓、診斷橫幅）；使用者回報暫未再出現，未宣稱已修好 | 原情境長時間複測 |
 | 登入死按鈕 | Android：失敗只寫隱藏狀態；插件：Firefox sendMessage promise/callback 不合；macOS：函式存在無入口；空間/Windows/iOS 逐一盤點。皆已修（程式面） | 真帳號登入實測（Google/Twitch 自建 Client ID） |
-| 留言＋B站 QR 登入 | 六版程式完成（插件 v0.7.6、空間 .20 已交付；其餘待 CI 發版）；QR 為非官方文件端點 | 真掃碼、官方字幕軌、留言排序/回覆實測 |
+| 留言＋B站 QR 登入 | 六版程式完成（插件 v0.7.6、空間 .20 已交付；四版 prerelease 已發）；QR 為非官方文件端點 | 真掃碼、官方字幕軌、留言排序/回覆實測 |
 | Android 正式版 | 使用者決定先測 v1.6.23 通過再切正式版；keystore 未產生 | 複測清單全過→產生 keystore→正式簽章首裝需解除安裝 debug 版一次 |
 
 ## 空間版影片／對話閃退修復（space-2026.12.21.20，2026-12-21，已修待真機複測）
@@ -283,7 +283,7 @@ macOS v0.1.3 未公證（皆已被上方本輪版號取代）。
 | 4 | 字尾強制加句點顯示 | 低 | 六版已移除強制句點 | 使用者裝置確認句尾顯示 |
 | 5 | Bilibili 嵌入錯誤（主站可播、嵌入失敗／播錯片／幻覺字幕） | 高 | 根因：`BV19AngzXEaF` 的 `no_reprint=1` 禁止轉載，主站可播但嵌入拒絕；另系統性參數不完整（缺 `isOutside`／`aid`／`cid`／`p`）、Mobile UA 載桌面播放器可能回錯誤片、幻覺字幕。熱門抽樣 8 支有 3 支 `no_reprint=1`。六版已修狀態判定／官方格式／幻覺把關；Android 禁止轉載改官方頁面＋桌面 UA 相容（僅 Bilibili）待真機 | Android 以 BV19AngzXEaF 與一般影片複測；iOS 行動 UA mbplayer 路徑與桌面 UA 取捨待真機／使用者決定；不繞過禁止轉載 |
 
-## Android v1.6.23（程式完成，待 CI 發 prerelease）（debug 簽章、split ABI、versionCode 431–434）
+## Android v1.6.23（prerelease 已發，待真機複測）（debug 簽章、split ABI、versionCode 431–434）
 
 | Issue | 嚴重度 | 狀態 | 下一步 |
 |---|---|---|---|
