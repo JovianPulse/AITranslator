@@ -33,7 +33,8 @@ for (const k of ["#ailt-toggle{bottom:calc(50% - 126px)",
 }
 
 // 播放設定面板：能控制才啟用、CC/畫質誠實說明
-for (const k of ['id="ailt-playback-btn"', 'id="ailt-playback-panel"',
+for (const k of ['playbackBtn.id = "ailt-playback-btn"',
+                 'playbackPanel.id = "ailt-playback-panel"',
                  "buildPlaybackUI", "refreshPlaybackPanel",
                  "v.playbackRate = parseFloat", "v.volume =",
                  "v.muted = !v.muted", "toggleSubtitleOverlay",
