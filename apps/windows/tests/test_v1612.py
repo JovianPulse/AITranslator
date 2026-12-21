@@ -19,7 +19,7 @@ import app  # noqa: E402
 
 class TestV1612(unittest.TestCase):
     def test_version_changelog(self):
-        self.assertEqual(app.VERSION, "1.6.17")
+        self.assertEqual(app.VERSION, "1.6.18")
         self.assertEqual(app.CHANGELOG[5]["version"], "1.6.12")
         joined = " ".join(app.CHANGELOG[5]["items"])
         for k in ("全螢幕", "逾時", "防連按", "頁內放大", "不是系統全螢幕",
@@ -64,7 +64,7 @@ class TestV1612(unittest.TestCase):
         self.assertIn('id="chatOverlay"', wrap)     # 字幕/聊天同框保留
         self.assertIn('id="subtitle"', wrap)
         self.assertIn('id="fsToggleBtn"', h)
-        self.assertIn("#playerWrap.fs-on #fsExitBtn{display:block}", h)
+        self.assertIn("#playerWrap.fs-on #fsDock{display:flex}", h)  # v1.6.18 右側中段控制列
         self.assertIn(":-webkit-full-screen", h)
         self.assertIn(":-moz-full-screen", h)
 

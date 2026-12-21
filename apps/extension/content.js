@@ -16,6 +16,7 @@
   const api = (typeof browser !== "undefined") ? browser : chrome;
   let settings = null;
   let overlay, lineOrig, lineTrans, statusEl, toggleBtn, historyBtn, historyPanel;
+  let playbackBtn, playbackPanel;
   // v0.7.2 雙軌精修：快速軌即時顯示；Index 精修批次回來只替換對應句（同元素換字不跳動），
   // 原文/快速譯文/精修譯文/引擎/狀態保留在歷史面板可查。
   let entries = [], entrySeq = 0, currentEntryId = null, refineQueue = [], refineTimer = null;
@@ -94,7 +95,7 @@
   function applyFullscreen() {
     if (!overlay) return;
     const fsEl = document.fullscreenElement;
-    const els = [overlay, toggleBtn, historyBtn].filter(Boolean);
+    const els = [overlay, toggleBtn, historyBtn, playbackBtn, playbackPanel].filter(Boolean);
     if (fsEl && fsEl.tagName !== "VIDEO") {
       for (const el of els) if (el.parentElement !== fsEl) fsEl.appendChild(el);
     } else {
@@ -127,11 +128,7 @@
     toggleBtn.type = "button";
     toggleBtn.textContent = "譯";
     toggleBtn.title = "AI 翻譯字幕開關" + (isBilibili && bili ? "｜" + bili.LOGIN_BOUNDARY : "");
-    toggleBtn.addEventListener("click", () => {
-      const on = overlay.style.display !== "none";
-      overlay.style.display = on ? "none" : "";
-      if (on) stopRecording(); else maybeStartAudio();
-    });
+    toggleBtn.addEventListener("click", () => toggleSubtitleOverlay());
     document.documentElement.appendChild(toggleBtn);
     historyBtn = document.createElement("button");
     historyBtn.id = "ailt-history-btn"; historyBtn.type = "button";
@@ -143,6 +140,108 @@
       if (show) renderHistory();
     });
     document.documentElement.appendChild(historyBtn);
+    buildPlaybackUI();
+  }
+
+  // v0.7.7 播放設定面板：官方頁面可直接控制 <video> 速度/音量；
+  // 官方 CC 與畫質在播放器齒輪/CC（我方按鈕已移右側中段不擋），程式無法
+  // 鎖定畫質（自動畫質依網速降檔），讀得到解析度才顯示、不假造。
+  function toggleSubtitleOverlay() {
+    const on = overlay.style.display !== "none";
+    overlay.style.display = on ? "none" : "";
+    if (on) stopRecording(); else maybeStartAudio();
+    refreshPlaybackPanel();
+  }
+  function pageVideo() { return document.querySelector("video"); }
+  function refreshPlaybackPanel() {
+    if (!playbackPanel) return;
+    const v = pageVideo();
+    const rate = playbackPanel.querySelector("#ailt-pb-rate");
+    const vol = playbackPanel.querySelector("#ailt-pb-volume");
+    const mute = playbackPanel.querySelector("#ailt-pb-mute");
+    const cap = playbackPanel.querySelector("#ailt-pb-cap");
+    const sub = playbackPanel.querySelector("#ailt-pb-subtitle");
+    const quality = playbackPanel.querySelector("#ailt-pb-quality-now");
+    const cc = playbackPanel.querySelector("#ailt-pb-cc");
+    const ok = !!v;
+    rate.disabled = vol.disabled = mute.disabled = !ok;
+    cap.textContent = ok
+      ? "你已在官方頁面：速度與音量可直接控制下方影片（直播速度依平台支援，設定後以播放器實際為準）。"
+      : "目前頁面找不到可控制的影片元素，速度/音量不能調（不假裝能調）；請用播放器自己的設定。";
+    if (v) {
+      rate.value = String(v.playbackRate);
+      vol.value = String(Math.round(v.volume * 100));
+      mute.textContent = v.muted ? "取消靜音" : "靜音";
+    }
+    sub.textContent = "翻譯字幕：" + (overlay.style.display === "none" ? "關" : "開");
+    quality.textContent = (v && v.videoWidth)
+      ? "目前影片解析度：" + v.videoWidth + "×" + v.videoHeight + "（自動畫質會依網速變動）"
+      : "目前畫質/解析度讀不到，不假造數字；以播放器齒輪顯示為準。";
+    const ccBtn = document.querySelector(".ytp-subtitles-button");
+    cc.textContent = "官方字幕（CC）：開/關請按播放器自己的 CC 按鈕（我方按鈕已移開、不會擋住）" +
+      (ccBtn ? "；目前 CC 狀態（播放器回報）：" +
+        (ccBtn.getAttribute("aria-pressed") === "true" ? "開" : "關") : "") + "。";
+  }
+  function buildPlaybackUI() {
+    if (document.getElementById("ailt-playback-btn")) return;
+    playbackBtn = document.createElement("button");
+    playbackBtn.id = "ailt-playback-btn"; playbackBtn.type = "button";
+    playbackBtn.textContent = "播";
+    playbackBtn.title = "播放設定（速度/音量/翻譯字幕/CC 與畫質說明/全螢幕）";
+    playbackBtn.addEventListener("click", () => {
+      const show = playbackPanel.style.display === "none";
+      playbackPanel.style.display = show ? "" : "none";
+      if (show) refreshPlaybackPanel();
+    });
+    document.documentElement.appendChild(playbackBtn);
+    playbackPanel = document.createElement("div");
+    playbackPanel.id = "ailt-playback-panel";
+    playbackPanel.style.display = "none";
+    playbackPanel.innerHTML =
+      '<h3>播放設定</h3><div class="ailt-note" id="ailt-pb-cap"></div>' +
+      '<div class="ailt-pb-row"><label for="ailt-pb-rate">播放速度</label>' +
+      '<select id="ailt-pb-rate"><option value="0.5">0.5×</option>' +
+      '<option value="0.75">0.75×</option><option value="1" selected>1×（正常）</option>' +
+      '<option value="1.25">1.25×</option><option value="1.5">1.5×</option>' +
+      '<option value="2">2×</option></select></div>' +
+      '<div class="ailt-pb-row"><label for="ailt-pb-volume">音量</label>' +
+      '<input id="ailt-pb-volume" type="range" min="0" max="100" value="100">' +
+      '<button type="button" id="ailt-pb-mute">靜音</button></div>' +
+      '<div class="ailt-pb-row"><button type="button" id="ailt-pb-subtitle">翻譯字幕：開</button></div>' +
+      '<div class="ailt-note" id="ailt-pb-cc"></div>' +
+      '<div class="ailt-note">畫質：播放到一半畫質突然變差，多半是自動畫質依即時網速降檔（網路變慢先降畫質保播放不中斷）。你已在官方頁面，可按播放器設定齒輪手動選較高畫質；網路不穩仍可能緩衝或再降檔，程式無法強制鎖定畫質（指定畫質 API 已棄用不生效）。</div>' +
+      '<div class="ailt-note" id="ailt-pb-quality-now"></div>' +
+      '<div class="ailt-note">翻面：插件在官方頁面不提供翻面（不假裝）；直式/橫式請用裝置方向，穩定高畫質與完整控制可用官方 App。</div>' +
+      '<div class="ailt-pb-row"><button type="button" id="ailt-pb-fs">⛶ 全螢幕</button>' +
+      '<button type="button" id="ailt-pb-close">關閉</button></div>';
+    document.documentElement.appendChild(playbackPanel);
+    const $ = (id) => playbackPanel.querySelector(id);
+    $("#ailt-pb-rate").addEventListener("change", (e) => {
+      const v = pageVideo(); if (v) v.playbackRate = parseFloat(e.target.value);
+      setTimeout(refreshPlaybackPanel, 200);
+    });
+    $("#ailt-pb-volume").addEventListener("input", (e) => {
+      const v = pageVideo();
+      if (v) { v.volume = (parseInt(e.target.value, 10) || 0) / 100;
+               if (v.volume > 0) v.muted = false; }
+    });
+    $("#ailt-pb-mute").addEventListener("click", () => {
+      const v = pageVideo(); if (v) v.muted = !v.muted;
+      refreshPlaybackPanel();
+    });
+    $("#ailt-pb-subtitle").addEventListener("click", () => toggleSubtitleOverlay());
+    $("#ailt-pb-close").addEventListener("click", () => {
+      playbackPanel.style.display = "none";
+    });
+    $("#ailt-pb-fs").addEventListener("click", () => {
+      const v = pageVideo();
+      const host = v && (v.closest(".html5-video-player") ||
+        v.closest("[class*=player]") || v.parentElement);
+      const target = host || v;
+      if (target && target.requestFullscreen) target.requestFullscreen();
+      else if (v && v.requestFullscreen) v.requestFullscreen();
+      playbackPanel.style.display = "none";
+    });
   }
   function entryLabel(e) {
     return e.status === "refined" || e.status === "refined-retry" ? "✓精修（Index）"

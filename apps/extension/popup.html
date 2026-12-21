@@ -29,10 +29,10 @@
 <label><input type="checkbox" id="biliTranslateResults" checked> 翻譯搜尋結果（標題／簡介／UP主批次翻譯＋快取去重；失敗保留原文）</label>
 <button id="biliToggleOriginal" style="display:none;width:100%;padding:10px;border-radius:8px;border:1px solid #ccc;background:#fff;cursor:pointer">切換原文／譯文</button>
 <button id="searchBilibili" class="big">搜尋 Bilibili（關鍵字會送到 Bilibili）</button>
-<div id="biliNote" style="background:#fef7e0;border-radius:8px;padding:10px;font-size:13px;margin-top:8px">Bilibili 搜尋走自寫 WBI 簽名、未登入查詢，不讀取/外傳 SESSDATA Cookie、不要求貼 Cookie；頁面本身已登入時只用頁面顯示內容。地區／會員／付費不繞過；412 風控會明示並給搜尋頁備援，不偽造指紋。字幕：播放頁官方 CC/AI 字幕優先翻譯，無字幕擷取播放音訊辨識，彈幕不會被當字幕。</div>
+<details style="margin-top:8px"><summary>Bilibili 搜尋/字幕說明</summary><div id="biliNote" style="background:#fef7e0;border-radius:8px;padding:10px;font-size:13px;margin-top:6px">Bilibili 搜尋走自寫 WBI 簽名、未登入查詢，不讀取/外傳 SESSDATA Cookie、不要求貼 Cookie；頁面本身已登入時只用頁面顯示內容。地區／會員／付費不繞過；412 風控會明示並給搜尋頁備援，不偽造指紋。字幕：播放頁官方 CC/AI 字幕優先翻譯，無字幕擷取播放音訊辨識，彈幕不會被當字幕。</div></details>
 <div id="biliHistory" style="margin-top:8px"></div>
 </div>
-<div id="searchNote" style="background:#f4f4f4;border-radius:8px;padding:10px;font-size:13px;margin-top:10px">搜尋三路、來源明講：①頁面 DOM（主路徑）：開啟平台自己的搜尋頁（YouTube 帶直播篩選參數；Twitch 請在搜尋頁點「直播」分頁），再點「聊」→「搜尋直播」→「讀本頁搜尋結果」。②Twitch 免金鑰公開目錄備援：精確頻道／分類＋熱門與中・日・英・韓目錄過濾，非全站搜尋。③Twitch 官方登入後走 Helix 完整搜尋（設定頁照 5 步自建 Client ID 登入）。</div>
+<details style="margin-top:10px"><summary>搜尋三路說明</summary><div id="searchNote" style="background:#f4f4f4;border-radius:8px;padding:10px;font-size:13px;margin-top:6px">①頁面 DOM（主路徑）：開啟平台搜尋頁，再點「聊」→「搜尋直播」→「讀本頁搜尋結果」。②Twitch 免金鑰公開目錄備援（非全站搜尋）。③Twitch 官方登入後 Helix 完整搜尋（設定頁 5 步自建 Client ID）。</div></details>
 <div id="searchGuidance" style="background:#fef7e0;border-radius:8px;padding:10px;font-size:13px;margin-top:8px"></div>
 <div id="searchResults" style="margin-top:8px"></div>
 <button id="searchNext" style="display:none;width:100%;padding:10px;border-radius:8px;border:1px solid #ccc;background:#fff;cursor:pointer">下一頁（Helix）</button>

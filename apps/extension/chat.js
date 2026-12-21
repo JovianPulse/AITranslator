@@ -601,7 +601,7 @@
   let domSeenAt = 0, startedAt = 0;
   let irc = null, ircChannel = "";
   let chatState = detectChatState({ platform, pathname: location.pathname });
-  let follow = true, replayPrimed = false, lastVideoTime = -1;
+  let follow = true, pendingNew = 0, replayPrimed = false, lastVideoTime = -1;
   const pipeline = createPipeline({ queueMax: 60, perMinute: 60 });
   const rowsByMsg = new Map();
   let seenEls = new Set();
@@ -632,9 +632,10 @@
       '<button type="button" id="ailt-chat-close">關閉</button></div>' +
       '<div id="ailt-chat-body">' +
       '<div id="ailt-chat-status">尚未啟動</div>' +
+      '<details id="ailt-chat-stats"><summary>聊天統計</summary><div id="ailt-chat-stats-body"></div></details>' +
       '<div id="ailt-chat-empty"></div>' +
       '<div id="ailt-chat-list"></div>' +
-      '<button type="button" id="ailt-chat-latest" style="display:none">↓ 回到最新</button>' +
+      '<button type="button" id="ailt-chat-latest" style="display:none">↓ 回到底部</button>' +
       '<div id="ailt-chat-controls">' +
       '<button type="button" id="ailt-font-dec">字體－</button><button type="button" id="ailt-font-inc">字體＋</button>' +
       '<button type="button" id="ailt-height">面板高度</button>' +
@@ -690,10 +691,11 @@
     listEl.addEventListener("scroll", () => {
       const nearBottom = listEl.scrollHeight - listEl.scrollTop - listEl.clientHeight < 40;
       follow = nearBottom;
-      latestBtn.style.display = follow ? "none" : "";
+      if (follow) pendingNew = 0;
+      updateLatestBtn();
     });
     latestBtn.addEventListener("click", () => {
-      follow = true; latestBtn.style.display = "none";
+      follow = true; pendingNew = 0; updateLatestBtn();
       listEl.scrollTop = listEl.scrollHeight;
     });
     const applyPrefs = () => {
@@ -939,7 +941,7 @@
     }
   }
 
-  // 全螢幕疊加：面板移入全螢幕元素內才看得到；半透明、靠右上，不擋底部播放控制與字幕
+  // 全螢幕疊加：面板移入全螢幕元素內才看得到；半透明、右側但上留 72px 避開 CC/齒輪、下避控制列
   function applyFullscreen() {
     if (!panel) return;
     const fsEl = document.fullscreenElement;
@@ -1020,10 +1022,22 @@
     }
   }
 
+  function updateLatestBtn() {
+    if (!latestBtn) return;
+    latestBtn.style.display = follow ? "none" : "";
+    latestBtn.textContent = pendingNew > 0
+      ? "↓ 回到底部（" + pendingNew + "則新訊息）" : "↓ 回到底部";
+  }
   function updateStatus(extra) {
     if (!statusEl) return;
     const s = pipeline.stats;
+    // v0.7.7 減雜：狀態列只留一行摘要，統計進「聊天統計」收合區
     statusEl.textContent =
+      "狀態：" + chatState.label + "｜來源：" + source + "｜連線：" + connState +
+      "｜近一分鐘 " + pipeline.perMinuteReceived() + " 則" +
+      (pipeline.isPaused() ? "｜已暫停" : "") + (extra ? "｜" + extra : "");
+    const statsBody = panel && panel.querySelector("#ailt-chat-stats-body");
+    if (statsBody) statsBody.textContent =
       "狀態：" + chatState.label + "｜來源：" + source + "｜連線：" + connState +
       "｜近一分鐘 " + pipeline.perMinuteReceived() + " 則｜已譯 " + s.translated +
       "｜丟棄 " + pipeline.droppedTotal() + "（佇列滿 " + s.droppedQueue +
@@ -1052,8 +1066,9 @@
     trans.textContent = note || "翻譯中…（原文如上）";
     row.appendChild(head); row.appendChild(orig); row.appendChild(trans);
     listEl.appendChild(row);
-    while (listEl.children.length > 50) listEl.removeChild(listEl.firstChild);
+    while (listEl.children.length > 150) listEl.removeChild(listEl.firstChild);
     if (follow) listEl.scrollTop = listEl.scrollHeight;
+    else { pendingNew += 1; updateLatestBtn(); }
     rowsByMsg.set(msg, { trans, head, baseHead: head.textContent });
     updateEmpty();
     return trans;
@@ -1225,8 +1240,8 @@
     rowsByMsg.clear();
     seenEls = new Set();
     primedTop = false;
-    follow = true;
-    if (latestBtn) latestBtn.style.display = "none";
+    // v0.7.7 重播 seek 重新對齊不強制跳底：上滑看歷史時保留手動捲動
+    pendingNew = 0; updateLatestBtn();
     const frame = platform === "youtube" ? document.querySelector("iframe#chatframe, iframe[src*='live_chat']") : null;
     if (frame && frame.contentWindow) {
       try { frame.contentWindow.postMessage({ ailtReset: 1 }, location.origin); } catch (e) { /* ignore */ }

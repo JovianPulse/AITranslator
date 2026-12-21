@@ -251,6 +251,17 @@
       fallbackTriedFor = "";
       scan(true);
     });
+    document.addEventListener("fullscreenchange", applyFullscreen);
+  }
+  // v0.7.7 「評」按鈕跟著進/出全螢幕（右側中段，不壓四角）；面板上留 72px 避開 CC/齒輪
+  function applyFullscreen() {
+    if (!btn || !panel) return;
+    const fsEl = document.fullscreenElement;
+    const host = (fsEl && fsEl.tagName !== "VIDEO") ? fsEl
+      : document.documentElement;
+    if (btn.parentElement !== host) host.appendChild(btn);
+    if (panel.parentElement !== host) host.appendChild(panel);
+    panel.classList.toggle("ailt-fs", !!fsEl && fsEl.tagName !== "VIDEO");
   }
 
   function setStatus(t) { if (statusEl) statusEl.textContent = t; }

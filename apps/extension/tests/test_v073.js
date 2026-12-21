@@ -19,7 +19,7 @@ assert.ok(options.includes("① 語音轉文字（辨識）"));
 assert.ok(options.includes("② 文字翻譯"));
 assert.ok(options.includes("雲端翻譯不需下載模型"));
 const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "manifest.json"), "utf8"));
-assert.strictEqual(manifest.version, "0.7.6");
+assert.strictEqual(manifest.version, "0.7.7");
 
 // B 斷句：日文助詞/中文連接詞延續、partial→final、停頓、最大等待
 const seg = new m.SentenceSegmenter();

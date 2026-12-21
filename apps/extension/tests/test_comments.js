@@ -6,7 +6,7 @@ const path = require("path");
 const read = (f) => fs.readFileSync(path.join(__dirname, "..", f), "utf8");
 
 const manifest = JSON.parse(read("manifest.json"));
-assert.strictEqual(manifest.version, "0.7.6");
+assert.strictEqual(manifest.version, "0.7.7");
 assert.ok(manifest.content_scripts[0].js.includes("comments.js"));
 assert.ok(manifest.description.includes("影片留言讀取＋翻譯"));
 

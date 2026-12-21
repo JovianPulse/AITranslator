@@ -14,9 +14,15 @@ from pathlib import Path
 BASE = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("AILT_DATA_DIR", BASE / "data"))
 TOOLS = BASE / "tools"
-VERSION = "1.6.17"
+VERSION = "1.6.18"
 SETTINGS_VERSION = 6
 CHANGELOG = [
+    {"version": "1.6.18", "date": "2026-12-21",
+     "items": ["疊加按鈕不再壓播放器四角（實測回報修正）：一般畫面移除播放器內的字幕開關（改用播放器下方控制列的「字幕：開/關」，不再壓左上頻道頭像/標題）；全螢幕/頁內放大改右側中段可收合「愛翻譯」控制列（字幕/翻面/聊天疊加/播放設定/退出集中在右邊中間，進全螢幕先展開約 6 秒自動收合、點「愛翻譯」再展開），不再壓右上 CC/設定齒輪、左上標題與右下控制列，退出鈕在控制列內可按、也可按 Esc。聊天疊加移至左側中段（上下各留 72/84px 避開播放器上下控制區），字幕縮寬避開疊加與控制列",
+               "直播聊天可捲動看歷史＋不強制跳底：聊天清單與全螢幕聊天疊加都可捲動（overscroll 隔離、不與頁面捲動打架）；上滑看歷史時新訊息不把畫面拉回底部，顯示「↓ 回到底部（N則新訊息）」，按了或自己捲回底部才恢復自動跟隨。疊加先前 pointer-events 穿透不可互動，本版改可捲動並保留捲動位置（顯示最近 100 則）；重播 seek 重新對齊時若正在看歷史也不強制跳底，跟隨播放進度與手動捲動相容",
+               "新增「播放設定」面板（播放器下方控制列與全螢幕控制列都可開，面板置中不壓四角）：播放速度與音量/靜音在能控制時才啟用——YouTube 嵌入走 IFrame API、HLS 直接控制影片元素；Twitch/Bilibili 嵌入沒有可用的控制 API，明示不能調並引導用播放器自己的設定或開啟官方頁面，不假裝能調。含我方翻譯字幕開關、官方字幕（CC）引導（嵌入已帶 cc_load_policy，開關按播放器 CC，我方按鈕已移開不擋）、全螢幕/頁內放大/翻面/聊天疊加入口集中",
+               "畫質提示白話說明：播放到一半畫質突然變差多半是自動畫質依即時網速降檔（網路變慢先降畫質保播放不中斷）；可按播放器設定齒輪手動選較高畫質，但嵌入播放器的畫質選項有限、網路不穩仍可能緩衝；程式指定/鎖定畫質的 API 已被 YouTube 棄用、不生效，本程式無法強制鎖定高畫質，要穩定高畫質請開啟官方頁面/App 調整。面板只在讀得到時顯示目前畫質/解析度，讀不到不假造",
+               "介面減雜（功能不刪、只收合分層，四入口順序不變）：首屏只留播放器＋字幕＋主要控制；全螢幕/字幕開關長說明收進「說明」展開區，引擎狀態保留一行摘要（雙軌精修細節收進診斷展開區），聊天室長說明收合、聊天統計收進「聊天統計」展開區只留狀態一行，頁首說明縮短白話，按鈕文字可換行不擠壓"]},
     {"version": "1.6.17", "date": "2026-12-21",
      "items": ["一鍵本地模型自我測試（設定頁①語音轉文字區「一鍵測試本地模型」）：用內建已知答案測試音（SenseVoice 官方範例日文＋中文，Apache-2.0）走完整管線——檢查目前辨識引擎是否就緒（缺套件/模型未下載明示大小與下一步、不自動下載）→載入辨識原文與預期對照判定（關鍵字命中＋相似度）→目前翻譯引擎翻繁體中文並把關。每步即時狀態與耗時、失敗停在該步白話說明＋下一步、原始錯誤收診斷詳情；明確判定全部通過／辨識通過翻譯失敗／辨識通過翻譯未設定（引導啟用 B站 AI 翻譯免金鑰範本，不把未設定判成模型故障）／辨識失敗／未就緒。不需麥克風、不改設定資料、可取消；影片管線或麥克風聆聽進行中會拒絕並明示，避免兩個辨識搶模型。Breeze 只適用台灣華語，自動只測中文案例並明示",
                "雲端 AI 翻譯檢查（比照空間版排查）：設定存入後讀回驗證、目前引擎顯示與實際呼叫一致、B站 Index-Translate 免金鑰真連線（瀏覽器標頭、412 白話退回不卡管線）、zh-TW 台灣繁體把關（簡體/粵語殘留重試或退回備援）、失敗退回既有引擎並明示實際路線。沙盒實測 Index 日文/簡中→台灣繁體成功（約 1.0–1.5 秒、無簡體/粵語殘留）；使用者電腦無 Ollama/雲端金鑰時，啟用 B站 AI 翻譯即可免金鑰翻譯，自我測試翻譯步未設定會明示引導",
@@ -8805,7 +8811,7 @@ label{font-size:13px;color:var(--mut)}.row{display:flex;gap:8px}.row>*{flex:1}
 .mut{color:var(--mut);font-size:13px}.err{color:var(--err)}.ok{color:var(--ok)}
 .cue{padding:8px 0;border-bottom:1px solid #2a3752}.cue .t{color:var(--mut);font-size:12px}
 .hidden{display:none}progress{width:100%}
-button{min-height:52px;touch-action:manipulation}
+button{min-height:52px;touch-action:manipulation;white-space:normal;line-height:1.35;min-width:0}
 .entry{display:block;width:100%;text-align:left;min-height:84px;margin:10px 0;padding:16px;border-radius:14px}
 .entry b{font-size:19px;display:block}.entry span{font-size:13px;opacity:.9;display:block;margin-top:4px}
 .stickybar{position:sticky;bottom:10px;z-index:5;background:var(--card);padding:8px;border-radius:12px;box-shadow:0 4px 18px rgba(0,0,0,.45)}
@@ -8816,7 +8822,7 @@ button{min-height:52px;touch-action:manipulation}
 details.card summary{cursor:pointer;font-size:16px;padding:6px 0;min-height:44px}
 textarea{font-size:17px}select,input{min-height:50px}
 .recording{background:#c0392b!important}
-#chatList{max-height:440px;overflow-y:auto;font-size:15px}
+#chatList{max-height:440px;overflow-y:auto;font-size:15px;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;touch-action:pan-y;scrollbar-gutter:stable}
 .chatmsg{padding:8px 6px;border-bottom:1px solid #2a3752;word-break:break-word;border-radius:6px}
 .chatmsg.priority{background:rgba(255,183,71,.13);border-left:4px solid #ffb747}
 .chatmsg .meta{font-size:.82em;color:var(--mut);margin-bottom:2px}
@@ -8828,25 +8834,31 @@ textarea{font-size:17px}select,input{min-height:50px}
 .chatmsg .pending{color:#ffd98a;font-size:.85em}
 .chatmsg .repeat{color:#ffd98a;font-size:13px}
 #chatEmpty{padding:14px;background:#111827;border-radius:10px}
-#chatOverlay{position:absolute;top:8px;right:8px;bottom:72px;width:min(38%,340px);
+/* v1.6.18 聊天疊加移左側中段（上下避開播放器控制區、不壓四角），可捲動看歷史 */
+#chatOverlay{position:absolute;top:72px;left:8px;bottom:84px;width:min(34%,320px);
  background:rgba(8,12,20,.85);border-radius:12px;padding:10px;overflow:hidden;
- pointer-events:none;display:none;z-index:4;font-size:14px;line-height:1.4}
+ display:none;flex-direction:column;z-index:4;font-size:14px;line-height:1.4}
+#chatOverlayList{flex:1;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;touch-action:pan-y;scrollbar-gutter:stable}
+#chatOverlayBack{margin-top:6px;min-height:44px;border-radius:10px;background:#1a73e8;color:#fff;border:0;font-size:14px;font-weight:700}
 #chatOverlay .chatmsg{border-bottom:1px solid rgba(255,255,255,.14);padding:5px 2px}
-#playerWrap.overlay-on #subtitle{right:41%}
+#playerWrap.overlay-on #subtitle{left:37%;right:4%}
 #playerWrap:fullscreen,#playerWrap:-webkit-full-screen,#playerWrap:-moz-full-screen{aspect-ratio:auto;width:100%;height:100%}
 /* v1.6.12 頁內放大降級：只改 CSS、不移動/重載 iframe，播放不中斷，字幕/聊天疊加保留 */
 #playerWrap.page-zoom{position:fixed;inset:0;width:100vw;height:100dvh;z-index:999;aspect-ratio:auto;border-radius:0}
 body.fs-zoom-lock{overflow:hidden}
 #playerWrap.page-zoom iframe,#playerWrap.page-zoom video{width:100%;height:100%}
 #fsStatus{margin-top:6px;font-weight:600}
-#fsExitBtn{position:absolute;top:8px;right:8px;z-index:7;min-height:48px;padding:8px 14px;border-radius:10px;background:rgba(5,10,24,.72);color:#fff;border:1px solid rgba(255,255,255,.35);font-size:15px;font-weight:700;display:none}
-#playerWrap.fs-on #fsExitBtn{display:block}
-#playerWrap.fs-on #chatOverlay{top:64px}
-#fsZoomNote{position:absolute;top:64px;left:8px;max-width:min(560px,52%);z-index:7;background:rgba(5,10,24,.85);color:#ffd98a;border:1px solid rgba(255,217,138,.5);border-radius:10px;padding:8px 12px;font-size:14px}
+/* v1.6.18 全螢幕/放大控制列：右側中段可收合，不壓右上 CC/齒輪、左上標題、右下控制列 */
+#fsDock{position:absolute;right:8px;top:50%;transform:translateY(-50%);z-index:8;display:none;flex-direction:column;gap:6px;align-items:flex-end}
+#playerWrap.fs-on #fsDock{display:flex}
+#fsDock button{min-height:48px;padding:8px 14px;border-radius:10px;background:rgba(5,10,24,.78);color:#fff;border:1px solid rgba(255,255,255,.35);font-size:15px;font-weight:700;touch-action:manipulation}
+#fsDock .dock-item{display:none}
+#fsDock.expanded .dock-item{display:block}
+#fsDockToggle{opacity:.92}
+#fsZoomNote{position:absolute;bottom:96px;left:50%;transform:translateX(-50%);width:max-content;max-width:min(560px,86%);z-index:7;background:rgba(5,10,24,.85);color:#ffd98a;border:1px solid rgba(255,217,138,.5);border-radius:10px;padding:8px 12px;font-size:14px;pointer-events:none;text-align:center}
 #playerStage{position:absolute;inset:0;transition:transform .35s ease}
 #player{height:100%}
-#fsFlipBtn{position:absolute;top:8px;left:50%;transform:translateX(-50%);z-index:7;min-height:48px;padding:8px 14px;border-radius:10px;background:rgba(5,10,24,.72);color:#fff;border:1px solid rgba(255,255,255,.35);font-size:15px;font-weight:700;display:none}
-#playerWrap.fs-on #fsFlipBtn{display:block}
+/* 翻面/退出/字幕鈕都在 #fsDock 內（右側中段），不再各自壓角落 */
 .comment{padding:10px 6px;border-bottom:1px solid #2a3752;word-break:break-word}
 .comment .meta{font-size:.85em;color:var(--mut);margin-bottom:2px}
 .comment .author{color:#8fc3ff;font-weight:600}
@@ -8861,9 +8873,7 @@ button,input,select,summary{min-height:48px}
 body{line-height:1.55;font-size:16px}
 html{scroll-padding-bottom:45vh}
 input,select,textarea{scroll-margin-bottom:45vh;font-size:16px}
-#subtitleToggleBtn{position:absolute;top:8px;left:8px;z-index:6;min-height:48px;
- padding:8px 14px;border-radius:10px;background:rgba(5,10,24,.72);color:#fff;
- border:1px solid rgba(255,255,255,.35);font-size:15px;font-weight:700}
+/* 字幕開關：一般畫面用播放器下方控制列（不壓左上頭像/標題）；全螢幕在 #fsDock 內 */
 #playerWrap.sub-off #subtitle{display:none}
 /* v1.6.14 官方開啟＋麥克風字幕 */
 #micSubPanel{margin-top:10px;border:1px solid #2a4a7a;border-radius:12px;padding:12px;background:#0d1830}
@@ -8881,8 +8891,15 @@ input,select,textarea{scroll-margin-bottom:45vh;font-size:16px}
  main{max-width:none}
  #watchGrid{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(280px,1fr);gap:10px;align-items:start}
  #chatList{max-height:62vh}}
+/* v1.6.18 播放設定面板：置中、上下留白，不壓播放器四角 */
+#playbackPanel{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:9;width:min(440px,92%);max-height:calc(100% - 150px);overflow-y:auto;overscroll-behavior:contain;background:rgba(10,16,28,.96);border:1px solid #33415e;border-radius:14px;padding:14px;font-size:15px;line-height:1.5}
+#playbackPanel h3{margin:0 0 8px;font-size:17px}
+#playbackPanel .pb-row{display:flex;gap:8px;align-items:center;margin:8px 0;flex-wrap:wrap}
+#playbackPanel .pb-row>*{flex:1}
+#playbackPanel select,#playbackPanel input[type=range]{margin:0}
+#playbackPanel button{min-height:48px}
 </style></head><body>
-<header><h1>愛翻譯（AI 翻譯）</h1><div class="sub">本地版 v__VERSION__ · 四個功能（影片含聊天室翻譯）：影片即時翻譯、對話翻譯、語音翻譯、畫面/截圖/文字翻譯。本地版不能直連 Muse 內建模型，也沒有內建 OCR；需本地或雲端模型（設定頁），未設定會就地告訴你下一步。</div></header>
+<header><h1>愛翻譯（AI 翻譯）</h1><div class="sub">本地版 v__VERSION__ · 影片／對話／語音／畫面文字四功能。不能直連 Muse 內建模型，需本地或雲端模型（設定頁），未設定會就地告訴你下一步。</div></header>
 <nav>
 <button class="ghost" onclick="show('home')">首頁</button>
 <button class="ghost" onclick="show('components')">元件</button>
@@ -8909,16 +8926,34 @@ input,select,textarea{scroll-margin-bottom:45vh;font-size:16px}
    <div class="row"><button style="flex:2" onclick="loadPlayer()">載入並自動檢查來源</button>
    <button class="ghost" onclick="expandSearch()">🔍 搜尋直播</button></div>
   </div>
-  <div id="planBox" class="mut" style="margin-top:10px">流程：貼連結或搜尋 → 自動檢查 → 只推薦一個來源 → 按開始翻譯。播放器左上角「字幕：開/關」可隱藏翻譯字幕（聊天不受影響）。Bilibili：官方播放器播放、彈幕可開關；先查官方 CC/AI 字幕軌，匿名查不到明示並改公開音訊辨識，不要求貼 Cookie。</div>
+  <div id="planBox" class="mut" style="margin-top:10px">流程：貼連結或搜尋 → 自動檢查 → 只推薦一個來源 → 按開始翻譯。播放器下方「字幕：開/關」可隱藏翻譯字幕（聊天不受影響，我方按鈕不壓播放器四角）。Bilibili：官方播放器播放、彈幕可開關；先查官方 CC/AI 字幕軌，匿名查不到明示並改公開音訊辨識，不要求貼 Cookie。</div>
  </div>
  <div id="watchGrid">
  <div class="card" id="playerCard">
   <div id="playerWrap"><div id="playerStage"><div id="player" style="display:grid;place-items:center;height:100%" class="mut">尚未載入直播</div>
-  <button id="subtitleToggleBtn" onclick="toggleSubtitleVisible()" aria-label="隱藏翻譯字幕">字幕：開</button>
-  <button id="fsFlipBtn" onclick="toggleFsFlip()" aria-label="翻面到另一邊">⇋ 翻面</button>
-  <button id="fsExitBtn" onclick="togglePlayerFullscreen()" aria-label="退出全螢幕">✕ 退出全螢幕</button>
+  <div id="fsDock" aria-label="愛翻譯全螢幕控制列">
+   <button id="fsDockToggle" onclick="toggleFsDock()" aria-expanded="false" aria-label="展開或收合愛翻譯控制列">愛翻譯 ›</button>
+   <button class="dock-item" id="subtitleToggleBtn" onclick="toggleSubtitleVisible()" aria-label="隱藏翻譯字幕">字幕：開</button>
+   <button class="dock-item" id="fsFlipBtn" onclick="toggleFsFlip()" aria-label="翻面到另一邊">⇋ 翻面</button>
+   <button class="dock-item" id="overlayDockBtn" onclick="toggleChatOverlay()">聊天疊加：關</button>
+   <button class="dock-item" id="playbackDockBtn" onclick="togglePlaybackPanel()">⚙ 播放設定</button>
+   <button class="dock-item" id="fsExitBtn" onclick="togglePlayerFullscreen()" aria-label="退出全螢幕">✕ 退出全螢幕</button>
+  </div>
   <div id="fsZoomNote" class="hidden" role="status"></div>
-  <div id="chatOverlay" aria-label="全螢幕聊天疊加"></div>
+  <div id="chatOverlay" aria-label="全螢幕聊天疊加"><div id="chatOverlayList" onscroll="chatOverlayScrolled()"></div><button id="chatOverlayBack" class="hidden" onclick="chatOverlayBackToLatest()">↓ 回到底部</button></div>
+  <div id="playbackPanel" class="hidden" role="dialog" aria-label="播放設定">
+   <h3>播放設定</h3>
+   <div id="playbackCapNote" class="mut">載入影片後這裡會明示哪些能調、哪些不能調。</div>
+   <div class="pb-row"><label for="playbackRate">播放速度</label><select id="playbackRate" onchange="setPlaybackRate(this.value)"><option value="0.5">0.5×</option><option value="0.75">0.75×</option><option value="1" selected>1×（正常）</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option></select></div>
+   <div class="pb-row"><label for="playbackVolume">音量</label><input id="playbackVolume" type="range" min="0" max="100" value="100" oninput="setPlaybackVolume(this.value)"><button class="ghost" id="playbackMuteBtn" onclick="togglePlaybackMute()">靜音</button></div>
+   <div class="pb-row"><button class="ghost" id="playbackSubtitleBtn" onclick="toggleSubtitleVisible();refreshPlaybackPanel()">翻譯字幕：開</button><button class="ghost" onclick="toggleChatOverlay();refreshPlaybackPanel()" id="playbackOverlayBtn">聊天疊加：關</button></div>
+   <p class="mut" id="playbackCcNote">官方字幕（CC）：開關在播放器自己的 CC 按鈕（我方按鈕已移開、不會擋住）；YouTube 嵌入已預設帶入字幕語言偏好。</p>
+   <p class="mut" id="playbackQualityNote">畫質：播放到一半畫質突然變差，多半是自動畫質依即時網速降檔（網路變慢時先降畫質、保播放不中斷）。可按播放器設定齒輪手動選較高畫質，但嵌入播放器的畫質選項有限、網路不穩仍可能緩衝或再降檔；程式指定/鎖定畫質的 API 已被 YouTube 棄用、不生效，本程式無法強制鎖定高畫質。要穩定高畫質，請開啟官方頁面/App 在齒輪裡調整。</p>
+   <div class="mut" id="playbackQualityNow"></div>
+   <div class="pb-row"><button class="ghost" onclick="togglePlayerFullscreen()">⛶ 全螢幕（字幕＋聊天）</button><button class="ghost" onclick="togglePageZoom()">頁內放大</button></div>
+   <div class="pb-row"><button class="ghost" onclick="toggleFsFlip()">⇋ 翻面（換另一邊）</button><button class="ghost" onclick="openOfficialPage()">開啟官方頁面調畫質/CC</button></div>
+   <div class="pb-row"><button onclick="togglePlaybackPanel(false)">關閉播放設定</button></div>
+  </div>
   <div id="subtitle"><span id="subText">字幕會顯示在這裡</span></div></div></div>
   <div class="row stickybar" style="margin-top:8px"><button id="startBtn" style="flex:2" onclick="startTranslate()">開始翻譯</button>
   <button class="ghost" id="fsToggleBtn" style="flex:2" onclick="togglePlayerFullscreen()">⛶ 全螢幕（字幕＋聊天）</button>
@@ -8928,10 +8963,12 @@ input,select,textarea{scroll-margin-bottom:45vh;font-size:16px}
    <button class="ghost" id="fsZoomBtn" onclick="togglePageZoom()">頁內放大（含字幕）</button>
    <button class="ghost" id="fsFlipRowBtn" onclick="toggleFsFlip()">⇋ 翻面（換另一邊）</button>
    <button class="ghost" id="overlayToggleBtn" onclick="toggleChatOverlay()">聊天疊加：關</button>
+   <button class="ghost" id="playbackBtn" onclick="togglePlaybackPanel()">⚙ 播放設定</button>
   </div>
   <div id="fsStatus" class="mut" role="status">畫面：一般大小。按「⛶ 全螢幕（字幕＋聊天）」進系統全螢幕；瀏覽器不允許時會自動改頁內放大，也可直接按「頁內放大（含字幕）」。</div>
+  <details><summary>說明：全螢幕／字幕開關／播放設定</summary>
   <p class="mut" style="margin:6px 0">為什麼不用播放器自己的全螢幕？YouTube／Twitch／Bilibili 嵌入播放器刻意不給全螢幕權限：用播放器內全螢幕，翻譯字幕與聊天疊加會留在跨來源 iframe 外看不到——<b>用我們的全螢幕／放大才有字幕</b>。</p>
-  <p class="mut">字幕開關在播放器左上角（本頁全螢幕也能切，偏好會記住）；隱藏只藏翻譯字幕，聊天不受影響。嵌入播放器（YouTube／Twitch／Bilibili）已停用播放器內全螢幕：用播放器內全螢幕時字幕與聊天疊加會被留在跨來源 iframe 外面看不到也切不了——請用上方本頁「全螢幕＋聊天疊加」按鈕，字幕開關與疊加都在全螢幕內。疊加層不擋播放器控制（點擊穿透），字幕會縮寬避開，退出全螢幕自動還原（右上角有退出按鈕，也可按 Esc）。瀏覽器若拒絕或逾時不進系統全螢幕，會自動改用頁內放大（畫面會明示不是系統全螢幕，播放不中斷、字幕與聊天疊加保留，按「退出放大」或 Esc 還原），不會卡住沒反應。</p>
+  <p class="mut">字幕開關在播放器下方控制列（偏好會記住）；全螢幕/頁內放大時按右側中段「愛翻譯」展開控制列（字幕/翻面/聊天疊加/播放設定/退出集中在右邊中間，不壓右上 CC/齒輪、左上標題與右下控制列），隱藏只藏翻譯字幕、聊天不受影響。嵌入播放器（YouTube／Twitch／Bilibili）已停用播放器內全螢幕：用播放器內全螢幕時字幕與聊天疊加會被留在跨來源 iframe 外面看不到也切不了——請用上方本頁「全螢幕＋聊天疊加」按鈕。聊天疊加在左側中段、可捲動看歷史，字幕會縮寬避開，退出全螢幕自動還原（控制列內有退出按鈕，也可按 Esc）。瀏覽器若拒絕或逾時不進系統全螢幕，會自動改用頁內放大（畫面會明示不是系統全螢幕，播放不中斷、字幕與聊天疊加保留，按控制列「退出放大」或 Esc 還原），不會卡住沒反應。播放速度/音量/畫質在「⚙ 播放設定」面板，能控制的才啟用、不能控制的會明示原因與替代路徑。</p></details>
   <div class="row" style="margin-top:10px">
    <div><label>目標語言</label><select id="targetLang"></select></div>
    <div><label>模式</label><select id="mode"><option value="fast">快速</option><option value="accurate">準確</option></select></div>
@@ -8942,9 +8979,8 @@ input,select,textarea{scroll-margin-bottom:45vh;font-size:16px}
     <option value="0">關：只顯示快速譯文</option></select></div>
   </div>
   <div class="row" style="margin-top:8px"><div id="engineBar" class="mut">目前翻譯引擎：載入中…</div></div><div class="row"><button class="ghost" id="engineBarToggle" onclick="toggleIndexFromVideo()">啟用 B站 AI 翻譯（免費免金鑰）</button><button class="ghost" onclick="show('settings')">翻譯設定</button></div><div id="engineBarMsg" class="mut"></div>
-  <div id="refineStatus" class="mut">雙軌精修：快速軌即時顯示不等待；只有已啟用「Bilibili Index-Translate」範本時才批次精修（文字送 Bilibili），未啟用不送出。</div>
   <div id="pipeStatus" class="mut" style="margin-top:8px">狀態：閒置。貼連結後按開始翻譯。</div>
-  <details><summary>診斷（延遲分段／實際後端／錯誤）</summary><div id="diag" class="mut"></div></details>
+  <details><summary>診斷（延遲分段／實際後端／雙軌精修／錯誤）與引擎細節</summary><div id="refineStatus" class="mut">雙軌精修：快速軌即時顯示不等待；只有已啟用「Bilibili Index-Translate」範本時才批次精修（文字送 Bilibili），未啟用不送出。</div><div id="diag" class="mut"></div></details>
   <div id="embedNote" class="mut"></div>
   <div id="providerInfo" class="mut"></div>
   <div id="biliBar" class="hidden" style="margin-top:10px">
@@ -9006,19 +9042,20 @@ input,select,textarea{scroll-margin-bottom:45vh;font-size:16px}
  </div>
  <div class="card" id="chatCard">
   <h3>聊天室／彈幕翻譯（YouTube／Twitch 公開直播、存檔重播、Bilibili 直播彈幕）</h3>
+  <details><summary>聊天室翻譯說明（平台／狀態／邊界）</summary>
   <p class="mut">貼上或搜尋點選連結後開啟：電腦直接讀公開聊天/彈幕（免登入、免金鑰），
   每則先偵測語系，已是目標語言只顯示原文、其他語系才翻；快速譯文先顯示，
   已啟用 Index-Translate 範本時精修俚語後替換對應則。狀態會明示：
   <b>直播中聊天</b>／<b>直播存檔・聊天重播</b>（跟隨播放進度）／<b>Bilibili 直播彈幕</b>／<b>此影片沒有聊天室</b>。
   Bilibili 彈幕匿名只讀（不擷取 Cookie、不冒充登入；未登入暱稱由官方遮罩、彈幕文字可讀），
-  只有直播房間可接。會員限定／私人／聊天關閉讀不到，不繞限制。Twitch 置頂訊息不經匿名 IRC 傳送，無法顯示置頂標記。</p>
+  只有直播房間可接。會員限定／私人／聊天關閉讀不到，不繞限制。Twitch 置頂訊息不經匿名 IRC 傳送，無法顯示置頂標記。</p></details>
   <button id="chatToggleBtn" class="bigbtn" onclick="toggleChat()">開啟聊天室翻譯</button>
   <div id="chatStatus" class="mut" style="margin:8px 0">聊天室：未連接。貼 YouTube／Twitch 連結後開啟。</div>
   <div class="row">
    <button class="ghost" id="chatPauseBtn" onclick="toggleChatPause()">暫停接收</button>
    <div><label>顯示方式</label><select id="chatOnlyTranslated" onchange="chatDisplayChanged()">
     <option value="0">原文＋譯文雙行</option><option value="1">只看譯文</option></select></div>
-   <button class="ghost hidden" id="chatBackBtn" onclick="chatBackToLatest()">回最新</button>
+   <button class="ghost hidden" id="chatBackBtn" onclick="chatBackToLatest()">↓ 回到底部</button>
   </div>
   <div id="replayBar" class="hidden">
    <div class="row">
@@ -9458,7 +9495,7 @@ function toggleSearchCollapsed(){setSearchCollapsed(!searchCollapsed)}
 function expandSearch(){setSearchCollapsed(false);
  document.getElementById('searchCard').scrollIntoView({behavior:'smooth',block:'start'})}
 function collapseSearch(){setSearchCollapsed(true)}
-/* v1.6.2 字幕開關（同步 Android v1.6.14）：播放器左上＋控制列＋設定三處同步，
+/* v1.6.2 字幕開關（同步 Android v1.6.14）：下方控制列＋全螢幕控制列＋設定三處同步，
    偏好存設定 subtitle_visible；隱藏只藏 #subtitle，聊天管線/面板/疊加不受影響。
    本頁全螢幕（playerWrap requestFullscreen）按鈕在全螢幕元素內、可切；
    YouTube iframe 內全螢幕無法疊加（介面已明講）。 */
@@ -9980,7 +10017,7 @@ async function loadPlayer(){const url=document.getElementById('url').value.trim(
    if(window.Hls&&Hls.isSupported()){const h=new Hls();h.loadSource(url);h.attachMedia(v)}
    else v.src=url}
   else p.innerHTML='<div class="mut" style="padding:20px">此平台無法嵌入播放，但仍可按開始翻譯，字幕會顯示在下方。</div>'}
- loadPlan(url);updateChatHint(url);collapseSearchAndShowStage()}
+ loadPlan(url);updateChatHint(url);collapseSearchAndShowStage();refreshPlaybackPanel()}
 async function loadPlan(url){const box=document.getElementById('planBox');
  box.textContent='自動檢查官方字幕軌與可用來源中…';
  try{const d=await api('/api/video/plan',{method:'POST',body:JSON.stringify({url})});
@@ -10512,9 +10549,11 @@ function overlayWanted(){return document.getElementById('chatOverlayEnabled').va
 function updateOverlayVisibility(){
  const ov=document.getElementById('chatOverlay'),wrap=document.getElementById('playerWrap');
  const show=overlayWanted();
- ov.style.display=show?'block':'none';
+ ov.style.display=show?'flex':'none';
  wrap.classList.toggle('overlay-on',show);
  document.getElementById('overlayToggleBtn').textContent='聊天疊加：'+(show?'開':'關');
+ const dockBtn=document.getElementById('overlayDockBtn');
+ if(dockBtn)dockBtn.textContent='聊天疊加：'+(show?'開':'關');
  if(show)renderOverlay()}
 function toggleChatOverlay(){const el=document.getElementById('chatOverlayEnabled');
  el.value=el.value==='1'?'0':'1';fsPrevOverlay=null;chatUiSettingsChanged()}
@@ -10530,6 +10569,23 @@ function toggleChatOverlay(){const el=document.getElementById('chatOverlayEnable
      拒絕/逾時降級頁內放大（只加 CSS class、不移動或重載 iframe，播放不
      中斷，字幕/聊天疊加保留，明示非系統全螢幕，可退出/Esc 還原）。 */
 let fsBusy=false,fsZoom=false,fsPrevOverlay=null;
+/* v1.6.18 右側中段可收合控制列：進全螢幕/放大先展開、約 6 秒自動收合，
+   只留「愛翻譯」把手（右邊中間，不壓四角）；點把手再展開，退出鈕在列內。 */
+let fsDockTimer=null,fsWasOn=false;
+function setFsDock(expanded){
+ const dock=document.getElementById('fsDock');if(!dock)return;
+ dock.classList.toggle('expanded',!!expanded);
+ const t=document.getElementById('fsDockToggle');
+ if(t){t.setAttribute('aria-expanded',expanded?'true':'false');
+  t.textContent=expanded?'愛翻譯 ‹':'愛翻譯 ›'}}
+function scheduleFsDockCollapse(){
+ clearTimeout(fsDockTimer);
+ fsDockTimer=setTimeout(()=>setFsDock(false),6000)}
+function toggleFsDock(){
+ const dock=document.getElementById('fsDock');if(!dock)return;
+ const next=!dock.classList.contains('expanded');
+ setFsDock(next);
+ if(next)scheduleFsDockCollapse();else clearTimeout(fsDockTimer)}
 let fsFlip=false;try{fsFlip=localStorage.getItem('ailt_fs_flip')==='1'}catch(e){}
 /* v1.6.17 翻面：整個 playerStage（播放器＋字幕＋聊天疊加＋控制鈕）一起轉，
    不重載 iframe。直式視窗放大轉橫向（+90°/-90° 兩邊切換，手機區網連入用），
@@ -10551,7 +10607,7 @@ function fsApplyFlip(){
  }}
 function toggleFsFlip(){
  if(!fsElement()&&!fsZoom){togglePageZoom();
-  fsSetStatus('畫面：頁內放大中（'+(window.innerHeight>window.innerWidth?'直式視窗已轉橫向，':'')+'目前'+(fsFlip?'另一邊':'原方向')+'）。按播放器上方「⇋ 翻面」換另一邊；按「✕ 退出放大」或 Esc 還原。');
+  fsSetStatus('畫面：頁內放大中（'+(window.innerHeight>window.innerWidth?'直式視窗已轉橫向，':'')+'目前'+(fsFlip?'另一邊':'原方向')+'）。按右側「愛翻譯」控制列「⇋ 翻面」換另一邊；按「✕ 退出放大」或 Esc 還原。');
   fsApplyFlip();return}
  fsFlip=!fsFlip;
  try{localStorage.setItem('ailt_fs_flip',fsFlip?'1':'0')}catch(e){}
@@ -10583,15 +10639,21 @@ function fsRestoreOverlay(){
 function fsSetStatus(t){const el=document.getElementById('fsStatus');if(el)el.textContent=t}
 function fsSyncUi(){
  const wrap=document.getElementById('playerWrap');
- wrap.classList.toggle('fs-on',!!fsElement()||fsZoom);
+ const fsOn=!!fsElement()||fsZoom;
+ wrap.classList.toggle('fs-on',fsOn);
+ if(fsOn&&!fsWasOn){setFsDock(true);scheduleFsDockCollapse()}
+ if(!fsOn){setFsDock(false);clearTimeout(fsDockTimer);
+  const pp=document.getElementById('playbackPanel');
+  if(pp&&!pp.classList.contains('hidden')&&pp.dataset.fromFs==='1')pp.classList.add('hidden')}
+ fsWasOn=fsOn;
  const btn=document.getElementById('fsToggleBtn');
  if(btn)btn.textContent=fsZoom?'退出放大':(fsElement()?'退出全螢幕':'⛶ 全螢幕（字幕＋聊天）');
  const zoomBtn=document.getElementById('fsZoomBtn');
  if(zoomBtn)zoomBtn.textContent=fsZoom?'退出放大':'頁內放大（含字幕）';
  const exitBtn=document.getElementById('fsExitBtn');
  if(exitBtn)exitBtn.textContent=fsZoom?'✕ 退出放大':'✕ 退出全螢幕';
- if(fsElement())fsSetStatus('畫面：系統全螢幕中（字幕＋聊天疊加保留）。按右上角「✕ 退出全螢幕」或 Esc 還原。');
- else if(fsZoom)fsSetStatus('畫面：頁內放大中（不是系統全螢幕，瀏覽器工具列仍會顯示；字幕＋聊天疊加保留、播放不中斷）。按右上角「✕ 退出放大」或 Esc 還原。');
+ if(fsElement())fsSetStatus('畫面：系統全螢幕中（字幕＋聊天疊加保留）。按右側「愛翻譯」控制列的「✕ 退出全螢幕」或 Esc 還原（控制列不壓 CC/齒輪）。');
+ else if(fsZoom)fsSetStatus('畫面：頁內放大中（不是系統全螢幕，瀏覽器工具列仍會顯示；字幕＋聊天疊加保留、播放不中斷）。按右側「愛翻譯」控制列的「✕ 退出放大」或 Esc 還原（控制列不壓 CC/齒輪）。');
  else fsSetStatus('畫面：一般大小。按「⛶ 全螢幕（字幕＋聊天）」進系統全螢幕；瀏覽器不允許時會自動改頁內放大，也可直接按「頁內放大（含字幕）」。');
  fsApplyFlip();updateOverlayVisibility()}
 function togglePageZoom(){
@@ -10605,7 +10667,7 @@ function fsEnterZoom(reason){
  document.getElementById('playerWrap').classList.add('page-zoom');
  document.body.classList.add('fs-zoom-lock');
  const note=document.getElementById('fsZoomNote');
- note.textContent='頁內放大中（'+reason+'）——這不是系統全螢幕，瀏覽器工具列仍會顯示。播放不中斷，翻譯字幕與聊天疊加保留；按右上角「退出放大」或 Esc 還原。'+(window.innerHeight>window.innerWidth?' 目前是直式視窗，橫向（把視窗拉寬/裝置橫放）畫面會更大。':'');
+ note.textContent='頁內放大中（'+reason+'）——這不是系統全螢幕，瀏覽器工具列仍會顯示。播放不中斷，翻譯字幕與聊天疊加保留；按右側「愛翻譯」控制列「退出放大」或 Esc 還原。'+(window.innerHeight>window.innerWidth?' 目前是直式視窗，橫向（把視窗拉寬/裝置橫放）畫面會更大。':'');
  note.classList.remove('hidden');
  fsSyncUi()}
 function fsExitZoom(){
@@ -10656,6 +10718,14 @@ function fsOnChange(){
  fsSyncUi()}
 ['fullscreenchange','webkitfullscreenchange','mozfullscreenchange'].forEach(ev=>
  document.addEventListener(ev,fsOnChange));
+(function(){const dock=document.getElementById('fsDock');if(!dock)return;
+ dock.addEventListener('pointerenter',()=>clearTimeout(fsDockTimer));
+ dock.addEventListener('focusin',()=>clearTimeout(fsDockTimer));
+ dock.addEventListener('pointerleave',()=>{
+  if(dock.classList.contains('expanded'))scheduleFsDockCollapse()});
+ dock.addEventListener('click',e=>{
+  if(e.target.id!=='fsDockToggle'&&e.target.id!=='fsExitBtn'&&
+     dock.classList.contains('expanded'))scheduleFsDockCollapse()})})();
 document.addEventListener('keydown',e=>{
  if(e.key==='Escape'&&fsZoom&&!fsElement())fsExitZoom()});
 function renderChatStatus(c){if(!c)return;chatKind=c.chat_kind||'unknown';
@@ -10663,14 +10733,15 @@ function renderChatStatus(c){if(!c)return;chatKind=c.chat_kind||'unknown';
  else if(c.running)chatRunning=true;
  chatPaused=c.paused;updateChatButtons();
  const st=c.stats||{},rp=c.replay||{};
+ /* v1.6.18 減雜：聊天狀態只留一行摘要，統計收進展開區 */
  document.getElementById('chatStatus').innerHTML=
-  `<b>${escapeHtml(c.chat_kind_label||'聊天狀態確認中')}</b>｜來源：${escapeHtml(c.source)}${c.channel?'（'+escapeHtml(c.channel)+'）':''}｜連線：${escapeHtml(c.status)}`+
-  `｜每分鐘約 ${st.msgs_per_minute||0} 則｜抽樣丟棄 ${st.dropped||0} 則｜刷屏合併 ${st.merged||0} 則`+
+  `<b>${escapeHtml(c.chat_kind_label||'聊天狀態確認中')}</b>｜來源：${escapeHtml(c.source)}${c.channel?'（'+escapeHtml(c.channel)+'）':''}｜連線：${escapeHtml(c.status)}｜每分鐘約 ${st.msgs_per_minute||0} 則`+
+  `<details><summary>聊天統計與下一步</summary>抽樣丟棄 ${st.dropped||0} 則｜刷屏合併 ${st.merged||0} 則`+
   (c.refine&&c.refine.available?`<br>雙軌精修：${escapeHtml(c.refine.engine)}批次精修俚語（已精修 ${(c.refine.stats||{}).refined||0} 則、佇列 ${c.refine.pending||0}），快速譯文先顯示。`
    :c.refine?'<br>'+escapeHtml(c.refine.reason||''):'')+
   (c.provider_note?'<br><span class="err">'+escapeHtml(c.provider_note)+'</span>':'')+
   (c.error?'<br><span class="err">錯誤：'+escapeHtml(c.error)+'</span>':'')+
-  '<br>下一步：'+escapeHtml(c.next_step||'');
+  '<br>下一步：'+escapeHtml(c.next_step||'')+'</details>';
  const bar=document.getElementById('replayBar');
  bar.classList.toggle('hidden',chatKind!=='replay');
  if(chatKind==='replay'){replayMode=rp.mode||replayMode;
@@ -10700,7 +10771,9 @@ async function pollChat(){try{
   if(d.reset||(chatEpoch>=0&&d.epoch!==chatEpoch)){
    chatLines.clear();document.getElementById('chatList').innerHTML=
     '<div id="chatEmpty" class="mut">已跳到新的播放位置，聊天重新對齊中…</div>';
-   chatFollow=true;chatPendingNew=0;updateBackButton()}
+   /* v1.6.18 重播 seek 重新對齊不強制跳底：正在上滑看歷史就保留手動捲動，
+      新位置訊息以「回到底部（N則）」提示；原本跟隨中才繼續跟隨。 */
+   chatPendingNew=0;updateBackButton()}
   chatEpoch=d.epoch;chatCursor=d.next;renderChatStatus(d.chat);
   (d.lines||[]).forEach(l=>{const isNew=!chatLines.has(l.index);
    chatLines.set(l.index,l);renderChatLine(l,isNew)});
@@ -10734,10 +10807,11 @@ function renderChatLine(l,isNew){const list=document.getElementById('chatList');
  el.innerHTML=chatLineHtml(l);
  if(chatFollow){list.scrollTop=list.scrollHeight}
  else if(isNew){chatPendingNew++;updateBackButton()}
- renderOverlay()}
-function renderAllChat(){const list=document.getElementById('chatList');list.innerHTML='';
+ renderOverlay(isNew)}
+function renderAllChat(){const list=document.getElementById('chatList');
+ const keepTop=list.scrollTop;list.innerHTML='';
  [...chatLines.values()].sort((a,b)=>a.index-b.index).forEach(l=>renderChatLine(l,false));
- if(chatFollow)list.scrollTop=list.scrollHeight}
+ if(chatFollow)list.scrollTop=list.scrollHeight;else list.scrollTop=keepTop}
 function chatListScrolled(){const list=document.getElementById('chatList');
  const nearBottom=list.scrollHeight-list.scrollTop-list.clientHeight<120;
  chatFollow=nearBottom;
@@ -10745,16 +10819,34 @@ function chatListScrolled(){const list=document.getElementById('chatList');
  updateBackButton()}
 function updateBackButton(){const btn=document.getElementById('chatBackBtn');
  btn.classList.toggle('hidden',chatFollow);
- btn.textContent=chatPendingNew>0?`回最新（${chatPendingNew}則）`:'回最新'}
+ btn.textContent=chatPendingNew>0?`↓ 回到底部（${chatPendingNew}則新訊息）`:'↓ 回到底部'}
 function chatBackToLatest(){const list=document.getElementById('chatList');
  chatFollow=true;chatPendingNew=0;list.scrollTop=list.scrollHeight;updateBackButton()}
-function renderOverlay(){const ov=document.getElementById('chatOverlay');
- if(ov.style.display==='none')return;
- const lines=[...chatLines.values()].sort((a,b)=>a.index-b.index).slice(-30);
- ov.innerHTML=lines.length?lines.map(l=>
+/* v1.6.18 全螢幕聊天疊加可捲動：上滑看歷史不強制跳底，新訊息以回到底部鈕提示 */
+let overlayFollow=true,overlayPendingNew=0;
+function updateOverlayBackButton(){
+ const btn=document.getElementById('chatOverlayBack');if(!btn)return;
+ btn.classList.toggle('hidden',overlayFollow);
+ btn.textContent=overlayPendingNew>0?`↓ 回到底部（${overlayPendingNew}則新訊息）`:'↓ 回到底部'}
+function chatOverlayScrolled(){const list=document.getElementById('chatOverlayList');
+ const nearBottom=list.scrollHeight-list.scrollTop-list.clientHeight<80;
+ overlayFollow=nearBottom;
+ if(nearBottom)overlayPendingNew=0;
+ updateOverlayBackButton()}
+function chatOverlayBackToLatest(){const list=document.getElementById('chatOverlayList');
+ overlayFollow=true;overlayPendingNew=0;list.scrollTop=list.scrollHeight;
+ updateOverlayBackButton()}
+function renderOverlay(isNew){const ov=document.getElementById('chatOverlay');
+ const list=document.getElementById('chatOverlayList');
+ if(!list||ov.style.display==='none')return;
+ const keepTop=list.scrollTop;
+ const lines=[...chatLines.values()].sort((a,b)=>a.index-b.index).slice(-100);
+ list.innerHTML=lines.length?lines.map(l=>
   `<div class="chatmsg${l.priority?' priority':''}">${chatLineHtml(l)}</div>`).join('')
-  :'<div class="mut">聊天疊加：等待訊息…</div>';
- ov.scrollTop=ov.scrollHeight}
+  :'<div class="mut">聊天疊加：等待訊息…（可捲動看歷史）</div>';
+ if(overlayFollow){list.scrollTop=list.scrollHeight;overlayPendingNew=0}
+ else{list.scrollTop=keepTop;if(isNew)overlayPendingNew++}
+ updateOverlayBackButton()}
 async function setReplayMode(mode){replayMode=mode;
  try{const d=await api('/api/chat/position',{method:'POST',
    body:JSON.stringify({offset_ms:playerTimeMs(),mode})});
@@ -10772,7 +10864,107 @@ function setupYtPlayer(){ytPlayer=null;
  if(!window.YT||!YT.Player){const tag=document.createElement('script');
   tag.src='https://www.youtube.com/iframe_api';document.head.appendChild(tag);
   window.onYouTubeIframeAPIReady=()=>setupYtPlayer();return}
- try{ytPlayer=new YT.Player('ytPlayerFrame',{events:{onReady:()=>{}}})}catch(e){ytPlayer=null}}
+ try{ytPlayer=new YT.Player('ytPlayerFrame',{events:{onReady:()=>refreshPlaybackPanel()}})}catch(e){ytPlayer=null}}
+
+/* v1.6.18 播放設定面板：能控制才啟用，不能控制明示、不假裝。
+   YouTube 嵌入走 IFrame API（enablejsapi 已帶）；HLS 直接控制 <video>；
+   Twitch/Bilibili 嵌入無可用控制 API，速度/音量停用並引導播放器設定/官方頁。
+   畫質：自動畫質依網速降檔，setPlaybackQuality 已棄用不生效，無法強制鎖定。 */
+function playbackKind(){
+ if(document.getElementById('hlsv'))return'hls';
+ if(embedPlatform==='youtube')return'youtube';
+ if(embedPlatform)return embedPlatform;
+ return'none'}
+function playbackControllable(){
+ const k=playbackKind();
+ if(k==='hls')return{ok:true,why:'HLS 影片可直接控制速度與音量。'};
+ if(k==='youtube')return ytPlayer&&ytPlayer.setPlaybackRate
+  ?{ok:true,why:'YouTube 嵌入可透過官方 IFrame API 控制速度與音量（直播速度選項依直播狀態，設定後會讀回確認）。'}
+  :{ok:false,why:'YouTube 播放器 API 尚未就緒，速度/音量暫時不能調；稍等播放開始後再開面板，或用播放器齒輪調整。'};
+ if(k==='twitch'||k==='bilibili')return{ok:false,
+  why:(k==='twitch'?'Twitch':'Bilibili')+' 嵌入播放器沒有提供給本頁的速度/音量控制 API，這裡不能調（不假裝能調）；請用播放器自己的設定，或開啟官方頁面調整。翻譯字幕、聊天疊加、全螢幕/翻面仍可用。'};
+ return{ok:false,why:'尚未載入影片。貼連結載入後，這裡會依平台明示速度/音量能不能調。'}}
+function togglePlaybackPanel(force){
+ const panel=document.getElementById('playbackPanel');if(!panel)return;
+ const show=force!==undefined?!!force:panel.classList.contains('hidden');
+ panel.classList.toggle('hidden',!show);
+ if(show){panel.dataset.fromFs=(fsElement()||fsZoom)?'1':'0';refreshPlaybackPanel()}}
+function refreshPlaybackPanel(){
+ const cap=playbackControllable(),k=playbackKind();
+ const note=document.getElementById('playbackCapNote');
+ if(note)note.textContent=cap.why;
+ const rate=document.getElementById('playbackRate');
+ const vol=document.getElementById('playbackVolume');
+ const mute=document.getElementById('playbackMuteBtn');
+ if(rate)rate.disabled=!cap.ok;
+ if(vol)vol.disabled=!cap.ok;
+ if(mute)mute.disabled=!cap.ok;
+ try{
+  if(k==='hls'){const v=document.getElementById('hlsv');
+   if(rate)rate.value=String(v.playbackRate);
+   if(vol)vol.value=String(Math.round(v.volume*100));
+   if(mute)mute.textContent=v.muted?'取消靜音':'靜音'}
+  else if(k==='youtube'&&ytPlayer&&ytPlayer.getPlaybackRate){
+   if(rate)rate.value=String(ytPlayer.getPlaybackRate());
+   if(vol&&ytPlayer.getVolume)vol.value=String(ytPlayer.getVolume());
+   if(mute&&ytPlayer.isMuted)mute.textContent=ytPlayer.isMuted()?'取消靜音':'靜音'}
+ }catch(e){}
+ const sub=document.getElementById('playbackSubtitleBtn');
+ if(sub)sub.textContent='翻譯字幕：'+(subtitleVisible?'開':'關');
+ const ovb=document.getElementById('playbackOverlayBtn');
+ if(ovb)ovb.textContent='聊天疊加：'+(overlayWanted()?'開':'關');
+ const cc=document.getElementById('playbackCcNote');
+ if(cc)cc.textContent=k==='youtube'
+  ?'官方字幕（CC）：YouTube 嵌入已帶字幕語言偏好（cc_load_policy）；開/關官方字幕請按播放器自己的 CC 按鈕（我方按鈕已移開、不會擋住），或開啟官方頁面設定。'
+  :k==='bilibili'
+  ?'官方字幕（CC）：Bilibili 官方字幕在播放器自己的字幕選單開/關（我方按鈕已移開、不會擋住）；本頁翻譯字幕另走官方軌翻譯或音訊辨識。'
+  :k==='twitch'
+  ?'官方字幕（CC）：Twitch 嵌入的字幕開關在播放器自己的設定裡（我方按鈕已移開、不會擋住）。'
+  :'官方字幕（CC）：開關在播放器自己的 CC 按鈕（我方按鈕已移開、不會擋住）。';
+ const qn=document.getElementById('playbackQualityNow');
+ if(qn){let now='';
+  try{
+   if(k==='youtube'&&ytPlayer&&ytPlayer.getPlaybackQuality){
+    const q=ytPlayer.getPlaybackQuality();
+    if(q&&q!=='unknown')now='目前嵌入畫質（播放器回報）：'+q+'（自動畫質會依網速變動）'}
+   else if(k==='hls'){const v=document.getElementById('hlsv');
+    if(v&&v.videoWidth)now='目前影片解析度：'+v.videoWidth+'×'+v.videoHeight}
+  }catch(e){}
+  qn.textContent=now||'目前畫質/解析度讀不到（嵌入播放器未回報），不假造數字；以播放器齒輪顯示為準。'}}
+function setPlaybackRate(v){
+ const rate=parseFloat(v),k=playbackKind();
+ try{
+  if(k==='hls'){document.getElementById('hlsv').playbackRate=rate}
+  else if(k==='youtube'&&ytPlayer&&ytPlayer.setPlaybackRate){
+   ytPlayer.setPlaybackRate(rate);
+   setTimeout(()=>{try{
+    const now=ytPlayer.getPlaybackRate();
+    if(now&&Math.abs(now-rate)>0.01)
+     document.getElementById('playbackCapNote').textContent=
+      '已要求 '+rate+'×，播放器目前回報 '+now+'×（直播可能不支援此速度）；以播放器實際速度為準。';
+    refreshPlaybackPanel()}catch(e){}},400);return}
+ }catch(e){}
+ refreshPlaybackPanel()}
+function setPlaybackVolume(v){
+ const vol=Math.max(0,Math.min(100,parseInt(v,10)||0)),k=playbackKind();
+ try{
+  if(k==='hls'){const el=document.getElementById('hlsv');
+   el.volume=vol/100;if(vol>0)el.muted=false}
+  else if(k==='youtube'&&ytPlayer&&ytPlayer.setVolume){
+   ytPlayer.setVolume(vol);if(vol>0&&ytPlayer.unMute)ytPlayer.unMute()}
+ }catch(e){}}
+function togglePlaybackMute(){
+ const k=playbackKind();
+ try{
+  if(k==='hls'){const el=document.getElementById('hlsv');el.muted=!el.muted}
+  else if(k==='youtube'&&ytPlayer&&ytPlayer.isMuted){
+   if(ytPlayer.isMuted())ytPlayer.unMute();else ytPlayer.mute()}
+ }catch(e){}
+ setTimeout(refreshPlaybackPanel,200)}
+function openOfficialPage(){
+ const u=(document.getElementById('url').value||'').trim()||currentUrl;
+ if(!u){alert('尚未載入影片，先貼連結載入，再開啟官方頁面調畫質/CC');return}
+ window.open(u,'_blank','noopener')}
 // 發言三條路：①複製譯文 ②複製並開啟官方平台 ③登入發言本版未內建（見卡片說明）
 async function translateChatSend(){const text=document.getElementById('chatSendText').value.trim();
  const msg=document.getElementById('chatSendMsg');

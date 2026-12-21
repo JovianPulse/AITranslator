@@ -250,7 +250,7 @@ function refreshSearchPlatform(){
   if(isBili){biliOrders();biliHistoryRender();
     $("searchNote").textContent="Bilibili：上方搜尋（影片/直播/番劇、排序、下一頁、歷史），或「開啟平台搜尋頁」開 Bilibili 搜尋頁。貼 BV/av/多P/ep/ss/直播/b23 連結可直接辨識開啟。";}
   else{$("biliNext").style.display="none";$("biliFallback").style.display="none";
-    $("searchNote").textContent="搜尋三路、來源明講：①頁面 DOM（主路徑）：開啟平台自己的搜尋頁（YouTube 帶直播篩選參數；Twitch 請在搜尋頁點「直播」分頁），再點「聊」→「搜尋直播」→「讀本頁搜尋結果」。②Twitch 免金鑰公開目錄備援：精確頻道／分類＋熱門與中・日・英・韓目錄過濾，非全站搜尋。③Twitch 官方登入後走 Helix 完整搜尋（設定頁照 5 步自建 Client ID 登入）。";
+    $("searchNote").textContent="①頁面 DOM（主路徑）：開啟平台搜尋頁，再點「聊」→「搜尋直播」→「讀本頁搜尋結果」。②Twitch 免金鑰公開目錄備援（非全站搜尋）。③Twitch 官方登入後 Helix 完整搜尋（設定頁 5 步自建 Client ID）。";
     refreshTwitchGuidance();}
 }
 $("searchBilibili").addEventListener("click",()=>runBilibiliSearch(1));

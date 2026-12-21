@@ -8,8 +8,8 @@ import app  # noqa: E402
 
 class TestV1615(unittest.TestCase):
     def test_version_changelog(self):
-        self.assertEqual(app.VERSION, "1.6.17")
-        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.17")
+        self.assertEqual(app.VERSION, "1.6.18")
+        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.18")
         j = " ".join(app.CHANGELOG[2]["items"])  # v1.6.15 內容
         for k in ("全螢幕（字幕＋聊天）", "頁內放大", "同頁麥克風",
                   "不要戴耳機", "WASAPI", "不假裝", "iframe"):
