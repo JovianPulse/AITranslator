@@ -10,7 +10,10 @@ permissions:
   contents: write
 jobs:
   build:
-    runs-on: macos-15
+    # macos-15 (arm64) 容量不足時 job 不取得 runner 即失敗
+    # （2026-12-21 實測連續 runner_id=0）；改 Intel 池，
+    # 模擬器測試＋未簽章 archive 皆可交叉建置。
+    runs-on: macos-15-intel
     timeout-minutes: 30
     defaults:
       run:
