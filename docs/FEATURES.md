@@ -89,3 +89,5 @@ keystore（現 debug 簽章，安裝需解除安裝舊版）、各版真機／�
 Mac 複測通過、iOS 簽章（Apple Developer／TestFlight，現 unsigned 不能
 裝真 iPhone）、macOS 公證（現未公證）、插件 AMO 簽章（現 XPI 未簽章）。
 使用者未確認前不切正式版、不刪既有 Release。
+
+- B站嵌入判定：.14 實測出現綠字可嵌入但播放器錯誤頁，根因與 .15 修復規格見 docs/ISSUES.md「2026-12-21 空間版 B站嵌入判定不一致」；判定改保守、參數改官方分享格式＋danmakuClosed=true，未複測前不宣稱已修好。
