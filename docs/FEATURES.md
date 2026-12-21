@@ -1,10 +1,10 @@
 # 愛翻譯（AI 翻譯）六版 Feature 矩陣
 
-更新：2026-12-21（本輪三實測問題——Bilibili 登入提示、全螢幕字幕疊加、翻譯延遲——六版皆已修並發 prerelease／preview，待使用者裝置複測；前輪五項修正亦已修）。目前六版皆為 prerelease／preview／unsigned／未公證／XPI 未簽章，非正式版；正式版待使用者確認（門檻見文末「正式版門檻」）。
+更新：2026-12-21（空間版 space-2026.12.21.8 修雲端翻譯整合含 Bilibili Index-Translate，已修待使用者複測；其餘五版維持本輪三實測問題修正版號，待裝置複測；前輪五項修正亦已修）。目前六版皆為 prerelease／preview／unsigned／未公證／XPI 未簽章，非正式版；正式版待使用者確認（門檻見文末「正式版門檻」）。
 圖例：✅ 已完成（建置／沙盒驗證）｜◐ 部分支援（見註）｜❌ 不支援（見原因）｜
 待實測 = 尚未經使用者裝置／真實帳號確認，不等於已確認可用。
 
-| 功能 | Android v1.6.21 prerelease（debug 簽章、split ABI、versionCode 411–414） | Space space-2026.12.21.7 | Windows v1.6.10 preview | Extension v0.7.5（XPI 未簽章） | iOS v0.4.4 unsigned | macOS v0.1.4 universal 未公證 |
+| 功能 | Android v1.6.21 prerelease（debug 簽章、split ABI、versionCode 411–414） | Space space-2026.12.21.8 | Windows v1.6.10 preview | Extension v0.7.5（XPI 未簽章） | iOS v0.4.4 unsigned | macOS v0.1.4 universal 未公證 |
 |---|---|---|---|---|---|---|
 | 四入口（影片→對話→語音→畫面/截圖/文字） | ✅ | ✅ | ✅ | ◐ popup 三入口＋頁面疊加 | ✅ | ✅ 側邊欄＋選單列 |
 | YouTube 播放（官方嵌入） | ✅ | ✅ | ✅ | ✅ 頁面內 | ✅ | ✅ |
@@ -22,7 +22,7 @@
 | 搜尋結果翻譯 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | 發言草稿（語氣預覽） | ✅ | ✅ | ✅ | ✅ 填框 | ✅ | ✅ 複製貼上 |
 | 登入發言 | ✅ 自建 Client ID OAuth | ◐ Twitch 登入供搜尋；YouTube 複製貼上 | ❌ 未內建，複製貼上 | ◐ 頁面填框送出 | ✅ 自建 Client ID | ◐ 自建 Client ID（Google/Twitch 登入入口，待真帳號） |
-| Index-Translate 一鍵範本 | ✅ | ✅ 伺服器代連 | ✅ | ◐ 經 Windows 本地版代理（直連 WAF 412） | ✅ | ✅ 原生直連 |
+| Index-Translate 一鍵範本 | ✅ | ✅ 伺服器代連（.8：範本依序寫入＋讀回驗證才宣稱成功、引擎立即保存；Bilibili 影片頁一鍵啟用入口，只換②文字翻譯、①語音轉文字仍自選、雲端翻譯不需下載） | ✅ | ◐ 經 Windows 本地版代理（直連 WAF 412） | ✅ | ✅ 原生直連 |
 | OCR | ✅ ML Kit 預設＋PP-OCRv6 small 進階 | ✅ Tesseract.js | ◐ 本地 tesseract／雲端視覺 | ◐ 雲端視覺 only | ✅ Apple Vision | ✅ Apple Vision＋全螢幕擷取 |
 | 語音／對話翻譯 | ✅ 裝置 ASR＋TTS | ◐ 瀏覽器辨識／裝置模型 | ✅ 本地/雲端 ASR | ◐ 需後端 | ✅ Apple Speech | ✅ Apple Speech＋朗讀 |
 | 雲端/本地模型設定 | ✅ 金鑰遮罩 | ✅ 金鑰存伺服器 | ✅ 本機保存 | ✅ 本機保存 | ✅ Keychain | ✅ Keychain |
@@ -30,22 +30,26 @@
 | 下載提示分①辨識模型 ②翻譯模型 | ✅ 已修（雲端翻譯不需下載；雲端 STT 免本地模型） | ✅ 已修 | ✅ 已修 | ✅ 已修 | ✅ 已修 | ✅ 已修 |
 | 斷句：停頓／合併／partial／上下文（非強制斷句） | ✅ 已修（停頓約 0.8 秒、最大約 7 秒） | ✅ 已修（停頓約 0.8 秒、最大約 7 秒、等待最多約 2.6 秒） | ✅ 已修（停頓約 0.8 秒、最大約 7 秒） | ✅ 已修（停頓約 0.8 秒、最大約 7 秒） | ✅ 已修（停頓約 0.8 秒、最大約 7 秒） | ✅ 已修（停頓約 0.8 秒、最大約 7 秒） |
 | Index-Translate 繁體台灣輸出（prompt＋簡轉繁後處理＋殘留偵測） | ✅ 已修 | ✅ 已修 | ✅ 已修 | ✅ 已修 | ✅ 已修 | ✅ 已修 |
+| 空間版雲端翻譯整合（WAF 412／範本未套用／粵語殘留） | — | ✅ 已修待複測（.8：伺服器雲端請求統一瀏覽器 UA＋Referer/Origin，412 不重試、白話明示退回 Muse；全中文 prompt＋簡體/粵語殘留品質把關，重試後仍不合格退回 Muse；繁體後處理移除台灣→臺灣、實時→即時。沙盒實打快速字幕/聊天/純文字 Index 回繁體台灣用語約 1.4–2.2 秒、精修對齊、連線測試全 ok、圖文視覺 OCR、Bilibili 禁止轉載明示、未啟用雲端退回 Muse；探針實走一鍵啟用→讀回驗證→日文翻繁體標明引擎。未驗證：正式伺服器出口 IP 是否仍被 WAF 412、真機 Bilibili 字幕/彈幕流暢度） | — | — | — | — |
 | 字尾不強制加句點顯示 | ✅ 已修（移除強制句點） | ✅ 已修（移除強制句點） | ✅ 已修（移除強制句點） | ✅ 已修（移除強制句點） | ✅ 已修（移除強制句點） | ✅ 已修（移除強制句點） |
 | Bilibili 嵌入錯誤判定（no_reprint 禁止轉載／官方參數／幻覺字幕把關） | ◐ 已修狀態判定／官方格式／幻覺把關；禁止轉載改載官方頁面＋桌面 UA 相容（僅 Bilibili），真機播放待實測 | ✅ 已修狀態判定／官方格式／幻覺把關 | ✅ 已修狀態判定／官方格式／幻覺把關 | ✅ 已修狀態判定／官方格式／幻覺把關 | ◐ 已修狀態判定／官方格式／幻覺把關；行動 UA mbplayer 路徑與桌面 UA 取捨待真機／使用者決定 | ✅ 已修狀態判定／官方格式／幻覺把關 |
 | 全螢幕字幕／聊天疊加 | ✅ 我方全螢幕網頁全屏鋪滿＋字幕疊加＋返回鍵（待真機複測） | ✅ 容器全螢幕（含字幕）同框，探針實走，待裝置複測 | ✅ 本頁全螢幕字幕聊天疊加（三平台移除 iframe allowfullscreen），待真機 | ✅ 字幕疊加移入全螢幕元素，待真瀏覽器 | ✅ App 內全螢幕＋旋轉不重載（CI 模擬器，不能裝真 iPhone） | ✅ 字幕浮動視窗全螢幕可見，待 Mac 實測 |
 | Bilibili 登入提示處理 | ◐ 官方頁登入提示自動關閉（記住偏好／可切顯示手動登入；不讀傳 Cookie、不代登入）＋嵌入／官方頁播放方式切換，待真機複測；嵌入內提示跨來源無法自動關閉（已知限制，後路切官方頁） | ◐ 登入提示說明（探針實走），待裝置複測；嵌入內無法自動關閉 | ◐ 登入提示說明，待真機；嵌入內無法自動關閉 | ◐ 登入提示說明，待真瀏覽器；嵌入內無法自動關閉 | ◐ 登入導向攔截提示卡（CI 模擬器） | ◐ 登入攔截提示卡，待 Mac 實測 |
 | 翻譯延遲優化／診斷 | ✅ 斷句停頓不重複計時、partial 先行快速譯文、快取、精修 6 句／3 秒、管線各段耗時診斷（61 單元測試＋assembleRelease＋分 ABI CI 通過，待真機複測延遲） | ✅ 延遲診斷補齊（探針實走診斷數字），待裝置複測 | ✅ 延遲診斷誠實標示（263 測試 CI 通過），待真機 | ✅ 延遲標示（fixture 測試 CI 通過），待真瀏覽器 | ✅ 延遲診斷＋舊譯文不覆蓋新句（CI 模擬器通過） | ✅ 延遲診斷（CI 通過），待 Mac 實測 |
 | 簽章狀態 | debug 簽章 prerelease（解除安裝舊版、設定與模型重置） | 空間內部署 | preview zip 未簽章 | XPI 未簽章 | unsigned IPA（不能裝真 iPhone） | universal、ad-hoc 簽章、未公證 |
-| 成品位置 | GitHub Release [`android-v1.6.21`](https://github.com/JovianPulse/AITranslator/releases/tag/android-v1.6.21) 分 ABI prerelease（arm64-v8a 29,401,627 bytes） | Muse 空間（space-2026.12.21.7，原始碼不在 repo） | Release [`windows-v1.6.10`](https://github.com/JovianPulse/AITranslator/releases/tag/windows-v1.6.10) preview zip 273,399 bytes | Release [`extension-v0.7.5`](https://github.com/JovianPulse/AITranslator/releases/tag/extension-v0.7.5) zip／xpi 各 129,848 bytes | Release [`ios-v0.4.4`](https://github.com/JovianPulse/AITranslator/releases/tag/ios-v0.4.4) unsigned IPA 666,213 bytes | Release [`macos-v0.1.4`](https://github.com/JovianPulse/AITranslator/releases/tag/macos-v0.1.4) universal DMG 1,487,461 bytes＋app.zip |
+| 成品位置 | GitHub Release [`android-v1.6.21`](https://github.com/JovianPulse/AITranslator/releases/tag/android-v1.6.21) 分 ABI prerelease（arm64-v8a 29,401,627 bytes） | Muse 空間（space-2026.12.21.8，原始碼不在 repo） | Release [`windows-v1.6.10`](https://github.com/JovianPulse/AITranslator/releases/tag/windows-v1.6.10) preview zip 273,399 bytes | Release [`extension-v0.7.5`](https://github.com/JovianPulse/AITranslator/releases/tag/extension-v0.7.5) zip／xpi 各 129,848 bytes | Release [`ios-v0.4.4`](https://github.com/JovianPulse/AITranslator/releases/tag/ios-v0.4.4) unsigned IPA 666,213 bytes | Release [`macos-v0.1.4`](https://github.com/JovianPulse/AITranslator/releases/tag/macos-v0.1.4) universal DMG 1,487,461 bytes＋app.zip |
 
 ## 共同邊界
 
 - Bilibili 官方 CC/AI 字幕軌匿名多半需主站登入才回傳；六版皆明示，
   不要求貼 SESSDATA、不讀 Cookie、不繞會員／地區／付費／DRM。
 - Bilibili 登入不實作：開放平台 OAuth 非主站登入，不能解鎖字幕／會員。
-- Index-Translate 為免費公開 API：免申請、免金鑰、非預設、不改語音
-  辨識；文字／圖片送 Bilibili，額度／限流／可用性無保證，失敗退回
-  既有引擎。它不能取得站內 AI 字幕或影片音訊。
+- Index-Translate 為免費公開 API：免申請、免金鑰（不填假金鑰）、非預設、
+  不改語音辨識（STT）；啟用即明示文字／圖片送 Bilibili，額度／限流／
+  可用性無保證，失敗退回既有引擎。它不能取得站內 AI 字幕或影片音訊。
+  空間版金鑰存伺服器並遮罩顯示。Index 端點在 Bilibili WAF 後，非瀏覽器
+  身分回 412；.8 起伺服器所有雲端請求統一帶瀏覽器 UA＋Referer/Origin，
+  412 不重試、白話明示退回 Muse（正式伺服器出口 IP 是否仍被 412 待複測）。
 - Bilibili 嵌入：部分影片 `no_reprint=1` 禁止轉載，主站可播但官方嵌入會拒絕（例：`BV19AngzXEaF`；熱門抽樣 8 支有 3 支 `no_reprint=1`），須明示狀態而非誤判為一般播放失敗；嵌入參數需完整（`isOutside`／`aid`／`cid`／`p` 等官方格式），Mobile UA 載桌面播放器可能回錯誤片，字幕需幻覺把關。iOS 行動 UA mbplayer 路徑與桌面 UA 取捨待真機／使用者決定。
 - Space 程式不在 repo（Muse artifact），本表依其空間內版號與已知
   邊界記錄；改 Space 本體需另行處理。
@@ -56,8 +60,8 @@
   Cookie、不代登入、不繞會員／地區／付費／DRM。
 - macOS v0.1.4 另補：聊天重播跟隨接上、番劇選集／多 P 選單、Google
   client type 說明與登入錯誤／裝置代碼顯示修正（CI 通過，待 Mac 實測）。
-- Extension v0.7.5 另加 workflow 版號把關；Space space-2026.12.21.7 另修
-  設定邊界文案。
+- Extension v0.7.5 另加 workflow 版號把關；Space space-2026.12.21.7 修
+  設定邊界文案；space-2026.12.21.8 修雲端翻譯整合（見上表），已修待複測。
 
 ## 正式版門檻（目前皆 prerelease，待使用者確認）
 
