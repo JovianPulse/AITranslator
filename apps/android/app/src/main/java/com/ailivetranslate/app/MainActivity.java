@@ -23,6 +23,7 @@ import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioFormat;
 import android.media.AudioManager;
+import android.media.MediaPlayer;
 import android.media.AudioRecord;
 import android.media.MediaRecorder;
 import android.media.AudioPlaybackCaptureConfiguration;
@@ -50,6 +51,7 @@ import android.text.TextWatcher;
 import android.util.Base64;
 import android.view.Gravity;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
@@ -303,7 +305,17 @@ public class MainActivity extends Activity {
     private ViewGroup.LayoutParams stageLpSaved;
     private Button fullscreenBtn;
     private Button flipBtn; // v1.6.23 全螢幕翻面
-    private Button subtitleToggleBtn, subtitleToggleBtn2;
+    private Button subtitleToggleBtn, subtitleToggleBtn2, subtitleToggleBtn3;
+    // v1.6.24 我方控制移出播放器四角：一般態在播放器下方控制列，
+    // 全螢幕集中頂部中央列，播放器 CC/齒輪/標題/底部控制都不被壓住。
+    private LinearLayout playerControlRow, playerSettingsPanel,
+            fullscreenControlBar, playerSpeedRow;
+    private Button playerSettingsBtn, playerCcBtn, playerMuteBtn,
+            playerQualityOpenBtn;
+    private TextView playerSettingsStatus, playerVolumeLabel,
+            playerQualityLabel;
+    private MediaPlayer hlsPlayer;
+    private boolean playerCcOn = true;
     private boolean subtitleVisible = true;
     private FrameLayout fullscreenContainer;
     private View customView;
@@ -1126,6 +1138,7 @@ public class MainActivity extends Activity {
                     subtitleVisible ? "隱藏翻譯字幕" : "顯示翻譯字幕");
         }
         if (subtitleToggleBtn2 != null) subtitleToggleBtn2.setText(label);
+        if (subtitleToggleBtn3 != null) subtitleToggleBtn3.setText("我方翻譯字幕：" + (subtitleVisible ? "開" : "關"));
     }
     private void toggleSubtitleVisible() {
         subtitleVisible = !subtitleVisible;
@@ -1147,10 +1160,13 @@ public class MainActivity extends Activity {
         String[] names = {"透明","淡","中","深"};
         if (subtitle == null) return;
         subtitle.setBackground(rounded(Color.argb(alphas[subtitleBgIdx], 5, 10, 24), 12, 0, 0));
-        // 上方位置時避開右上全螢幕按鈕高度，避免字幕與按鈕重疊
+        // v1.6.24 一般態我方按鈕在播放器下方，上方字幕不用再避右上按鈕；
+        // 全螢幕上方字幕避開頂部中央控制列（64dp），不重疊不裁切。
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) subtitle.getLayoutParams();
-        if (lp != null) { lp.gravity = subtitleTop ? Gravity.TOP : Gravity.BOTTOM;
-            lp.setMargins(dp(10), subtitleTop ? dp(60) : 0, dp(10), subtitleTop ? 0 : dp(10));
+        if (lp != null) { lp.gravity = (subtitleTop ? Gravity.TOP : Gravity.BOTTOM)
+                    | Gravity.CENTER_HORIZONTAL;
+            lp.setMargins(dp(10), subtitleTop ? (isFullscreen ? dp(64) : dp(10)) : 0,
+                    dp(10), subtitleTop ? 0 : dp(10));
             subtitle.setLayoutParams(lp); }
         prefs.edit().putInt("subtitleBgIdx", subtitleBgIdx).putBoolean("subtitleTop", subtitleTop).apply();
         showSubtitlePreview();
@@ -3100,9 +3116,10 @@ public class MainActivity extends Activity {
                 // v1.6.21 Bilibili 官方頁登入提示自動關閉（記住偏好）；
                 // 嵌入 iframe 跨來源無法注入，改由 biliBar 切官方頁。
                 if (BilibiliCore.allowedHost(url)) injectBiliLoginPrompt();
-                if (fullscreenBtn != null) fullscreenBtn.bringToFront();
-                if (subtitleToggleBtn != null) subtitleToggleBtn.bringToFront();
                 if (subtitle != null) subtitle.bringToFront();
+                if (fullscreenControlBar != null
+                        && fullscreenControlBar.getParent() != null)
+                    fullscreenControlBar.bringToFront();
             }
         });
         // v1.5.8：先前空的 WebChromeClient 未實作 onShowCustomView，
@@ -3134,51 +3151,72 @@ public class MainActivity extends Activity {
         stage.addView(web, new FrameLayout.LayoutParams(-1, -1));
         stage.addView(video, new FrameLayout.LayoutParams(-1, -1));
         stage.addView(subtitle, sp);
-        // v1.5.8 自製全螢幕按鈕（右上角半透明）：不依賴播放器內建按鈕，
-        // YouTube/Twitch/HLS 都可用，且字幕疊加層跟著一起放大。
+        // v1.6.24 我方按鈕移出播放器四角（使用者截圖：右上全螢幕鈕壓住
+        // YouTube 嵌入 CC/設定齒輪、左上字幕鈕壓住頻道頭像/標題）。
+        // 一般態放在播放器下方控制列；全螢幕時搬到頂部中央列（見
+        // attachFullscreenControlBar），四角與底部控制區全空出來。
         fullscreenBtn = new Button(this);
         fullscreenBtn.setText("⛶ 全螢幕");
         fullscreenBtn.setTextSize(13); fullscreenBtn.setAllCaps(false);
         fullscreenBtn.setTextColor(Color.WHITE);
-        fullscreenBtn.setBackground(rounded(Color.argb(160, 5, 10, 24), 10, 0, 0));
+        fullscreenBtn.setBackground(rounded(Color.argb(200, 20, 32, 56), 10, C_STROKE, 1));
         fullscreenBtn.setMinWidth(0); fullscreenBtn.setMinHeight(dp(48));
         fullscreenBtn.setContentDescription("全螢幕");
-        fullscreenBtn.setPadding(dp(12), dp(6), dp(12), dp(6));
+        fullscreenBtn.setPadding(dp(8), dp(6), dp(8), dp(6));
         fullscreenBtn.setStateListAnimator(null);
-        fullscreenBtn.setElevation(dp(24)); // 不被 WebView 畫面蓋住
-        FrameLayout.LayoutParams fsLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        fsLp.gravity = Gravity.TOP | Gravity.END;
-        fsLp.setMargins(0, dp(8), dp(8), 0);
-        fullscreenBtn.setLayoutParams(fsLp);
         fullscreenBtn.setOnClickListener(v -> toggleFullscreen());
-        stage.addView(fullscreenBtn);
-        // v1.6.14 字幕開關：播放器左上角，與右上全螢幕對稱、觸控 48dp
         subtitleToggleBtn = new Button(this);
         subtitleToggleBtn.setTextSize(13); subtitleToggleBtn.setAllCaps(false);
         subtitleToggleBtn.setTextColor(Color.WHITE);
-        subtitleToggleBtn.setBackground(rounded(Color.argb(160, 5, 10, 24), 10, 0, 0));
+        subtitleToggleBtn.setBackground(rounded(Color.argb(200, 20, 32, 56), 10, C_STROKE, 1));
         subtitleToggleBtn.setMinWidth(0); subtitleToggleBtn.setMinHeight(dp(48));
-        subtitleToggleBtn.setPadding(dp(12), dp(6), dp(12), dp(6));
+        subtitleToggleBtn.setPadding(dp(8), dp(6), dp(8), dp(6));
         subtitleToggleBtn.setStateListAnimator(null);
-        subtitleToggleBtn.setElevation(dp(24));
-        FrameLayout.LayoutParams stLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        stLp.gravity = Gravity.TOP | Gravity.START;
-        stLp.setMargins(dp(8), dp(8), 0, 0);
-        subtitleToggleBtn.setLayoutParams(stLp);
         subtitleToggleBtn.setOnClickListener(v -> toggleSubtitleVisible());
-        stage.addView(subtitleToggleBtn);
+        playerSettingsBtn = new Button(this);
+        playerSettingsBtn.setText("⚙ 播放設定");
+        playerSettingsBtn.setTextSize(13); playerSettingsBtn.setAllCaps(false);
+        playerSettingsBtn.setTextColor(Color.WHITE);
+        playerSettingsBtn.setBackground(rounded(Color.argb(200, 20, 32, 56), 10, C_STROKE, 1));
+        playerSettingsBtn.setMinWidth(0); playerSettingsBtn.setMinHeight(dp(48));
+        playerSettingsBtn.setPadding(dp(8), dp(6), dp(8), dp(6));
+        playerSettingsBtn.setStateListAnimator(null);
+        playerSettingsBtn.setContentDescription("播放設定（速度/音量/字幕/畫質說明）");
+        playerSettingsBtn.setOnClickListener(v -> togglePlayerSettingsPanel());
+        playerControlRow = new LinearLayout(this);
+        playerControlRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams pcrLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        pcrLp.topMargin = dp(6);
+        playerControlRow.setLayoutParams(pcrLp);
+        for (Button b : new Button[]{subtitleToggleBtn, playerSettingsBtn,
+                fullscreenBtn}) {
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            blp.setMarginEnd(dp(8));
+            b.setLayoutParams(blp);
+            playerControlRow.addView(b);
+        }
         applySubtitleVisibility();
         root.addView(stage); videoOnlyViews.add(stage);
+        root.addView(playerControlRow); videoOnlyViews.add(playerControlRow);
+        buildPlayerSettingsPanel(root);
         // v1.6.19 精修狀態＋紀錄（Bilibili 控制列在下方 biliBar）
+        // v1.6.24 減雜：引擎狀態一行摘要（點按看全文），按鈕等寬一列，
+        // 不再多行說明擠壓按鈕（截圖問題）。詳細說明在②文字翻譯卡。
         LinearLayout refineRow = new LinearLayout(this);
-        refineRow.setGravity(Gravity.CENTER_VERTICAL);
+        refineRow.setOrientation(LinearLayout.VERTICAL);
         refineStatusView = infoText(); refineStatusView.setTextSize(12);
-        refineStatusView.setText("目前翻譯引擎：ML Kit 裝置端（預設，免金鑰）"
-                + "｜雙軌精修：快速軌即時顯示，啟用 B站 AI 翻譯後背景批次精修替換。");
+        refineStatusView.setSingleLine(true);
+        refineStatusView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        refineStatusView.setText("翻譯引擎：ML Kit 裝置端（免金鑰）");
+        refineStatusView.setOnClickListener(v -> toast(
+                refineStatusView.getText().toString()
+                + "｜雙軌精修：快速軌即時顯示，啟用 B站 AI 翻譯後背景精修替換。"));
         refineStatusView.setLayoutParams(new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
         Button refineHistBtn = btn("精修紀錄");
         refineHistBtn.setMinWidth(0); refineHistBtn.setMinHeight(dp(48));
         refineHistBtn.setSingleLine(true);
@@ -3195,8 +3233,17 @@ public class MainActivity extends Activity {
                 mainScroll.post(() -> mainScroll.smoothScrollTo(0,
                         Math.max(0, sharedSection.getTop() - dp(60))));
         });
-        refineRow.addView(refineStatusView); refineRow.addView(engineSwitchBtn);
-        refineRow.addView(refineHistBtn);
+        refineRow.addView(refineStatusView);
+        LinearLayout refineBtnRow = new LinearLayout(this);
+        refineBtnRow.setGravity(Gravity.CENTER_VERTICAL);
+        for (Button b : new Button[]{engineSwitchBtn, refineHistBtn}) {
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            blp.setMarginEnd(dp(8)); blp.topMargin = dp(4);
+            b.setLayoutParams(blp);
+            refineBtnRow.addView(b);
+        }
+        refineRow.addView(refineBtnRow);
         LinearLayout.LayoutParams rrLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -4162,7 +4209,7 @@ public class MainActivity extends Activity {
     private void setRefineStatus(String msg) {
         ui.post(() -> {
             if (refineStatusView != null)
-                refineStatusView.setText("目前翻譯引擎："
+                refineStatusView.setText("翻譯引擎："
                         + currentTranslateEngineName() + "｜" + msg);
         });
     }
@@ -4371,6 +4418,417 @@ public class MainActivity extends Activity {
     }
 
 
+
+    // ---------- v1.6.24 播放設定面板＋全螢幕中央控制列 ----------
+    // 面板在播放器下方控制列展開，不疊在播放器上，不擋齒輪/CC。
+    // 依路徑能力實作：YouTube 嵌入走 IFrame API postMessage
+    // （setPlaybackRate/mute/captions 模組）；HLS 走 MediaPlayer
+    // 播放參數；Twitch/Bilibili 官方頁與一般網頁嘗試頁面 <video>
+    // 並讀回實際值；Bilibili 嵌入 iframe 跨來源不可控，明示改用
+    // 播放器自身控制（已不再被我方按鈕壓住）或官方 App。
+    // 畫質：嵌入播放器多為自動畫質、依即時網速降檔（播到一半變差
+    // 多半是自動降檔）；程式指定畫質 API 已棄用、不生效，無法強制
+    // 鎖定；目前畫質只顯示讀得到的，讀不到明示不假造。
+    private void buildPlayerSettingsPanel(LinearLayout root) {
+        playerCcOn = prefs.getBoolean("playerCcOn", true);
+        playerSettingsPanel = new LinearLayout(this);
+        playerSettingsPanel.setOrientation(LinearLayout.VERTICAL);
+        playerSettingsPanel.setBackground(rounded(C_CARD, 14, C_STROKE, 1));
+        playerSettingsPanel.setPadding(dp(12), dp(10), dp(12), dp(10));
+        LinearLayout.LayoutParams ppLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        ppLp.topMargin = dp(6);
+        playerSettingsPanel.setLayoutParams(ppLp);
+        playerSettingsPanel.setVisibility(View.GONE);
+        TextView title = new TextView(this);
+        title.setText("⚙ 播放設定");
+        title.setTextSize(15); title.setTextColor(C_TEXT);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        playerSettingsPanel.addView(title);
+        playerSettingsStatus = infoText();
+        playerSettingsStatus.setTextSize(13);
+        playerSettingsPanel.addView(playerSettingsStatus);
+        // 播放速度
+        playerSpeedRow = new LinearLayout(this);
+        playerSpeedRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView speedLabel = infoText(); speedLabel.setText("速度");
+        playerSpeedRow.addView(speedLabel);
+        for (float r : new float[]{0.75f, 1f, 1.25f, 1.5f, 2f}) {
+            Button b = btn(r == 1f ? "1x" : (r + "x"));
+            b.setMinWidth(0); b.setMinHeight(dp(48));
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            blp.setMarginStart(dp(6)); blp.topMargin = dp(4);
+            b.setLayoutParams(blp);
+            final float rate = r;
+            b.setOnClickListener(v -> applyPlaybackRate(rate));
+            playerSpeedRow.addView(b);
+        }
+        playerSettingsPanel.addView(playerSpeedRow);
+        // 系統媒體音量（所有路徑都真的有效；播放器自身音量是另一層）
+        LinearLayout volRow = new LinearLayout(this);
+        volRow.setGravity(Gravity.CENTER_VERTICAL);
+        playerVolumeLabel = infoText();
+        playerVolumeLabel.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Button volMinus = btn("音量－"), volPlus = btn("音量＋");
+        playerMuteBtn = btn("靜音");
+        volMinus.setOnClickListener(v -> adjustPlayerVolume(-1));
+        volPlus.setOnClickListener(v -> adjustPlayerVolume(1));
+        playerMuteBtn.setOnClickListener(v -> togglePlayerMute());
+        volRow.addView(playerVolumeLabel);
+        for (Button b : new Button[]{volMinus, volPlus, playerMuteBtn}) {
+            b.setMinWidth(0); b.setMinHeight(dp(48));
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            blp.setMarginStart(dp(6)); blp.topMargin = dp(4);
+            b.setLayoutParams(blp);
+            volRow.addView(b);
+        }
+        playerSettingsPanel.addView(volRow);
+        // 我方翻譯字幕＋官方 CC
+        LinearLayout ccRow = new LinearLayout(this);
+        ccRow.setGravity(Gravity.CENTER_VERTICAL);
+        subtitleToggleBtn3 = btn("我方翻譯字幕：開");
+        subtitleToggleBtn3.setOnClickListener(v -> toggleSubtitleVisible());
+        playerCcBtn = btn("官方字幕 CC");
+        playerCcBtn.setOnClickListener(v -> togglePlayerCc());
+        for (Button b : new Button[]{subtitleToggleBtn3, playerCcBtn}) {
+            b.setMinWidth(0); b.setMinHeight(dp(48));
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            blp.setMarginEnd(dp(8)); blp.topMargin = dp(4);
+            b.setLayoutParams(blp);
+            ccRow.addView(b);
+        }
+        playerSettingsPanel.addView(ccRow);
+        // 畫質說明＋目前畫質（讀得到才顯示）＋官方入口
+        playerQualityLabel = infoText();
+        playerQualityLabel.setTextSize(13);
+        playerSettingsPanel.addView(playerQualityLabel);
+        LinearLayout qRow = new LinearLayout(this);
+        qRow.setGravity(Gravity.CENTER_VERTICAL);
+        playerQualityOpenBtn = btn("開啟官方 App／頁面調畫質");
+        playerQualityOpenBtn.setOnClickListener(v -> openOfficialForQuality());
+        Button fsBtn2 = btn("⛶ 全螢幕");
+        fsBtn2.setOnClickListener(v -> toggleFullscreen());
+        for (Button b : new Button[]{playerQualityOpenBtn, fsBtn2}) {
+            b.setMinWidth(0); b.setMinHeight(dp(48));
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            blp.setMarginEnd(dp(8)); blp.topMargin = dp(4);
+            b.setLayoutParams(blp);
+            qRow.addView(b);
+        }
+        playerSettingsPanel.addView(qRow);
+        TextView hint = infoText(); hint.setTextSize(12);
+        hint.setText("全螢幕後「翻面」在畫面上方中央列（與字幕開關、退出"
+                + "全螢幕同一列），播放器四角不再被我方按鈕壓住，齒輪與 "
+                + "CC 可直接按。");
+        playerSettingsPanel.addView(hint);
+        root.addView(playerSettingsPanel);
+        videoOnlyViews.add(playerSettingsPanel);
+        applySubtitleVisibility();
+    }
+
+    private void togglePlayerSettingsPanel() {
+        if (playerSettingsPanel == null) return;
+        boolean show = playerSettingsPanel.getVisibility() != View.VISIBLE;
+        playerSettingsPanel.setVisibility(show ? View.VISIBLE : View.GONE);
+        if (show) refreshPlayerSettingsPanel();
+    }
+
+    private int playerSourceKind() {
+        if (video != null && video.getVisibility() == View.VISIBLE)
+            return PlayerUiCore.SRC_HLS;
+        if (playingYtId != null) return PlayerUiCore.SRC_YOUTUBE;
+        if (biliRef != null) return "official".equals(biliMode)
+                ? PlayerUiCore.SRC_BILI_OFFICIAL
+                : PlayerUiCore.SRC_BILI_EMBED;
+        String u = currentUrl == null ? "" : currentUrl;
+        if (u.contains("twitch.tv")) return PlayerUiCore.SRC_TWITCH;
+        if (!u.isEmpty()) return PlayerUiCore.SRC_WEB;
+        return PlayerUiCore.SRC_NONE;
+    }
+
+    private void refreshPlayerSettingsPanel() {
+        if (playerSettingsPanel == null) return;
+        int src = playerSourceKind();
+        playerSettingsStatus.setText(PlayerUiCore.sourceCapabilityText(src));
+        if (playerSpeedRow != null)
+            playerSpeedRow.setVisibility(
+                    PlayerUiCore.canControlRate(src) ? View.VISIBLE : View.GONE);
+        if (playerCcBtn != null) {
+            boolean cc = PlayerUiCore.canControlCc(src);
+            playerCcBtn.setEnabled(cc);
+            playerCcBtn.setText(cc
+                    ? "官方字幕 CC：" + (playerCcOn ? "開" : "關")
+                    : "官方字幕 CC：請用播放器 CC");
+        }
+        playerQualityLabel.setText(PlayerUiCore.qualityHintText(src)
+                + "\n目前畫質：查詢中…（讀不到會明示，不假造）");
+        refreshPlayerVolumeLabel();
+        queryCurrentQuality(src);
+    }
+
+    private void queryCurrentQuality(int src) {
+        if (src == PlayerUiCore.SRC_HLS) {
+            String q = (hlsPlayer != null && hlsPlayer.getVideoWidth() > 0)
+                    ? hlsPlayer.getVideoWidth() + "×"
+                            + hlsPlayer.getVideoHeight() + "（HLS 目前解析度）"
+                    : "讀不到（HLS 尚未準備好或播放器未回報）";
+            setQualityLine(src, q);
+            return;
+        }
+        if (src == PlayerUiCore.SRC_BILI_EMBED
+                || src == PlayerUiCore.SRC_NONE || web == null) {
+            setQualityLine(src, "讀不到（嵌入播放器跨來源不回報畫質）");
+            return;
+        }
+        String js = "(function(){var v=document.querySelector('video');"
+                + "if(v&&v.videoWidth)return v.videoWidth+'x'+v.videoHeight;"
+                + "var y=window.__ailiveYt;"
+                + "if(y&&y.quality)return 'yt:'+y.quality;"
+                + "return 'unknown';})()";
+        try {
+            web.evaluateJavascript(js, value -> {
+                String v = value == null ? "" : value.replace("\"", "");
+                setQualityLine(src, (v.isEmpty() || "unknown".equals(v)
+                        || "null".equals(v))
+                        ? "讀不到（播放器未回報，不假造）"
+                        : v.startsWith("yt:")
+                                ? v.substring(3) + "（YouTube 回報）"
+                                : v.replace("x", "×") + "（目前解析度）");
+            });
+        } catch (Exception e) {
+            setQualityLine(src, "讀不到（查詢失敗）");
+        }
+    }
+
+    private void setQualityLine(int src, String current) {
+        if (playerQualityLabel != null)
+            playerQualityLabel.setText(PlayerUiCore.qualityHintText(src)
+                    + "\n目前畫質：" + current);
+    }
+
+    private void applyPlaybackRate(float rate) {
+        int src = playerSourceKind();
+        if (src == PlayerUiCore.SRC_HLS) {
+            if (hlsPlayer == null) {
+                toast("HLS 尚未準備好，稍後再調速度"); return;
+            }
+            try {
+                hlsPlayer.setPlaybackParams(
+                        hlsPlayer.getPlaybackParams().setSpeed(rate));
+                float actual = hlsPlayer.getPlaybackParams().getSpeed();
+                toast("播放速度：" + actual + "x（HLS 原生播放器）");
+            } catch (Exception e) {
+                toast("此 HLS 串流不支援調速：" + e.getMessage());
+            }
+            return;
+        }
+        if (src == PlayerUiCore.SRC_YOUTUBE) {
+            ytCommand("setPlaybackRate", "[" + rate + "]");
+            toast("已送出速度 " + rate + "x（YouTube 嵌入 API；"
+                    + "直播可能只支援 1x，以播放器實際為準）");
+            return;
+        }
+        if (!PlayerUiCore.canControlRate(src) || web == null) {
+            toast("此播放方式無法由愛翻譯調速，請用播放器齒輪設定");
+            return;
+        }
+        String js = "(function(){var v=document.querySelector('video');"
+                + "if(!v)return 'novideo';v.playbackRate=" + rate + ";"
+                + "return ''+v.playbackRate;})()";
+        try {
+            web.evaluateJavascript(js, value -> {
+                String v = value == null ? "" : value.replace("\"", "");
+                toast("novideo".equals(v) || v.isEmpty() || "null".equals(v)
+                        ? "找不到可控制的播放器（嵌入跨來源），請用播放器齒輪調速"
+                        : "播放速度：" + v + "x（已讀回播放器實際值；"
+                                + "直播播放器可能自行拉回 1x）");
+            });
+        } catch (Exception e) {
+            toast("調速失敗，請用播放器齒輪設定");
+        }
+    }
+
+    private void ytCommand(String func, String argsJson) {
+        if (web == null) return;
+        String js = "(function(){var f=document.getElementById('yt');"
+                + "if(f&&f.contentWindow)f.contentWindow.postMessage("
+                + "JSON.stringify({event:'command',func:'" + func
+                + "',args:" + argsJson + "}),'*');return 'sent';})()";
+        try { web.evaluateJavascript(js, null); } catch (Exception ignored) {}
+    }
+
+    private void togglePlayerCc() {
+        int src = playerSourceKind();
+        if (!PlayerUiCore.canControlCc(src)) {
+            toast("此播放方式的官方字幕請按播放器上的 CC（已不被我方按鈕壓住）");
+            return;
+        }
+        playerCcOn = !playerCcOn;
+        prefs.edit().putBoolean("playerCcOn", playerCcOn).apply();
+        if (playerCcOn) {
+            ytCommand("loadModule", "[\"captions\"]");
+            String tgt = "zh-TW";
+            try { tgt = targetLang(); } catch (Exception ignored) {}
+            ytCommand("setOption",
+                    "[\"captions\",\"track\",{\"languageCode\":\""
+                            + tgt + "\"}]");
+        } else {
+            ytCommand("unloadModule", "[\"captions\"]");
+        }
+        toast(playerCcOn
+                ? "官方字幕 CC：開（視影片有無字幕軌；無軌道時不會顯示）"
+                : "官方字幕 CC：關（我方翻譯字幕不受影響）");
+        refreshPlayerSettingsPanel();
+    }
+
+    private AudioManager playerAudioManager() {
+        if (audioManager == null)
+            audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        return audioManager;
+    }
+
+    private void refreshPlayerVolumeLabel() {
+        if (playerVolumeLabel == null) return;
+        try {
+            AudioManager am = playerAudioManager();
+            int cur = am.getStreamVolume(AudioManager.STREAM_MUSIC);
+            int max = Math.max(1, am.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
+            boolean muted = am.isStreamMute(AudioManager.STREAM_MUSIC);
+            playerVolumeLabel.setText("系統媒體音量：" + (cur * 100 / max)
+                    + "%" + (muted ? "（靜音中）" : ""));
+            if (playerMuteBtn != null)
+                playerMuteBtn.setText(muted ? "取消靜音" : "靜音");
+        } catch (Exception e) {
+            playerVolumeLabel.setText("系統媒體音量：讀不到");
+        }
+    }
+
+    private void adjustPlayerVolume(int deltaSteps) {
+        try {
+            AudioManager am = playerAudioManager();
+            int max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+            int cur = am.getStreamVolume(AudioManager.STREAM_MUSIC);
+            int next = Math.max(0, Math.min(max, cur + deltaSteps));
+            am.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0);
+        } catch (Exception e) {
+            toast("音量調整失敗：" + e.getMessage());
+        }
+        refreshPlayerVolumeLabel();
+    }
+
+    private void togglePlayerMute() {
+        try {
+            AudioManager am = playerAudioManager();
+            boolean muted = am.isStreamMute(AudioManager.STREAM_MUSIC);
+            am.adjustStreamVolume(AudioManager.STREAM_MUSIC,
+                    muted ? AudioManager.ADJUST_UNMUTE
+                            : AudioManager.ADJUST_MUTE, 0);
+            toast(muted ? "已取消靜音（系統媒體音量）"
+                    : "已靜音（系統媒體音量；翻譯字幕不受影響）");
+        } catch (Exception e) {
+            toast("靜音切換失敗：" + e.getMessage());
+        }
+        refreshPlayerVolumeLabel();
+    }
+
+    private void openOfficialForQuality() {
+        String u = biliRef != null ? biliRef.canonicalUrl()
+                : (currentUrl == null || currentUrl.isEmpty()
+                        ? urlInput.getText().toString().trim() : currentUrl);
+        if (u == null || u.isEmpty()) { toast("先貼上連結"); return; }
+        if (!u.startsWith("http")) u = "https://" + u;
+        openUrl(u);
+        toast("已開啟官方 App／頁面，可在那裡手動選較高畫質"
+                + "（該方式無法疊加愛翻譯字幕）");
+    }
+
+    /** 全螢幕中央控制列：字幕開關＋翻面＋退出，頂部置中，
+     *  不壓播放器左上標題、右上 CC/齒輪與底部控制區。 */
+    private void attachFullscreenControlBar() {
+        if (fullscreenContainer == null) return;
+        if (fullscreenControlBar == null) {
+            fullscreenControlBar = new LinearLayout(this);
+            fullscreenControlBar.setGravity(Gravity.CENTER_VERTICAL);
+            fullscreenControlBar.setBackground(
+                    rounded(Color.argb(150, 5, 10, 24), 12, 0, 0));
+            fullscreenControlBar.setPadding(dp(4), dp(2), dp(4), dp(2));
+            fullscreenControlBar.setElevation(dp(24));
+        }
+        ensureFlipBtn();
+        for (Button b : new Button[]{subtitleToggleBtn, flipBtn,
+                fullscreenBtn}) {
+            if (b == null) continue;
+            if (b.getParent() != null)
+                ((ViewGroup) b.getParent()).removeView(b);
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            blp.setMarginEnd(dp(4));
+            b.setLayoutParams(blp);
+            fullscreenControlBar.addView(b);
+        }
+        if (fullscreenControlBar.getParent() != null)
+            ((ViewGroup) fullscreenControlBar.getParent())
+                    .removeView(fullscreenControlBar);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        lp.setMargins(dp(8), dp(8), dp(8), 0);
+        fullscreenContainer.addView(fullscreenControlBar, lp);
+        fullscreenControlBar.bringToFront();
+    }
+
+    /** 退出全螢幕：字幕/全螢幕按鈕回播放器下方控制列（原順序）。 */
+    private void detachFullscreenControlBar() {
+        if (fullscreenControlBar != null
+                && fullscreenControlBar.getParent() != null)
+            ((ViewGroup) fullscreenControlBar.getParent())
+                    .removeView(fullscreenControlBar);
+        if (playerControlRow == null) return;
+        for (Button b : new Button[]{subtitleToggleBtn, fullscreenBtn}) {
+            if (b == null) continue;
+            if (b.getParent() != null)
+                ((ViewGroup) b.getParent()).removeView(b);
+        }
+        // playerControlRow 現有 [播放設定]，重排為 [字幕][播放設定][全螢幕]
+        if (playerSettingsBtn != null
+                && playerSettingsBtn.getParent() != null)
+            ((ViewGroup) playerSettingsBtn.getParent())
+                    .removeView(playerSettingsBtn);
+        for (Button b : new Button[]{subtitleToggleBtn, playerSettingsBtn,
+                fullscreenBtn}) {
+            if (b == null) continue;
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            blp.setMarginEnd(dp(8));
+            b.setLayoutParams(blp);
+            playerControlRow.addView(b);
+        }
+    }
+
+    private void ensureFlipBtn() {
+        if (flipBtn == null) {
+            flipBtn = new Button(this);
+            flipBtn.setText("⇋ 翻面");
+            flipBtn.setTextSize(13); flipBtn.setAllCaps(false);
+            flipBtn.setTextColor(Color.WHITE);
+            flipBtn.setBackground(rounded(Color.argb(200, 20, 32, 56), 10, C_STROKE, 1));
+            flipBtn.setMinWidth(0); flipBtn.setMinHeight(dp(48));
+            flipBtn.setContentDescription("翻面（切換橫向方向）");
+            flipBtn.setPadding(dp(8), dp(6), dp(8), dp(6));
+            flipBtn.setStateListAnimator(null);
+            flipBtn.setOnClickListener(v -> toggleFullscreenFlip());
+        }
+    }
+
     // ---------- v1.5.8 全螢幕 ----------
     // 兩條進入路徑，擇可靠者：自製按鈕搬移整個 stage（web/video/subtitle
     // 一起放大，字幕保證可見、內部音訊擷取不受影響）；播放器內建全螢幕
@@ -4454,7 +4912,8 @@ public class MainActivity extends Activity {
             overlayChatView.setTextColor(Color.WHITE);
             overlayChatView.setLineSpacing(0, 1.25f);
             overlayChatView.setPadding(dp(10), dp(8), dp(10), dp(8));
-            overlayChatView.setMaxLines(14);
+            overlayChatView.setMaxLines(10);
+            overlayChatView.setGravity(Gravity.BOTTOM | Gravity.START);
             overlayChatView.setEllipsize(android.text.TextUtils.TruncateAt.START);
             overlayChatView.setClickable(false);
             overlayChatView.setFocusable(false);
@@ -4465,8 +4924,12 @@ public class MainActivity extends Activity {
         int screenW = getResources().getDisplayMetrics().widthPixels;
         int screenH = getResources().getDisplayMetrics().heightPixels;
         int landscapeW = Math.max(screenW, screenH);
+        int landscapeH = Math.min(screenW, screenH);
+        // v1.6.24 疊加高度封頂（畫面 60%），底部留給播放器控制與字幕，
+        // 右上齒輪/CC 區（頂部 60dp）也不被蓋；文字靠底、舊訊息裁上。
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-                (int) (landscapeW * 0.40f), ViewGroup.LayoutParams.WRAP_CONTENT);
+                PlayerUiCore.overlayChatWidthPx(landscapeW),
+                PlayerUiCore.overlayChatHeightPx(landscapeH));
         lp.gravity = Gravity.TOP | Gravity.END;
         lp.setMargins(0, dp(60), dp(10), 0);
         fullscreenContainer.addView(overlayChatView, lp);
@@ -4475,15 +4938,15 @@ public class MainActivity extends Activity {
                 instanceof FrameLayout.LayoutParams) {
             FrameLayout.LayoutParams sp =
                     (FrameLayout.LayoutParams) subtitle.getLayoutParams();
-            sp.width = (int) (landscapeW * 0.56f);
+            sp.width = PlayerUiCore.fullscreenSubtitleWidthPx(landscapeW, true);
             sp.gravity = (subtitleTop ? Gravity.TOP : Gravity.BOTTOM) | Gravity.START;
             sp.setMargins(dp(10), subtitleTop ? dp(60) : 0, 0,
                     subtitleTop ? 0 : dp(10));
             subtitle.setLayoutParams(sp);
         }
-        if (fullscreenBtn != null) fullscreenBtn.bringToFront();
-        if (subtitleToggleBtn != null) subtitleToggleBtn.bringToFront();
-        if (flipBtn != null) flipBtn.bringToFront();
+        if (fullscreenControlBar != null
+                && fullscreenControlBar.getParent() != null)
+            fullscreenControlBar.bringToFront();
         renderOverlayChat();
     }
 
@@ -4537,19 +5000,6 @@ public class MainActivity extends Activity {
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             sp.gravity = Gravity.BOTTOM; sp.setMargins(dp(10), 0, dp(10), dp(10));
             fullscreenContainer.addView(subtitle, sp);
-            stage.removeView(fullscreenBtn);
-            FrameLayout.LayoutParams fsLp = new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            fsLp.gravity = Gravity.TOP | Gravity.END;
-            fsLp.setMargins(0, dp(8), dp(8), 0);
-            fullscreenContainer.addView(fullscreenBtn, fsLp);
-            // v1.6.14 字幕開關一併移入全螢幕（左上），全螢幕也能切換
-            stage.removeView(subtitleToggleBtn);
-            FrameLayout.LayoutParams stLp = new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            stLp.gravity = Gravity.TOP | Gravity.START;
-            stLp.setMargins(dp(8), dp(8), 0, 0);
-            fullscreenContainer.addView(subtitleToggleBtn, stLp);
         } else {
             // HLS VideoView 搬移會重建 surface，先記位置/播放狀態，搬完恢復
             final int hlsPos = (video.getVisibility() == View.VISIBLE)
@@ -4569,8 +5019,21 @@ public class MainActivity extends Activity {
                 }, 300);
             }
         }
+        // v1.6.24 字幕寬度收至中央 72%（有聊天疊加時改左側 56%），
+        // 不壓播放器底部兩角控制；我方按鈕集中頂部中央列。
+        if (subtitle != null && subtitle.getLayoutParams()
+                instanceof FrameLayout.LayoutParams) {
+            int lw = Math.max(getResources().getDisplayMetrics().widthPixels,
+                    getResources().getDisplayMetrics().heightPixels);
+            FrameLayout.LayoutParams sp2 =
+                    (FrameLayout.LayoutParams) subtitle.getLayoutParams();
+            sp2.width = PlayerUiCore.fullscreenSubtitleWidthPx(
+                    lw, overlayEnabled());
+            subtitle.setLayoutParams(sp2);
+        }
+        applySubtitleStyle(false);
         attachOverlayChat();
-        attachFlipBtn();
+        attachFullscreenControlBar();
         fullscreenBtn.setText("✕ 退出全螢幕");
         applyImmersive(true);
         if (cv == null) {
@@ -4596,18 +5059,6 @@ public class MainActivity extends Activity {
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             sp.gravity = Gravity.BOTTOM; sp.setMargins(dp(10), 0, dp(10), dp(10));
             stage.addView(subtitle, sp);
-            fullscreenContainer.removeView(fullscreenBtn);
-            FrameLayout.LayoutParams fsLp = new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            fsLp.gravity = Gravity.TOP | Gravity.END;
-            fsLp.setMargins(0, dp(8), dp(8), 0);
-            stage.addView(fullscreenBtn, fsLp);
-            fullscreenContainer.removeView(subtitleToggleBtn);
-            FrameLayout.LayoutParams stLp = new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            stLp.gravity = Gravity.TOP | Gravity.START;
-            stLp.setMargins(dp(8), dp(8), 0, 0);
-            stage.addView(subtitleToggleBtn, stLp);
             fullscreenContainer.removeView(customView);
             customView = null;
         } else if (stageParent != null) {
@@ -4626,6 +5077,7 @@ public class MainActivity extends Activity {
                 }, 300);
             }
         }
+        detachFullscreenControlBar();
         ViewGroup decor = (ViewGroup) getWindow().getDecorView();
         if (fullscreenContainer != null) decor.removeView(fullscreenContainer);
         fullscreenContainer = null;
@@ -5502,7 +5954,7 @@ public class MainActivity extends Activity {
     private LinearLayout chatSection, chatList, chatBody, chatAdvanced,
             chatReplayRow, chatPrimaryRow, chatSendRow, chatCopyRow;
     private ScrollView chatScroll;
-    private TextView chatStatus, chatTitle;
+    private TextView chatStatus, chatTitle, chatStatsView; // v1.6.24 統計收進顯示設定
     private Button chatToggleBtn, chatPauseBtn, chatCollapseBtn, chatBackLatestBtn,
             chatMoreBtn, chatHeightBtn, chatReplayFollowBtn, chatReplayBrowseBtn,
             chatLoadMoreBtn, chatSetupBtn, chatCopyBtn, chatCopyOpenBtn;
@@ -5596,12 +6048,15 @@ public class MainActivity extends Activity {
         chatTitle = new TextView(this);
         chatTitle.setText("💬 聊天室翻譯");
         chatTitle.setTextSize(15); chatTitle.setTextColor(C_TEXT);
+        chatTitle.setSingleLine(true);
+        chatTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
         chatTitle.setTypeface(Typeface.DEFAULT_BOLD);
         chatTitle.setLayoutParams(new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         chatCollapseBtn = btn("收合");
         chatCollapseBtn.setMinWidth(0); chatCollapseBtn.setMinHeight(dp(48));
-        chatCollapseBtn.setPadding(dp(10), dp(6), dp(10), dp(6));
+        chatCollapseBtn.setPadding(dp(8), dp(6), dp(8), dp(6));
+        chatCollapseBtn.setSingleLine(true);
         chatCollapseBtn.setOnClickListener(v -> {
             chatPanelCollapsed = !chatPanelCollapsed;
             prefs.edit().putBoolean("chatPanelCollapsed", chatPanelCollapsed).apply();
@@ -5609,7 +6064,8 @@ public class MainActivity extends Activity {
         });
         chatToggleBtn = btn("");
         chatToggleBtn.setMinWidth(0); chatToggleBtn.setMinHeight(dp(48));
-        chatToggleBtn.setPadding(dp(10), dp(6), dp(10), dp(6));
+        chatToggleBtn.setPadding(dp(8), dp(6), dp(8), dp(6));
+        chatToggleBtn.setSingleLine(true);
         chatToggleBtn.setOnClickListener(v -> {
             boolean on = !chatEnabled();
             prefs.edit().putBoolean("chatEnabled", on).apply();
@@ -5634,6 +6090,8 @@ public class MainActivity extends Activity {
         chatPanelCollapsed = prefs.getBoolean("chatPanelCollapsed", false);
 
         chatStatus = infoText(); chatStatus.setTextColor(C_TEXT); chatStatus.setTextSize(13);
+        chatStatus.setMaxLines(2);
+        chatStatus.setEllipsize(android.text.TextUtils.TruncateAt.END);
         chatBody.addView(chatStatus);
 
         // 聊天重播模式切換（只在直播存檔顯示）
@@ -5670,7 +6128,10 @@ public class MainActivity extends Activity {
             if (!chatPaused && chatKind == LiveChat.KIND_REPLAY && replayFollowMode)
                 handleReplayPlayerTime();
         });
+        // v1.6.24 回最新鈕移到訊息區正下方全寬顯示（見 chatScroll 後），
+        // 上滑看歷史時新訊息不強制跳底，按此回到底部恢復自動跟隨。
         chatBackLatestBtn = btn("↓ 回最新");
+        chatBackLatestBtn.setMinHeight(dp(48));
         chatBackLatestBtn.setVisibility(View.GONE);
         chatBackLatestBtn.setOnClickListener(v -> {
             chatFollowingScroll = true; chatNewWhileAway = 0;
@@ -5693,7 +6154,7 @@ public class MainActivity extends Activity {
             }
             renderOverlayChat();
         });
-        for (View v : new View[]{chatPauseBtn, chatBackLatestBtn, chatOnlyTrBox}) {
+        for (View v : new View[]{chatPauseBtn, chatOnlyTrBox}) {
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
             lp.setMarginEnd(dp(8)); lp.topMargin = dp(4);
@@ -5769,7 +6230,7 @@ public class MainActivity extends Activity {
         chatAdvanced.addView(chatHeightBtn);
         refreshChatHeightBtn();
         CheckBox overlayBox = new CheckBox(this);
-        overlayBox.setText("全螢幕聊天疊加（橫向半透明，不擋播放器控制）");
+        overlayBox.setText("全螢幕聊天疊加（半透明、不可捲動、不擋觸控；看歷史請退出全螢幕捲聊天面板）");
         overlayBox.setTextColor(C_TEXT); overlayBox.setTextSize(14);
         overlayBox.setMinHeight(dp(48));
         overlayBox.setButtonTintList(ColorStateList.valueOf(C_ACCENT));
@@ -5813,10 +6274,36 @@ public class MainActivity extends Activity {
                 + "熱門抽樣只翻一部分並顯示丟棄數；Super Chat／會員／置頂／版主優先。"
                 + "會員限定、私人或聊天已關閉讀不到，不繞過登入／會員限制。");
         chatAdvanced.addView(advHint);
+        // v1.6.24 聊天統計（速率/已收/已翻/丟棄/輪詢/模式）收合於此，
+        // 首屏狀態列只留一行摘要；功能不刪、展開可見。
+        chatStatsView = infoText(); chatStatsView.setTextSize(12);
+        chatAdvanced.addView(chatStatsView);
         chatBody.addView(chatAdvanced);
 
         chatScroll = new ScrollView(this);
         chatScroll.setBackground(rounded(C_BG, 12, C_STROKE, 1));
+        // v1.6.24 巢狀捲動修正：訊息區在主頁 ScrollView 內，舊版父層
+        // 攔截觸控導致聊天捲不動/與頁面打架。拖動方向上訊息區還能捲
+        // 就禁止父層攔截；到頂/到底才放行讓主頁接手捲動。
+        chatScroll.setNestedScrollingEnabled(true);
+        chatScroll.setVerticalScrollBarEnabled(true);
+        chatScroll.setScrollbarFadingEnabled(false);
+        final float[] chatTouchY = {0f};
+        chatScroll.setOnTouchListener((v, e) -> {
+            if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                chatTouchY[0] = e.getY();
+                v.getParent().requestDisallowInterceptTouchEvent(true);
+            } else if (e.getActionMasked() == MotionEvent.ACTION_MOVE) {
+                float dy = e.getY() - chatTouchY[0];
+                boolean consume = PlayerUiCore.chatConsumeVerticalDrag(
+                        v.canScrollVertically(-1), v.canScrollVertically(1), dy);
+                v.getParent().requestDisallowInterceptTouchEvent(consume);
+            } else if (e.getActionMasked() == MotionEvent.ACTION_UP
+                    || e.getActionMasked() == MotionEvent.ACTION_CANCEL) {
+                v.getParent().requestDisallowInterceptTouchEvent(false);
+            }
+            return false; // 不消費，交給 ScrollView 本身捲動
+        });
         LinearLayout.LayoutParams scLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         scLp.topMargin = dp(8);
@@ -5824,13 +6311,21 @@ public class MainActivity extends Activity {
         chatScroll.setOnScrollChangeListener((v, x, y, ox, oy) -> {
             if (chatList == null) return;
             int bottomGap = chatList.getHeight() - (y + v.getHeight());
-            if (bottomGap < dp(80)) {
+            if (PlayerUiCore.chatAtBottom(bottomGap, dp(48))) {
+                // 回到底部：恢復自動跟隨（直播與重播跟隨皆相容）
                 chatFollowingScroll = true; chatNewWhileAway = 0;
                 if (chatBackLatestBtn != null)
                     chatBackLatestBtn.setVisibility(View.GONE);
-            } else if (y < oy) {
-                // 使用者上滑看舊訊息：暫停自動跟隨，新訊息計數顯示在回最新按鈕
+            } else if (PlayerUiCore.chatPauseFollowOnScroll(
+                    y, oy, bottomGap, dp(48))) {
+                // 上滑看歷史：暫停自動跟隨，新訊息只計數不強制跳底
                 chatFollowingScroll = false;
+                if (chatBackLatestBtn != null) {
+                    chatBackLatestBtn.setText(chatNewWhileAway > 0
+                            ? "↓ 回最新（" + chatNewWhileAway + " 則新訊息）"
+                            : "↓ 回最新");
+                    chatBackLatestBtn.setVisibility(View.VISIBLE);
+                }
             }
         });
         chatList = new LinearLayout(this);
@@ -5841,6 +6336,12 @@ public class MainActivity extends Activity {
         chatList.addView(chatEmptyView);
         chatScroll.addView(chatList);
         chatBody.addView(chatScroll);
+        LinearLayout.LayoutParams backLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        backLp.topMargin = dp(6);
+        chatBackLatestBtn.setLayoutParams(backLp);
+        chatBody.addView(chatBackLatestBtn);
 
         // 發言區：未設定時直接給「設定登入發言」入口（逐步引導），不只寫進階設定
         chatAuthStatus = infoText(); chatAuthStatus.setTextColor(C_TEXT);
@@ -5925,10 +6426,9 @@ public class MainActivity extends Activity {
         chatBody.addView(toneRow);
 
         TextView hint = infoText(); hint.setTextSize(12);
-        hint.setText("發言三條路：①免登入複製貼上（上方複製按鈕，未設定時主要方式）"
-                + "②自建 Client ID 登入直接發言（進階，逐步引導）"
-                + "③電腦插件頁面發言。全螢幕時聊天以半透明疊加層顯示在右側"
-                + "（可在聊天顯示設定開關/調透明度與字體），字幕在左下不重疊。");
+        hint.setText("發言：免登入複製貼上（預設）、自建 Client ID 登入、"
+                + "或電腦插件頁面發言。全螢幕聊天疊加在右側、不可捲動"
+                + "（不擋播放器觸控），看歷史請退出全螢幕在上方訊息區捲動。");
         chatBody.addView(hint);
 
         root.addView(chatSection);
@@ -6039,7 +6539,7 @@ public class MainActivity extends Activity {
     private void refreshChatToggle() {
         if (chatToggleBtn == null) return;
         boolean on = chatEnabled();
-        chatToggleBtn.setText(on ? "聊天翻譯：開" : "聊天翻譯：關");
+        chatToggleBtn.setText(on ? "聊天：開" : "聊天：關"); // v1.6.24 標題列減雜縮短
         if (on) stylePrimary(chatToggleBtn);
         else {
             chatToggleBtn.setBackground(rounded(C_CARD2, 14, C_STROKE, 1));
@@ -6082,9 +6582,12 @@ public class MainActivity extends Activity {
                 : "";
         String kindPart = chatKind == LiveChat.KIND_UNKNOWN ? ""
                 : "｜" + LiveChat.kindLabel(chatKind);
+        // v1.6.24 減雜：狀態列只留來源＋狀態摘要；速率/已收/已翻/
+        // 丟棄/輪詢/模式/目標收進「聊天顯示設定」展開區（chatStatsView）。
         StringBuilder sb = new StringBuilder();
-        sb.append("來源：").append(chatSourceLabel).append(kindPart)
+        sb.append(chatSourceLabel).append(kindPart)
                 .append("｜").append(chatState);
+        StringBuilder stats = new StringBuilder();
         if (chatKind == LiveChat.KIND_REPLAY) {
             long loadedTo; int loadedCount;
             synchronized (replayMsgs) {
@@ -6092,34 +6595,38 @@ public class MainActivity extends Activity {
                 loadedTo = replayMsgs.isEmpty() ? 0
                         : replayMsgs.get(replayMsgs.size() - 1).videoOffsetMs;
             }
-            sb.append("\n聊天重播：已載入 ").append(loadedCount).append(" 則")
+            sb.append("\n").append(replayFollowMode
+                    ? "跟隨播放進度" + (replayPlayerKnown
+                            ? "（影片 " + LiveChat.formatVideoTime(replayPlayerMs) + "）"
+                            : "（尚未偵測到播放進度）")
+                    : "全部載入瀏覽")
+                    .append(chatPaused ? "｜⏸ 已暫停跟隨" : "");
+            stats.append("聊天重播：已載入 ").append(loadedCount).append(" 則")
                     .append("｜已顯示 ").append(chatReceived).append(" 則")
                     .append("｜已翻 ").append(chatTranslated)
                     .append("｜丟棄/抽樣未翻 ").append(chatDropped)
-                    .append("\n模式：").append(replayFollowMode
-                            ? "跟隨播放進度" + (replayPlayerKnown
-                                    ? "（影片 " + LiveChat.formatVideoTime(replayPlayerMs) + "）"
-                                    : "（尚未偵測到播放進度，先顯示開頭訊息）")
-                            : "全部載入瀏覽")
-                    .append("｜已載入到影片時間 ")
+                    .append("\n已載入到影片時間 ")
                     .append(LiveChat.formatVideoTime(Math.max(0, loadedTo)))
                     .append(replayExhausted ? "（已到聊天結尾）"
-                            : replayLoading ? "（載入中…）" : "（還有更多）")
-                    .append(chatPaused ? "｜⏸ 已暫停跟隨" : "");
-        } else if (chatKind == LiveChat.KIND_NONE) {
-            // 一般影片無聊天室：不顯示 0 則/分鐘等誤導數字
+                            : replayLoading ? "（載入中…）" : "（還有更多）");
         } else if (chatKind == LiveChat.KIND_LIVE
                 || chatKind == LiveChat.KIND_TWITCH) {
-            sb.append("\n訊息 ").append(chatRatePerMin()).append(" 則/分鐘｜已收 ")
+            if (chatPaused) sb.append("｜⏸ 已暫停（暫停期間訊息不顯示）");
+            stats.append("訊息 ").append(chatRatePerMin()).append(" 則/分鐘｜已收 ")
                     .append(chatReceived).append("｜已翻 ").append(chatTranslated)
-                    .append("｜丟棄/抽樣未翻 ").append(chatDropped).append(diag)
-                    .append(chatPaused ? "｜⏸ 已暫停（暫停期間訊息不顯示）" : "");
+                    .append("｜丟棄/抽樣未翻 ").append(chatDropped).append(diag);
         }
         if (chatKind != LiveChat.KIND_NONE) {
-            sb.append("\n翻譯模式：").append(CHAT_MODES[chatMode()].split("（")[0])
+            if (stats.length() > 0) stats.append("\n");
+            stats.append("翻譯模式：").append(CHAT_MODES[chatMode()].split("（")[0])
                     .append("｜目標：").append(LANG_NAMES[langSpinner == null ? 0
                             : langSpinner.getSelectedItemPosition()]);
         }
+        final String statsText = stats.toString();
+        ui.post(() -> {
+            if (chatStatsView != null) chatStatsView.setText(
+                    statsText.isEmpty() ? "尚無聊天統計" : statsText);
+        });
         final String text = sb.toString();
         ui.post(() -> {
             if (chatStatus != null) chatStatus.setText(text);
@@ -9463,7 +9970,7 @@ public class MainActivity extends Activity {
             web.setVisibility(View.GONE); video.setVisibility(View.VISIBLE);
             video.setVideoURI(Uri.parse(url));
             hlsStarted = false;
-            video.setOnPreparedListener(mp -> { hlsStarted = true; video.start(); });
+            video.setOnPreparedListener(mp -> { hlsPlayer = mp; hlsStarted = true; video.start(); });
             video.setOnErrorListener((mp, w, e) -> {
                 setStatus("HLS 播放失敗（錯誤碼 " + w + "/" + e + "），請確認連結可公開存取。");
                 return true;
@@ -9482,7 +9989,8 @@ public class MainActivity extends Activity {
             String embed = "https://www.youtube.com/embed/" + ytId
                     + "?autoplay=1&playsinline=1&enablejsapi=1&rel=0"
                     + "&origin=https://com.ailivetranslate.app"
-                    + "&cc_load_policy=1&hl=" + tgt + "&cc_lang_pref=" + tgt;
+                    + "&cc_load_policy=" + (prefs.getBoolean("playerCcOn", true) ? 1 : 0)
+                    + "&hl=" + tgt + "&cc_lang_pref=" + tgt;
             String html = "<!DOCTYPE html><html><head><meta name=\"viewport\" "
                     + "content=\"width=device-width,initial-scale=1\">"
                     + "<style>html,body{margin:0;padding:0;background:#000;height:100%}"
@@ -10140,7 +10648,11 @@ public class MainActivity extends Activity {
             + "if(d&&d.event==='infoDelivery'&&d.info){var y=window.__ailiveYt;"
             + "if(typeof d.info.playerState==='number')y.state=d.info.playerState;"
             + "if(typeof d.info.duration==='number')y.dur=d.info.duration;"
-            + "if(typeof d.info.currentTime==='number'){"
+            + "if(d.info.playbackQuality)y.quality=d.info.playbackQuality;"
+            + "if(typeof d.info.volume==='number')y.volume=d.info.volume;"
+            + "if(typeof d.info.muted==='boolean')y.muted=d.info.muted;"
+            + "if(typeof d.info.playbackRate==='number')y.rate=d.info.playbackRate;"
+            + "if(typeof d.info.currentTime==='number'){
             + "if(d.info.currentTime>y.time+0.1)y.lastAdvance=Date.now();"
             + "y.time=d.info.currentTime;}}}catch(err){}});"
             + "setInterval(function(){var f=document.getElementById('yt');"
@@ -11761,31 +12273,9 @@ public class MainActivity extends Activity {
     // configChanges 含 orientation，翻面不重建、不重載播放器；字幕/
     // 聊天疊加保留（寬度以長邊計算，翻面後不變）。
     private void attachFlipBtn() {
+        // v1.6.24 翻面鈕在全螢幕頂部中央列內，不再單獨壓播放器上方
         if (fullscreenContainer == null) return;
-        if (flipBtn == null) {
-            flipBtn = new Button(this);
-            flipBtn.setText("⇋ 翻面");
-            flipBtn.setTextSize(13); flipBtn.setAllCaps(false);
-            flipBtn.setTextColor(Color.WHITE);
-            flipBtn.setBackground(rounded(Color.argb(160, 5, 10, 24), 10, 0, 0));
-            flipBtn.setMinWidth(0); flipBtn.setMinHeight(dp(48));
-            flipBtn.setContentDescription("翻面（切換橫向方向）");
-            flipBtn.setPadding(dp(12), dp(6), dp(12), dp(6));
-            flipBtn.setStateListAnimator(null);
-            flipBtn.setElevation(dp(24));
-            flipBtn.setOnClickListener(v -> toggleFullscreenFlip());
-        }
-        if (flipBtn.getParent() != null)
-            ((ViewGroup) flipBtn.getParent()).removeView(flipBtn);
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-        lp.setMargins(0, dp(8), 0, 0);
-        fullscreenContainer.addView(flipBtn, lp);
-        flipBtn.bringToFront();
-        if (fullscreenBtn != null) fullscreenBtn.bringToFront();
-        if (subtitleToggleBtn != null) subtitleToggleBtn.bringToFront();
+        attachFullscreenControlBar();
     }
 
     private void toggleFullscreenFlip() {
