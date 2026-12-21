@@ -327,3 +327,14 @@ macOS 公證（現未公證）、插件 AMO 簽章（現 XPI 未簽章）。
 - 情境：播放正常、背景有開 App，停掉後台後重新開啟空間版播放當機。沙盒無法重現整台 WebView 被系統回收；查證首頁與四入口、設定、貼 Bilibili 連結均正常，資料完整保留。
 - 程式風險與防護：新增錯誤邊界隔離各分頁（出錯只顯示重試卡片）；語音辨識快速連續結束改退避重啟、連續失敗停止；重開不自動播放／不自動連聊天彈幕／不自動啟動辨識翻譯管線（搜尋選片聊天自動連線 90 秒有效）；背景返回超過 60 秒只重讀設定；設定逐欄位型別驗證只重置損壞欄位。
 - 狀態：待使用者以原情境真機複測（播放中→切背景→停掉後台→重開確認 .10→按播放）；若仍當機需回報頁面、操作與畫面型態。
+
+## 2026-12-21 空間版 B站嵌入判定不一致（.14 實測，.15 修復規格）
+
+- 症狀：空間版 space-2026.12.21.14 顯示綠字「✓ 可嵌入播放」，官方播放器卻顯示通用錯誤頁（連結失效／內容不和諧／UP主刪除／侵犯著作權），影片約 16 秒。
+- 查證（伺服器實查 view API＋播放器端點＋player.html/mbplayer.html 原始碼）：
+  - 手機 UA 載入 player.html 會轉址 `www.bilibili.com/blackboard/webplayer/mbplayer.html`；mbplayer 有 referrer 白名單（whitelist.js，僅 bilibili 與合作站），非白名單或空 referrer 時不建立播放器（空白）。截圖播放器已建立且顯示時長，故該次不是白名單空白，而是建立後被拒（權利／地區／登入／付費類）或我方判定資料缺失。
+  - mbplayer 參數表沒有 `danmaku`（只有 `danmakuClosed=true`），且 boolean 只認字串 `true`；我方 `danmaku=0` 在手機被忽略（截圖彈幕仍開）。桌面 player.html 不解析 `isOutside`，`autoplay=0`/`danmaku=0` 解析正常。
+  - 官方分享嵌入碼同時帶 `isOutside=true&aid=&bvid=&cid=&p=1`；.13 改成 aid/bvid 二選一、有 cid 不送 p，與官方碼不一致，.15 改回官方格式並加 `danmakuClosed=true`。
+  - 判定只看 `rights.no_reprint` 不完整：另須擋 `rights.no_share/pay/ugc_pay/arc_pay/movie/is_stein_gate`、`is_upower_exclusive`、`is_chargeable_season`、`state!=0`、首映未開始；付費／充電專屬樣本多半同時 no_reprint=1，但不能只靠它。判定資料抓不到／欄位缺失時不得預設綠字，須標「未知」。
+  - 樣本：熱門 20 支舊規則 17 支可嵌入、3 支禁止轉載；playurl 匿名端點對禁止轉載支也回 code 0，嵌入拒絕在播放器層，playurl 通不代表可嵌入。沙盒 IP 無 Referer/buvid 時 view API 回 412，空間伺服器抓判定資料同樣可能失敗——失敗必須明示未知，不能綠字保證。
+- .15 修復規格（待建置，勿宣稱已修好）：判定改保守（未知不綠字、綠字改「判定可嵌入（點播放確認）」）、擴充上述擋下欄位、嵌入參數改官方格式＋danmakuClosed=true、播放器下方常駐次要退路「播放器顯示錯誤？改用官方開啟＋麥克風字幕」。保留 .14 麥克風模式、.12 頁內放大、.10 當機防護與 B站 AI 翻譯卡片。待使用者以同一支影片連結複測對照。
