@@ -12,11 +12,11 @@ import UniformTypeIdentifiers
 // 檔案選取、截圖 OCR）。邊界：不能直接連 Muse；官方播放器全螢幕由
 // 系統接管時無法疊加翻譯字幕；會員／地區／付費限制不繞過。
 
-// 版號可見（v0.1.5）：側邊欄底部＋設定頁頂部顯示，
+// 版號可見（v0.1.5 起）：側邊欄底部＋設定頁頂部顯示，
 // 不用捲到「關於」才看得到。
  var appVersionText: String {
     let v = Bundle.main.infoDictionary?[
-        "CFBundleShortVersionString"] as? String ?? "0.1.5"
+        "CFBundleShortVersionString"] as? String ?? "0.1.6"
     return "愛翻譯 macOS v\(v)（ad-hoc 簽章、未公證）"
 }
 
@@ -371,7 +371,13 @@ struct VideoView: View {
     @EnvironmentObject var settings: SettingsStore
     @EnvironmentObject var auth: ChatAuthService
     @StateObject private var chat: ChatViewModel
+    @StateObject private var comments: CommentsViewModel
     @StateObject private var systemAudio = SystemAudioRecognizer()
+    @State private var rightTab: Int = 0  // 0 聊天／1 留言
+    @State private var flipApplied: Bool = true
+    @State private var loadedTwitchChannel: String? = nil
+    @State private var sendResult: String = ""
+    @State private var showLoginWizard: String? = nil
     @State private var linkText: String = ""
     @State private var embed: String? = nil
     @State private var platformLabel: String = ""
@@ -405,6 +411,13 @@ struct VideoView: View {
     init() {
         _chat = StateObject(wrappedValue: ChatViewModel(
             settings: ChatAuthServiceHolder.shared.settings))
+        _comments = StateObject(wrappedValue: CommentsViewModel(
+            settings: ChatAuthServiceHolder.shared.settings))
+    }
+    // 翻面有效模式：記住方向，離開影片頁還原（flipApplied
+    // 關閉），下次回來自動套用記住的方向。
+    private var effectiveFlip: DisplayFlipMode {
+        flipApplied ? settings.flipMode : .normal
     }
 
     var body: some View {
@@ -447,6 +460,13 @@ struct VideoView: View {
                     }
                 }
                 .aspectRatio(16 / 9, contentMode: .fit)
+                // 翻面（v0.1.6）：內容區等效方向切換，播放器
+                // 與字幕疊加一起翻、transform 不重載播放器。
+                .rotationEffect(.degrees(
+                    effectiveFlip == .rotate180 ? 180 : 0))
+                .scaleEffect(
+                    x: effectiveFlip == .mirrorHorizontal
+                        ? -1 : 1, y: 1)
                 HStack(spacing: 10) {
                     LanguagePicker(title: "來源語言", code: $sourceLang)
                     LanguagePicker(title: "目標語言",
@@ -472,7 +492,8 @@ struct VideoView: View {
                         if overlayPanelOn {
                             overlayPanel.show(
                                 original: subtitleOriginal,
-                                translated: subtitleLine)
+                                translated: subtitleLine,
+                                flip: effectiveFlip)
                         } else {
                             overlayPanel.hide()
                         }
@@ -482,6 +503,18 @@ struct VideoView: View {
                         NSApp.keyWindow?.toggleFullScreen(nil)
                     }
                     .help("App 視窗全螢幕（字幕疊加保留）；播放器自己的全螢幕由系統接管，請改用字幕浮動視窗")
+                    Button("翻面：\(effectiveFlip.label)") {
+                        settings.cycleFlipMode()
+                        flipApplied = true
+                        if overlayPanelOn {
+                            overlayPanel.applyFlip(
+                                settings.flipMode)
+                        }
+                        statusText = "畫面方向："
+                            + settings.flipMode.label
+                            + "。" + DisplayFlipMode.note
+                    }
+                    .help(DisplayFlipMode.note)
                 }
                 // 目前翻譯引擎＋切換入口（播放器附近，v0.1.5）：
                 // 不用進設定才知道現在用哪個引擎；切換即保存驗證。
@@ -598,6 +631,14 @@ struct VideoView: View {
             .frame(minWidth: 460)
 
             VStack(alignment: .leading, spacing: 8) {
+                Picker("右欄", selection: $rightTab) {
+                    Text("聊天／彈幕").tag(0)
+                    Text("留言").tag(1)
+                }
+                .pickerStyle(.segmented).labelsHidden()
+                if rightTab == 1 {
+                    CommentsView(vm: comments)
+                } else {
                 HStack {
                     Text("聊天／彈幕翻譯").font(.headline)
                     Spacer()
@@ -687,17 +728,48 @@ struct VideoView: View {
                             NSPasteboard.general.clearContents()
                             NSPasteboard.general.setString(
                                 draftResult, forType: .string)
+                            sendResult = "已複製譯文，可貼到"
+                                + "官方聊天室（免登入）。"
                         }
                     }
                 }
+                // 登入發言入口（v0.1.6 盤點修正：先前送出
+                // 函式存在但介面無入口、精靈無入口）。
+                HStack(spacing: 8) {
+                    Button("登入發言送出") { sendDraft() }
+                    Button("複製並開啟官方頁面") {
+                        copyAndOpenOfficial()
+                    }
+                    Button("設定登入發言") {
+                        showLoginWizard =
+                            platformLabel == "Twitch"
+                            ? "twitch" : "google"
+                    }
+                }
+                Text(loginSendHint).font(.caption)
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false,
+                               vertical: true)
+                if !sendResult.isEmpty {
+                    Text(sendResult).font(.footnote)
+                        .fixedSize(horizontal: false,
+                                   vertical: true)
+                }
                 if !draftResult.isEmpty {
                     Text(draftResult).textSelection(.enabled)
+                }
                 }
             }
             .padding(14)
             .frame(minWidth: 300, maxWidth: 400)
         }
         .onAppear {
+            flipApplied = true
+            overlayPanel.onFlip = {
+                settings.cycleFlipMode()
+                flipApplied = true
+                overlayPanel.applyFlip(settings.flipMode)
+            }
             bridge.onLoginRedirect = {
                 biliBlocked = true
                 statusText = BilibiliCore.loginRedirectPrompt
@@ -714,8 +786,10 @@ struct VideoView: View {
                     guard seq == subtitleSeq else { return }
                     subtitleLine = out ?? line
                     if overlayPanelOn {
-                        overlayPanel.show(original: subtitleOriginal,
-                                          translated: subtitleLine)
+                        overlayPanel.show(
+                            original: subtitleOriginal,
+                            translated: subtitleLine,
+                            flip: effectiveFlip)
                     }
                 }
             }
@@ -723,8 +797,19 @@ struct VideoView: View {
         .task { await playerTimeLoop() }
         .onDisappear {
             chat.stop()
+            comments.stop()
             overlayPanel.hide()
             overlayPanelOn = false
+            flipApplied = false  // 退出還原，方向仍記住
+        }
+        .sheet(item: Binding(
+            get: { showLoginWizard.map {
+                LoginWizardItem(id: $0) } },
+            set: { showLoginWizard = $0?.id })) { item in
+            LoginWizardView(platform: item.id)
+                .environmentObject(settings)
+                .environmentObject(auth)
+                .frame(width: 560, height: 640)
         }
     }
 
@@ -764,6 +849,13 @@ struct VideoView: View {
         biliEpId = ep.epId
         biliBvid = ep.bvid.isEmpty ? nil : ep.bvid
         biliAid = ep.aid > 0 ? ep.aid : nil
+        if let aid = biliAid {
+            comments.startBilibili(aid: aid)
+        } else {
+            comments.startNotApplicable(
+                "此集查不到 aid，留言暫時讀不到；播放與"
+                + "字幕不受影響。")
+        }
         biliCid = ep.cid > 0 ? ep.cid : nil
         biliPage = 1
         biliTitle = ep.title
@@ -793,6 +885,107 @@ struct VideoView: View {
         }
     }
 
+    private struct LoginWizardItem: Identifiable {
+        var id: String
+    }
+    private var loginSendHint: String {
+        switch platformLabel {
+        case "YouTube":
+            return ChatAuthCore.loginEntryState(
+                platform: "google",
+                clientId: settings.googleClientId,
+                loggedIn: auth.isLoggedIn("google")).nextStep
+        case "Twitch":
+            return ChatAuthCore.loginEntryState(
+                platform: "twitch",
+                clientId: settings.twitchClientId,
+                loggedIn: auth.isLoggedIn("twitch")).nextStep
+        case "Bilibili":
+            return "Bilibili 登入發言未實作（官方 OAuth 非"
+                + "主站登入）：請用「複製並開啟官方頁面」"
+                + "到官方頁面發言，不假裝可登入。"
+        default:
+            return "載入 YouTube／Twitch 直播後可登入發言；"
+                + "未設定 Client ID 時按「設定登入發言」"
+                + "逐步引導，或免登入複製貼上。"
+        }
+    }
+    private func sendDraft() {
+        let text = draftResult.isEmpty ? draftText : draftResult
+        guard !text.trimmingCharacters(
+            in: .whitespaces).isEmpty else {
+            sendResult = "先輸入並翻譯草稿，再按登入發言送出。"
+            return
+        }
+        switch platformLabel {
+        case "YouTube":
+            guard let id = loadedYtId else {
+                sendResult = "尚未載入 YouTube 直播，無法送出。"
+                return
+            }
+            if let problem = ChatAuthCore.clientIdProblem(
+                platform: "google",
+                clientId: settings.googleClientId) {
+                sendResult = problem
+                showLoginWizard = "google"
+                return
+            }
+            sendResult = "送出中（YouTube）…"
+            Task {
+                sendResult = await auth.sendYouTube(
+                    videoId: id, text: text)
+            }
+        case "Twitch":
+            guard let channel = loadedTwitchChannel else {
+                sendResult = "尚未載入 Twitch 直播，無法送出。"
+                return
+            }
+            if let problem = ChatAuthCore.clientIdProblem(
+                platform: "twitch",
+                clientId: settings.twitchClientId) {
+                sendResult = problem
+                showLoginWizard = "twitch"
+                return
+            }
+            sendResult = "送出中（Twitch）…"
+            Task {
+                sendResult = await auth.sendTwitch(
+                    channel: channel, text: text)
+            }
+        case "Bilibili":
+            sendResult = "Bilibili 登入發言未實作：已複製"
+                + "譯文，請到官方頁面貼上發言。"
+            copyAndOpenOfficial()
+        default:
+            sendResult = "先載入 YouTube／Twitch 直播，"
+                + "或按「設定登入發言」先完成引導。"
+            showLoginWizard = "google"
+        }
+    }
+    private func copyAndOpenOfficial() {
+        let text = draftResult.isEmpty ? draftText : draftResult
+        if !text.isEmpty {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+        }
+        let urlString: String?
+        if let id = loadedYtId {
+            urlString = "https://www.youtube.com/watch?v=\(id)"
+        } else if let channel = loadedTwitchChannel {
+            urlString = "https://www.twitch.tv/\(channel)"
+        } else {
+            urlString = biliOpenURL
+        }
+        if let urlString, let url = URL(string: urlString) {
+            NSWorkspace.shared.open(url)
+            sendResult = "已複製譯文並開啟官方頁面，貼到"
+                + "聊天室即可（免登入）。"
+        } else {
+            sendResult = "已複製譯文；先載入影片後再開啟"
+                + "官方頁面貼上。"
+        }
+    }
+
     private func translateDraft() {
         let tones: [BilibiliCore.DraftTone] = [.polite, .casual, .fan]
         let tone = tones[min(max(draftToneIdx, 0), 2)]
@@ -818,6 +1011,8 @@ struct VideoView: View {
         if let id = LiveChatCore.youtubeId(text) {
             platformLabel = "YouTube"
             loadedYtId = id
+            loadedTwitchChannel = nil
+            comments.startYouTube(videoId: id)
             biliBlocked = false; biliPages = []; biliEpisodes = []
             biliTitle = ""
             embed = embedHTML(youtubeId: id, twitchChannel: nil)
@@ -828,6 +1023,11 @@ struct VideoView: View {
         if let channel = LiveChatCore.twitchChannel(text) {
             platformLabel = "Twitch"
             loadedYtId = nil
+            loadedTwitchChannel = channel
+            comments.startNotApplicable(
+                "Twitch 不適用影片留言：直播聊天在「聊天／"
+                + "彈幕」分頁；VOD 留言官方未提供公開讀取，"
+                + "App 不假造。")
             biliBlocked = false; biliPages = []; biliEpisodes = []
             biliTitle = ""
             embed = embedHTML(youtubeId: nil, twitchChannel: channel)
@@ -841,6 +1041,7 @@ struct VideoView: View {
     private func loadBilibili(_ link: BiliLink) {
         platformLabel = "Bilibili"
         loadedYtId = nil
+        loadedTwitchChannel = nil
         biliBlocked = false; biliPages = []; biliEpisodes = []
         biliBvid = nil; biliAid = nil; biliCid = nil
         biliPage = 1; biliEpId = nil; biliTitle = ""
@@ -849,6 +1050,10 @@ struct VideoView: View {
         biliOpenURL = link.isLive ? nil : link.canonicalURL
         switch link {
         case .live(let roomId):
+            comments.startNotApplicable(
+                "Bilibili 直播不適用影片留言：彈幕在「聊天／"
+                + "彈幕」分頁與播放器內；影片留言載入一般"
+                + "影片後顯示。")
             embed = embedHTML(youtubeId: nil, twitchChannel: nil,
                               biliSrc: BilibiliCore.liveEmbedURL(roomId: roomId))
             statusText = "已載入 Bilibili 官方直播嵌入；彈幕唯讀連接中…"
@@ -874,6 +1079,13 @@ struct VideoView: View {
                     biliCid = verdict.selectedCid
                     biliPage = verdict.selectedPage
                     biliBlocked = !verdict.canEmbed
+                    if let aid = biliAid {
+                        comments.startBilibili(aid: aid)
+                    } else {
+                        comments.startNotApplicable(
+                            "查不到此影片 aid，留言暫時讀不到；"
+                            + "播放與字幕不受影響。")
+                    }
                     if verdict.canEmbed {
                         embed = embedHTML(
                             youtubeId: nil, twitchChannel: nil,
@@ -899,6 +1111,10 @@ struct VideoView: View {
                     }
                 } catch {
                     guard token == biliLoadToken else { return }
+                    if let aid {
+                        biliAid = aid
+                        comments.startBilibili(aid: aid)
+                    }
                     embed = embedHTML(
                         youtubeId: nil, twitchChannel: nil,
                         biliSrc: BilibiliCore.embedURL(
@@ -993,15 +1209,38 @@ struct VideoView: View {
 final class SubtitleOverlayPanel {
     private var panel: NSPanel?
     private let label = NSTextField(wrappingLabelWithString: "")
+    private let flipButton = NSButton(
+        title: "翻面：正常", target: nil, action: nil)
+    var onFlip: (() -> Void)?
+    private var flipMode: DisplayFlipMode = .normal
 
-    func show(original: String, translated: String) {
+    func applyFlip(_ mode: DisplayFlipMode) {
+        flipMode = mode
+        flipButton.title = "翻面：" + mode.label
+        label.wantsLayer = true
+        guard let layer = label.layer else { return }
+        layer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+        switch mode {
+        case .normal:
+            layer.transform = CATransform3DIdentity
+        case .rotate180:
+            layer.transform = CATransform3DMakeRotation(
+                .pi, 0, 0, 1)
+        case .mirrorHorizontal:
+            layer.transform = CATransform3DMakeScale(-1, 1, 1)
+        }
+    }
+    @objc private func flipTapped() { onFlip?() }
+
+    func show(original: String, translated: String,
+              flip: DisplayFlipMode = .normal) {
         let text = [original, translated]
             .filter { !$0.isEmpty }.joined(separator: "\n")
         label.stringValue = text.isEmpty
             ? "（等待字幕…系統音訊字幕啟動後顯示在這裡）" : text
         if panel == nil {
             let p = NSPanel(
-                contentRect: NSRect(x: 0, y: 0, width: 640, height: 96),
+                contentRect: NSRect(x: 0, y: 0, width: 640, height: 124),
                 styleMask: [.titled, .closable, .resizable,
                             .nonactivatingPanel],
                 backing: .buffered, defer: false)
@@ -1021,6 +1260,14 @@ final class SubtitleOverlayPanel {
                 NSColor.black.withAlphaComponent(0.72).cgColor
             label.translatesAutoresizingMaskIntoConstraints = false
             bg.addSubview(label)
+            // 翻面按鈕（v0.1.6）：只翻字幕文字、按鈕保持
+            // 可讀可按；方向與播放器共用同一設定並記住。
+            flipButton.target = self
+            flipButton.action = #selector(flipTapped)
+            flipButton.bezelStyle = .rounded
+            flipButton.translatesAutoresizingMaskIntoConstraints
+                = false
+            bg.addSubview(flipButton)
             NSLayoutConstraint.activate([
                 label.leadingAnchor.constraint(
                     equalTo: bg.leadingAnchor, constant: 14),
@@ -1028,8 +1275,12 @@ final class SubtitleOverlayPanel {
                     equalTo: bg.trailingAnchor, constant: -14),
                 label.topAnchor.constraint(
                     equalTo: bg.topAnchor, constant: 10),
-                label.bottomAnchor.constraint(
-                    equalTo: bg.bottomAnchor, constant: -10),
+                flipButton.topAnchor.constraint(
+                    equalTo: label.bottomAnchor, constant: 6),
+                flipButton.trailingAnchor.constraint(
+                    equalTo: bg.trailingAnchor, constant: -10),
+                flipButton.bottomAnchor.constraint(
+                    equalTo: bg.bottomAnchor, constant: -8),
             ])
             p.contentView = bg
             if let screen = NSScreen.main {
@@ -1039,10 +1290,16 @@ final class SubtitleOverlayPanel {
             }
             panel = p
         }
+        applyFlip(flip)
         panel?.orderFrontRegardless()
     }
 
-    func hide() { panel?.orderOut(nil) }
+    func hide() {
+        // 退出還原：關閉浮動視窗時字幕方向回正常，
+        // 記住的方向下次開啟自動套用。
+        applyFlip(.normal)
+        panel?.orderOut(nil)
+    }
 }
 
 // ---------- 搜尋（YouTube／Twitch／Bilibili） ----------
@@ -1538,6 +1795,7 @@ struct SettingsView: View {
         Form {
             Section("① 語音轉文字（辨識）") {
                 BoundaryNote(text: PipelineCopy.recognitionStep)
+                SelfTestView()
                 BoundaryNote(text: PipelineCopy.ocrNote)
                 BoundaryNote(text: PipelineCopy.textOnlyPathsNote)
             }
@@ -1671,68 +1929,12 @@ struct SettingsView: View {
                     .lineLimit(3...6)
             }
             Section("搜尋與登入發言（自建 Client ID，不內建共用）") {
-                TextField("Google Client ID", text: $settings.googleClientId)
-                TextField("Twitch Client ID", text: $settings.twitchClientId)
                 SecureField("YouTube Data API 金鑰（選填，Keychain）",
                             text: $settings.ytApiKey)
-                HStack {
-                    Button("Google 登入") {
-                        Task {
-                            do {
-                                try await auth.googleLogin()
-                            } catch {
-                                // 先前錯誤被 try? 吞掉，按了沒反應
-                                // 也看不到原因；改如實顯示下一步。
-                                auth.statusText = "Google 登入失敗："
-                                    + ((error as? LocalizedError)?
-                                        .errorDescription
-                                       ?? error.localizedDescription)
-                            }
-                        }
-                    }
-                    Button("Twitch 登入") {
-                        Task {
-                            do {
-                                try await auth.twitchLogin { code, uri in
-                                    // 先前代碼被空 closure 吞掉，
-                                    // 使用者根本看不到要輸入的代碼。
-                                    auth.statusText =
-                                        "Twitch 登入代碼：\(code)"
-                                        + "（已開啟 \(uri)，輸入代碼"
-                                        + "授權後自動完成）"
-                                    if let url = URL(string: uri) {
-                                        NSWorkspace.shared.open(url)
-                                    }
-                                }
-                            } catch {
-                                auth.statusText = "Twitch 登入失敗："
-                                    + ((error as? LocalizedError)?
-                                        .errorDescription
-                                       ?? error.localizedDescription)
-                            }
-                        }
-                    }
-                    Button("測試連線（Google）") {
-                        Task {
-                            let r = await auth.testConnection("google")
-                            auth.statusText = r.message
-                        }
-                    }
-                    Button("測試連線（Twitch）") {
-                        Task {
-                            let r = await auth.testConnection("twitch")
-                            auth.statusText = r.message
-                        }
-                    }
-                }
-                Text(auth.statusText).font(.footnote)
-                    .foregroundColor(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                BoundaryNote(text: ChatAuthCore.googleClientTypeNote)
-                BoundaryNote(text: "登入只用於發言與 Twitch 官方搜尋；配額與身分記在你自己的專案／帳號。讀聊天不用登入，免登入複製貼上發言也可用。Bilibili 登入不實作：官方 OAuth 非主站登入，不能解鎖字幕／會員。")
+                LoginSectionView()
             }
             Section("關於") {
-                Text("愛翻譯（AI 翻譯）macOS v0.1.5（雲端翻譯設定一致性修正：B站 AI 翻譯卡片啟用/停用＋目前引擎顯示、範本套用讀回驗證失敗明示、瀏覽器身分標頭與 412 白話退回、全中文 prompt＋簡體/粵語把關與台灣用語後處理、供應商範本、模型清單與連線分項測試、影片頁引擎列與切換、版號可見。沿用 v0.1.4 問題盤點修正：聊天重播跟隨接上播放進度＋模式切換、番劇選集／分 P 選單、字幕浮動視窗全螢幕疊加、Bilibili 登入導向攔截＋提示卡、Google 用戶端類型說明與登入錯誤／Twitch 代碼顯示、翻譯延遲診斷與譯文快取、系統音訊狀態恢復與辨識分段重啟。沿用 v0.1.3 修正 Bilibili 播放錯誤與幻覺字幕：播放前查狀態、禁止轉載／刪除等明示＋「在 Bilibili 開啟」備援、不載錯誤頁；無聲不送辨識、低信心幻覺丟棄。沿用 v0.1.2 修正雲端翻譯下載提示）")
+                Text("愛翻譯（AI 翻譯）macOS v0.1.6（一鍵本地模型自我測試：已知答案日文＋中文測試音本機合成、Apple Speech 實際引擎明示、辨識對照預期、目前翻譯引擎翻繁中、逐步狀態耗時與明確判定、未設定翻譯不誤判、可取消不需麥克風；全螢幕翻面：播放器與字幕浮動視窗翻面按鈕、內容區 180°／左右鏡像等效切換、字幕跟著翻不重載、記住方向退出還原；影片留言：YouTube／Bilibili 留言讀取＋翻譯、作者時間按讚置頂、原文譯文切換、熱門最新、載入更多、回覆串展開、批次快取去重、無後端只顯示原文、Twitch 明示不適用；登入入口盤點修正：逐步引導精靈入口、未填 Client ID 按登入白話說明並開引導、登入狀態與登出、取消與忙碌狀態、聊天登入發言送出與複製開啟官方頁面、Bilibili 未實作明示＋官方開啟。沿用 v0.1.5 雲端翻譯設定一致性修正：B站 AI 翻譯卡片啟用/停用＋目前引擎顯示、範本套用讀回驗證失敗明示、瀏覽器身分標頭與 412 白話退回、全中文 prompt＋簡體/粵語把關與台灣用語後處理、供應商範本、模型清單與連線分項測試、影片頁引擎列與切換、版號可見。沿用 v0.1.4 問題盤點修正：聊天重播跟隨接上播放進度＋模式切換、番劇選集／分 P 選單、字幕浮動視窗全螢幕疊加、Bilibili 登入導向攔截＋提示卡、Google 用戶端類型說明與登入錯誤／Twitch 代碼顯示、翻譯延遲診斷與譯文快取、系統音訊狀態恢復與辨識分段重啟。沿用 v0.1.3 修正 Bilibili 播放錯誤與幻覺字幕：播放前查狀態、禁止轉載／刪除等明示＋「在 Bilibili 開啟」備援、不載錯誤頁；無聲不送辨識、低信心幻覺丟棄。沿用 v0.1.2 修正雲端翻譯下載提示）")
                 BoundaryNote(text: "macOS 版不能直接連 Muse。系統音訊字幕需螢幕錄製權限；ad-hoc 簽章未公證，更新後權限可能需重新授權。金鑰只存 Keychain、遮罩顯示、不進匯出。")
             }
         }

@@ -31,7 +31,13 @@ public final class SystemAudioRecognizer: NSObject, ObservableObject {
     private var lastFinal: String = ""
     private var taskStartedAt = Date.distantPast
 
+    private var activityRegistered = false
     public func start(localeCode: String) async {
+        if RecognitionActivity.isActive && !activityRegistered {
+            statusText = "已有辨識進行中（麥克風或本地模型"
+                + "自我測試），請先停止再啟動系統音訊字幕。"
+            return
+        }
         stop()
         self.localeCode = localeCode
         transcript = ""
@@ -78,6 +84,10 @@ public final class SystemAudioRecognizer: NSObject, ObservableObject {
             self.stream = stream
             beginRecognition()
             isRunning = true
+            if !activityRegistered {
+                activityRegistered = true
+                RecognitionActivity.begin()
+            }
             tickTask?.cancel()
             tickTask = Task { @MainActor [weak self] in
                 while let self = self, self.isRunning {
@@ -117,6 +127,10 @@ public final class SystemAudioRecognizer: NSObject, ObservableObject {
         request = nil
         task = nil
         isRunning = false
+        if activityRegistered {
+            activityRegistered = false
+            RecognitionActivity.end()
+        }
         if statusText.hasPrefix("系統音訊字幕擷取中") {
             statusText = "系統音訊字幕已停止"
         }
@@ -178,6 +192,10 @@ extension SystemAudioRecognizer: SCStreamDelegate {
                                    didStopWithError error: Error) {
         Task { @MainActor in
             self.isRunning = false
+            if self.activityRegistered {
+                self.activityRegistered = false
+                RecognitionActivity.end()
+            }
             self.statusText = "系統音訊擷取已中斷：\(error.localizedDescription)"
         }
     }

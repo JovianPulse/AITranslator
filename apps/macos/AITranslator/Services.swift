@@ -87,6 +87,17 @@ func maskedSecret(_ value: String) -> String {
     return "已設定（••••" + String(value.suffix(4)) + "）"
 }
 
+// ---------- 辨識活動互斥（v0.1.6 自我測試） ----------
+// 系統音訊／麥克風辨識與一鍵自我測試共用同一引擎資源，
+// 同時跑會互相干擾；以計數登記，任一方進行中另一方拒絕
+// 啟動並白話說明，不靜默衝突。
+public enum RecognitionActivity {
+    private static var count = 0
+    public static var isActive: Bool { count > 0 }
+    public static func begin() { count += 1 }
+    public static func end() { count = max(0, count - 1) }
+}
+
 // ---------- 設定 ----------
 public enum BackendType: String, CaseIterable {
     case none
@@ -813,6 +824,18 @@ public final class SettingsStore: ObservableObject {
         didSet { UserDefaults.standard.set(translationGlossary,
                                            forKey: "translationGlossary") }
     }
+    // 畫面翻面方向（v0.1.6）：0 正常／1 180°／2 左右鏡像，
+    // 記住偏好；離開影片頁畫面還原、下次自動套用。
+    @Published public var displayFlipMode: Int {
+        didSet { UserDefaults.standard.set(displayFlipMode,
+                                           forKey: "displayFlipMode") }
+    }
+    public var flipMode: DisplayFlipMode {
+        DisplayFlipMode(rawValue: displayFlipMode) ?? .normal
+    }
+    public func cycleFlipMode() {
+        displayFlipMode = flipMode.next.rawValue
+    }
 
     public init() {
         let d = UserDefaults.standard
@@ -850,6 +873,7 @@ public final class SettingsStore: ObservableObject {
         biliSearchTypeIdx = d.object(forKey: "biliSearchTypeIdx") as? Int ?? 0
         translationGlossary = d.string(forKey: "translationGlossary") ?? ""
         refineEnabled = d.object(forKey: "refineEnabled") as? Bool ?? true
+        displayFlipMode = d.object(forKey: "displayFlipMode") as? Int ?? 0
     }
 
     // 字幕開關標籤（與 Android/Windows/空間版一致）
@@ -1530,6 +1554,7 @@ public final class SpeechRecognizer: ObservableObject {
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
     private var recognizer: SFSpeechRecognizer?
+    private var activityRegistered = false
 
     public func requestPermissions(completion: @escaping (Bool) -> Void) {
         SFSpeechRecognizer.requestAuthorization { status in
@@ -1550,6 +1575,11 @@ public final class SpeechRecognizer: ObservableObject {
     }
 
     public func start(localeCode: String) {
+        if RecognitionActivity.isActive && !activityRegistered {
+            errorMessage = "已有辨識進行中（系統音訊字幕或"
+                + "本地模型自我測試），請先停止再開始麥克風辨識。"
+            return
+        }
         stop()
         errorMessage = nil
         transcript = ""
@@ -1611,6 +1641,10 @@ public final class SpeechRecognizer: ObservableObject {
             audioEngine.prepare()
             try audioEngine.start()
             isRecording = true
+            if !activityRegistered {
+                activityRegistered = true
+                RecognitionActivity.begin()
+            }
             segmentTimer?.invalidate()
             segmentTimer = Timer.scheduledTimer(
                 withTimeInterval: 0.25, repeats: true) { [weak self] _ in
@@ -1669,6 +1703,10 @@ public final class SpeechRecognizer: ObservableObject {
         request = nil
         task = nil
         isRecording = false
+        if activityRegistered {
+            activityRegistered = false
+            RecognitionActivity.end()
+        }
         #if os(iOS)
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         #endif
@@ -2495,6 +2533,10 @@ public struct SearchService {
 @MainActor
 public final class ChatAuthService: ObservableObject {
     @Published public var statusText: String = ""
+    // 登入進行中平台（google／twitch），介面顯示忙碌與取消，
+    // 避免連按產生多個授權流程看起來像沒反應。
+    @Published public var busyPlatform: String?
+    private var loginCancelled = false
 
     private let settings: SettingsStore
     private var authSession: ASWebAuthenticationSession?
@@ -2521,6 +2563,12 @@ public final class ChatAuthService: ObservableObject {
         let valid = exp > Date().timeIntervalSince1970 * 1000
         return "已登入（token \(ChatAuthCore.mask(access))，"
             + (valid ? "有效中" : "已過期將自動刷新") + "）"
+    }
+
+    public func cancelLogin() {
+        loginCancelled = true
+        authSession?.cancel()
+        statusText = "已取消登入（未保存任何 token）。"
     }
 
     public func logout(_ platform: String) {
@@ -2583,12 +2631,26 @@ public final class ChatAuthService: ObservableObject {
 
     // ---------- Google 登入 ----------
     public func googleLogin() async throws {
+        if busyPlatform != nil {
+            throw TranslationError.network(
+                "已有登入進行中，請先完成或按取消登入。")
+        }
         let clientId = settings.googleClientId
             .trimmingCharacters(in: .whitespaces)
-        guard let scheme = ChatAuthCore.reversedClientScheme(clientId) else {
-            throw TranslationError.network(
-                "Google Client ID 格式不對：iOS 類型用戶端的 ID 以 .apps.googleusercontent.com 結尾。下一步：照逐步引導建立「iOS」類型用戶端（Bundle ID 填 \(ChatAuthCore.bundleId)）後再登入。")
+        if let problem = ChatAuthCore.clientIdProblem(
+            platform: "google", clientId: clientId) {
+            statusText = problem
+            throw TranslationError.network(problem)
         }
+        guard let scheme = ChatAuthCore.reversedClientScheme(
+            clientId) else {
+            throw TranslationError.network(
+                "Google Client ID 格式不對。")
+        }
+        busyPlatform = "google"
+        loginCancelled = false
+        statusText = "正在開啟 Google 系統授權頁…"
+        defer { busyPlatform = nil }
         let verifier = Self.randomBase64URL(bytes: 48)
         let state = Self.randomBase64URL(bytes: 16)
         let challenge = Self.codeChallenge(verifier)
@@ -2598,22 +2660,32 @@ public final class ChatAuthService: ObservableObject {
             throw TranslationError.badURL
         }
         let callbackURL: URL = try await withCheckedThrowingContinuation { cont in
+            var resumed = false
+            func resumeOnce(_ result: Result<URL, Error>) {
+                if resumed { return }
+                resumed = true
+                cont.resume(with: result)
+            }
             let session = ASWebAuthenticationSession(
                 url: url, callbackURLScheme: scheme) { cbURL, error in
                 if let cbURL = cbURL {
-                    cont.resume(returning: cbURL)
+                    resumeOnce(.success(cbURL))
                 } else {
-                    cont.resume(throwing: TranslationError.network(
-                        "授權被取消或失敗（\(error?.localizedDescription ?? "無回應")）。下一步：確認 Client ID 類型為「iOS」、同意畫面已加測試使用者，再重新登入。"))
+                    resumeOnce(.failure(TranslationError.network(
+                        "授權被取消或失敗（\(error?.localizedDescription ?? "無回應")）。下一步：確認 Client ID 類型為「iOS」、同意畫面已加測試使用者，再重新登入。")))
                 }
             }
             session.presentationContextProvider = presentationProvider
             session.prefersEphemeralWebBrowserSession = false
             authSession = session
             if !session.start() {
-                cont.resume(throwing: TranslationError.network(
-                    "無法開啟系統授權頁。下一步：重新按登入再試一次。"))
+                resumeOnce(.failure(TranslationError.network(
+                    "無法開啟系統授權頁（可能沒有可用的視窗）。"
+                    + "下一步：把主視窗移到前景後重新按登入。")))
             }
+        }
+        if loginCancelled {
+            throw TranslationError.network("已取消登入。")
         }
         let parsed = ChatAuthCore.parseCallback(callbackURL)
         guard parsed.error.isEmpty, !parsed.code.isEmpty,
@@ -2659,11 +2731,21 @@ public final class ChatAuthService: ObservableObject {
     // ---------- Twitch 登入（device code） ----------
     // onCode(userCode, verificationURI)：顯示代碼並開啟啟用頁。
     public func twitchLogin(onCode: (String, String) -> Void) async throws {
+        if busyPlatform != nil {
+            throw TranslationError.network(
+                "已有登入進行中，請先完成或按取消登入。")
+        }
         let clientId = settings.twitchClientId
             .trimmingCharacters(in: .whitespaces)
-        if clientId.isEmpty {
-            throw TranslationError.network("尚未設定 Twitch Client ID，請照逐步引導設定。")
+        if let problem = ChatAuthCore.clientIdProblem(
+            platform: "twitch", clientId: clientId) {
+            statusText = problem
+            throw TranslationError.network(problem)
         }
+        busyPlatform = "twitch"
+        loginCancelled = false
+        statusText = "正在向 Twitch 取得裝置代碼…"
+        defer { busyPlatform = nil }
         let r = try await ChatHTTP.request(
             "https://id.twitch.tv/oauth2/device", method: "POST",
             formBody: ChatAuthCore.twitchDeviceBody(clientId: clientId))
@@ -2681,6 +2763,9 @@ public final class ChatAuthService: ObservableObject {
             (d["expires_in"] as? NSNumber)?.doubleValue ?? 1800)
         onCode(userCode, verify)
         while Date() < deadline {
+            if loginCancelled {
+                throw TranslationError.network("已取消登入。")
+            }
             try await Task.sleep(nanoseconds: UInt64(interval) * 1_000_000_000)
             let tr = try await ChatHTTP.request(
                 "https://id.twitch.tv/oauth2/token", method: "POST",
@@ -2832,6 +2917,10 @@ final class AuthPresentationProvider: NSObject,
     ASWebAuthenticationPresentationContextProviding {
     func presentationAnchor(for session: ASWebAuthenticationSession)
         -> ASPresentationAnchor {
-        return NSApp.keyWindow ?? NSApp.windows.first ?? ASPresentationAnchor()
+        // 設定視窗／主視窗任一可見視窗；全無時回空 anchor
+        // 會讓 start() 失敗，呼叫端已白話提示移主視窗前景。
+        return NSApp.keyWindow ?? NSApp.mainWindow
+            ?? NSApp.windows.first { $0.isVisible }
+            ?? ASPresentationAnchor()
     }
 }

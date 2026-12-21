@@ -646,6 +646,79 @@ public enum ChatAuthCore {
         + "填到本版會登入失敗）。"
     }
 
+    // ---------- 登入入口狀態（v0.1.6 盤點：無死按鈕） ----------
+    // 每個登入按鈕按下必須有可見結果；此純邏輯決定介面
+    // 顯示的下一步文案，iOS／macOS 鏡像共用。
+    public struct LoginEntryState: Equatable {
+        public var configured: Bool
+        public var loggedIn: Bool
+        public var nextStep: String
+    }
+    public static func clientIdProblem(platform: String,
+                                       clientId: String)
+        -> String? {
+        let id = clientId.trimmingCharacters(
+            in: .whitespacesAndNewlines)
+        if platform == "google" {
+            if id.isEmpty {
+                return "尚未設定 Google Client ID，所以還不能"
+                    + "登入（不是按鈕壞掉）。下一步：照逐步"
+                    + "引導建立「iOS」類型用戶端（Bundle ID "
+                    + "填 \(bundleId)），把 Client ID 貼回來"
+                    + "再登入；不想設定可用免登入複製貼上發言。"
+            }
+            if reversedClientScheme(id) == nil {
+                return "Google Client ID 格式不對：iOS 類型"
+                    + "用戶端的 ID 以 .apps.googleusercontent.com"
+                    + " 結尾。下一步：確認建立時選「iOS」類型"
+                    + "（不要選桌面應用程式）、Bundle ID 填 "
+                    + "\(bundleId)，重新複製 Client ID 貼回來。"
+            }
+            return nil
+        }
+        if id.isEmpty {
+            return "尚未設定 Twitch Client ID，所以還不能登入"
+                + "（不是按鈕壞掉）。下一步：照逐步引導在 "
+                + "Twitch 開發者主控台註冊應用程式，把 "
+                + "Client ID 貼回來再登入；不想設定可用免"
+                + "登入複製貼上發言、搜尋走公開目錄。"
+        }
+        if id.count < 10 || id.contains(" ") {
+            return "Twitch Client ID 看起來不完整。下一步："
+                + "回開發者主控台複製完整的「用戶端 ID」"
+                + "（不需要 Client Secret）再貼回來。"
+        }
+        return nil
+    }
+    public static func loginEntryState(platform: String,
+                                       clientId: String,
+                                       loggedIn: Bool)
+        -> LoginEntryState {
+        let problem = clientIdProblem(
+            platform: platform, clientId: clientId)
+        if let problem {
+            return LoginEntryState(
+                configured: false, loggedIn: false,
+                nextStep: problem)
+        }
+        if loggedIn {
+            return LoginEntryState(
+                configured: true, loggedIn: true,
+                nextStep: "已登入：可直接發言"
+                    + (platform == "twitch"
+                       ? "，搜尋走官方完整搜尋" : "")
+                    + "；可測試連線或登出（清除本機 token）。")
+        }
+        return LoginEntryState(
+            configured: true, loggedIn: false,
+            nextStep: platform == "google"
+                ? "Client ID 已設定，按「Google 登入」開啟"
+                    + "系統授權頁（iOS 類型用戶端，macOS "
+                    + "尚未真機驗證）。"
+                : "Client ID 已設定，按「Twitch 登入」取得"
+                    + "裝置代碼並開啟啟用頁。")
+    }
+
     public static func wizardSteps(platform: String) -> [WizardStep] {
         if platform == "google" {
             return [
