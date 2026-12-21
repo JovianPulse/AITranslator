@@ -121,6 +121,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -3034,10 +3035,10 @@ public class MainActivity extends Activity {
         stylePrimary(selfTestBtn);
         selfTestBtn.setMinHeight(dp(56));
         selfTestBtn.setOnClickListener(v -> startSelfTest());
-        LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams selfTestLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        stLp.topMargin = dp(8); selfTestBtn.setLayoutParams(stLp);
+        selfTestLp.topMargin = dp(8); selfTestBtn.setLayoutParams(selfTestLp);
         root.addView(selfTestBtn); speechModelViews.add(selfTestBtn);
         selfTestCancelBtn = btn("取消自我測試");
         selfTestCancelBtn.setVisibility(View.GONE);
