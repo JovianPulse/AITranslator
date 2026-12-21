@@ -289,6 +289,11 @@ public final class BilibiliService {
         req.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
         req.setValue(referer, forHTTPHeaderField: "Referer")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
+        // QR 登入 session 只送 bilibili.com（官方 CC／AI
+        // 字幕等需登入資訊）；未登入不附 Cookie。
+        if let cookie = BiliSessionStore.cookieHeader(for: url) {
+            req.setValue(cookie, forHTTPHeaderField: "Cookie")
+        }
         let data: Data
         let response: URLResponse
         do {

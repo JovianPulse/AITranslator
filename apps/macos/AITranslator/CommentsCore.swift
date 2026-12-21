@@ -732,6 +732,10 @@ public final class CommentsService {
         if let referer {
             req.setValue(referer, forHTTPHeaderField: "Referer")
         }
+        // Bilibili 留言：QR 登入 session 只送 bilibili.com
+        if let cookie = BiliSessionStore.cookieHeader(for: url) {
+            req.setValue(cookie, forHTTPHeaderField: "Cookie")
+        }
         do {
             let (data, response) = try await session.data(for: req)
             let code = (response as? HTTPURLResponse)?

@@ -31,8 +31,14 @@
   發言區加登入發言送出／複製並開啟官方頁面。Google 用
   「iOS」類型用戶端＋Bundle ID com.ailivetranslate.mac
   （不要選桌面類型），macOS 尚未真機驗證、介面明示；
-  Twitch 裝置代碼登入；Bilibili 登入未實作明示原因＋
-  官方開啟備援，不假裝可登入。
+  Twitch 裝置代碼登入；Bilibili QR 掃碼登入（passport
+  generate 180 秒倒數／重新產生、手機 B站 App 掃 Mac
+  顯示的 QR、poll 86101 未掃／86090 已掃待確認／0 成功／
+  86038 過期白話、session 存 Keychain 不匯出不記錄、只送
+  bilibili.com、登出清除、過期引導重登；非官方文件端點
+  風險明示，會員／地區／付費只用帳號權限；用途官方
+  CC／AI 字幕、留言／彈幕發言預覽確認、帳號顯示／登出；
+  真帳號掃碼待實測）。
 ad-hoc 簽章、未公證，CI 通過後發 prerelease，未真機實測
 （使用者未確認有 Mac），首次開啟需右鍵「打開」。
 與 iOS 共享邏輯鏡像：留言解析／自我測試判定／翻面模式／

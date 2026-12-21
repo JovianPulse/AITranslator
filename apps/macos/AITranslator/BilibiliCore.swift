@@ -1204,12 +1204,14 @@ public enum BilibiliCore {
         #endif
     }
     public static var loginBoundaryNote: String {
-        "Bilibili 登入邊界：官方開放平台 OAuth 需合作審核，"
-        + "沒有給一般第三方 App 的公開登入；本 App 不實作主站 "
-        + "Cookie 登入、不要求你貼 SESSDATA、不讀播放器 Cookie。"
-        + "搜尋與公開資訊免登入；會員／付費／地區內容以官方播放器"
-        + "如實顯示為準，不繞過。官方 CC／AI 字幕軌匿名多半取得不到"
-        + "（需登入），此時請用" + systemAudioName + "。"
+        "Bilibili 登入：QR 掃碼登入（passport 非官方文件"
+        + "端點，官方開放平台 OAuth 需合作審核；端點可能"
+        + "變動／風控，失敗如實明示）。不要求你貼 "
+        + "SESSDATA、不讀播放器 Cookie；session 只存 "
+        + "Keychain、只送 bilibili.com、登出清除。用途："
+        + "官方 CC／AI 字幕取得、留言／彈幕發言預覽確認、"
+        + "帳號顯示。會員／地區／付費只用帳號本身權限，"
+        + "不繞過；搜尋與公開資訊免登入。"
     }
     // 播放器內若導向 Bilibili 登入頁（passport／login），App 攔下
     // 不在播放器裡開登入視窗（登入 session 也解鎖不了官方字幕軌，
@@ -1224,9 +1226,11 @@ public enum BilibiliCore {
         return path.contains("/login") || path.contains("signin")
     }
     public static var loginRedirectPrompt: String {
-        "播放器試圖開啟 Bilibili 登入頁，已攔下不在 App 內登入："
-        + "本 App 不做主站 Cookie 登入（登入也解鎖不了官方字幕軌）。"
-        + "下一步：按「在 Bilibili 開啟」到官方頁面確認會員／地區／"
-        + "付費狀態，或改用" + systemAudioName + "翻譯播放聲音。"
+        "播放器試圖開啟 Bilibili 登入頁，已攔下不在播放器內"
+        + "登入。下一步：到「設定 → Bilibili QR 掃碼登入」"
+        + "用手機 B站 App 掃碼（可用於官方 CC／AI 字幕），"
+        + "或按「在 Bilibili 開啟」到官方頁面確認會員／"
+        + "地區／付費狀態，或改用" + systemAudioName
+        + "翻譯播放聲音。"
     }
 }

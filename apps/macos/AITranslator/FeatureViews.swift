@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import CoreImage
 
 // 愛翻譯 macOS v0.1.6 介面：影片留言區、一鍵本地模型
 // 自我測試、登入入口盤點修正（精靈／狀態／登出／發言送出）。
@@ -246,18 +247,7 @@ struct LoginSectionView: View {
                      clientId: $settings.twitchClientId,
                      idLabel: "Twitch Client ID")
             Divider()
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Bilibili 登入：未實作").font(.headline)
-                Text(BilibiliCore.loginBoundaryNote)
-                    .font(.footnote).foregroundColor(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Button("在 Bilibili 官方頁面開啟（登入備援）") {
-                    if let url = URL(
-                        string: "https://www.bilibili.com/") {
-                        NSWorkspace.shared.open(url)
-                    }
-                }
-            }
+            BiliQRLoginView()
             if !auth.statusText.isEmpty {
                 Text(auth.statusText).font(.footnote)
                     .fixedSize(horizontal: false, vertical: true)
@@ -572,5 +562,89 @@ struct LoginWizardView: View {
                        ?? error.localizedDescription)
             }
         }
+    }
+}
+
+// ---------- Bilibili QR 掃碼登入 ----------
+struct BiliQRLoginView: View {
+    @StateObject private var qr = BiliQRLogin()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Bilibili QR 掃碼登入").font(.headline)
+                Spacer()
+                Text(qr.isLoggedIn
+                     ? "已登入（\(qr.accountLabel)）"
+                     : "未登入")
+                    .font(.caption).foregroundColor(.secondary)
+            }
+            Text("步驟：1. 按「QR 掃碼登入」產生 QR 碼；"
+                 + "2. 用手機 B站 App 掃描這台 Mac 顯示的 "
+                 + "QR 碼；3. 在手機按確認登入。QR 碼 180 "
+                 + "秒過期，可重新產生。")
+                .font(.footnote).foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if !qr.qrURL.isEmpty,
+               let image = Self.qrImage(qr.qrURL) {
+                Image(nsImage: image)
+                    .interpolation(.none)
+                    .resizable()
+                    .frame(width: 180, height: 180)
+                    .background(Color.white)
+                    .cornerRadius(8)
+            }
+            Text(qr.state.statusText).font(.footnote)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 8) {
+                if qr.isLoggedIn {
+                    Button("登出 Bilibili") { qr.logout() }
+                    Button("重新掃碼登入") { qr.start() }
+                        .disabled(qr.state.isBusy)
+                } else if qr.state.isBusy {
+                    Button("取消登入") { qr.cancel() }
+                } else {
+                    Button(qr.state == .expired
+                           ? "重新產生 QR 碼"
+                           : "QR 掃碼登入") { qr.start() }
+                        .buttonStyle(.borderedProminent)
+                }
+                Button("在 Bilibili 官方頁面開啟") {
+                    if let url = URL(
+                        string: "https://www.bilibili.com/") {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+            }
+            if qr.isLoggedIn {
+                Text("發言預覽確認：將以「\(qr.accountLabel)」"
+                     + "身分預覽留言／彈幕草稿；實際送出前"
+                     + "仍需你確認，App 不自動送出。")
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false,
+                               vertical: true)
+            }
+            Text(BilibiliCore.loginBoundaryNote)
+                .font(.footnote).foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .onAppear { qr.refreshAccountState() }
+    }
+
+    static func qrImage(_ text: String) -> NSImage? {
+        guard let filter = CIFilter(
+            name: "CIQRCodeGenerator") else { return nil }
+        filter.setValue(Data(text.utf8), forKey: "inputMessage")
+        filter.setValue("M", forKey: "inputCorrectionLevel")
+        guard let output = filter.outputImage else {
+            return nil
+        }
+        let scaled = output.transformed(
+            by: CGAffineTransform(scaleX: 8, y: 8))
+        let rep = NSCIImageRep(ciImage: scaled)
+        let image = NSImage(size: rep.size)
+        image.addRepresentation(rep)
+        return image
     }
 }

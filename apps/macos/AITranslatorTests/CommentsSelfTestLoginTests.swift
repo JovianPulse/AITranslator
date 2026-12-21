@@ -285,8 +285,72 @@ final class LoginEntryTests: XCTestCase {
     }
     func testBilibiliLoginBoundary() {
         XCTAssertTrue(BilibiliCore.loginBoundaryNote
-            .contains("不實作"))
+            .contains("QR 掃碼"))
+        XCTAssertTrue(BilibiliCore.loginBoundaryNote
+            .contains("非官方文件"))
         XCTAssertTrue(BilibiliCore.loginBoundaryNote
             .contains("SESSDATA"))
+    }
+}
+
+final class BiliQRTests: XCTestCase {
+    func testPollCodeMapping() {
+        XCTAssertEqual(BiliQRCore.pollOutcome(code: 86101),
+                       .waitingScan)
+        XCTAssertEqual(BiliQRCore.pollOutcome(code: 86090),
+                       .scanned)
+        XCTAssertEqual(BiliQRCore.pollOutcome(code: 0),
+                       .success)
+        XCTAssertEqual(BiliQRCore.pollOutcome(code: 86038),
+                       .expired)
+        XCTAssertTrue(BiliQRCore.pollPlainText(code: 86038)
+            .contains("重新產生"))
+        XCTAssertTrue(BiliQRState.waitingScan(secondsLeft: 179)
+            .statusText.contains("手機 B站 App"))
+        XCTAssertTrue(BiliQRState.expired.statusText
+            .contains("180"))
+    }
+    func testParseSuccessAndCookieScope() {
+        // 假值測試解析，不含真 session
+        let sess = BiliQRCore.parseSuccessURL(
+            "https://passport.biligame.com/x/passport-login"
+            + "/web/crossDomain?DedeUserID=12345678"
+            + "&SESSDATA=fake-session-value&bili_jct=fake-jct",
+            refreshToken: "fake-refresh")
+        XCTAssertNotNil(sess)
+        XCTAssertTrue(sess?.isUsable ?? false)
+        XCTAssertTrue(sess?.cookieHeader
+            .contains("SESSDATA=") ?? false)
+        XCTAssertEqual(sess?.maskedAccountLabel, "UID ••••5678")
+        // 缺 SESSDATA 不算成功
+        XCTAssertNil(BiliQRCore.parseSuccessURL(
+            "https://example.com/?DedeUserID=1",
+            refreshToken: ""))
+        // 網域守門：只送 bilibili.com
+        XCTAssertTrue(BiliQRCore.isBilibiliHost(
+            URL(string: "https://api.bilibili.com/x")!))
+        XCTAssertFalse(BiliQRCore.isBilibiliHost(
+            URL(string: "https://evil-bilibili.com/x")!))
+        XCTAssertFalse(BiliQRCore.isBilibiliHost(
+            URL(string: "https://example.com/x")!))
+    }
+    func testSessionStoreSaveClear() {
+        BiliSessionStore.clear()
+        XCTAssertFalse(BiliSessionStore.isLoggedIn)
+        let sess = BiliQRCore.Session(
+            fields: ["SESSDATA": "fake", "DedeUserID": "42"],
+            refreshToken: "fake")
+        // Keychain 在 CI 測試主機可能不可用；保存成功才驗
+        // 讀回與清除，失敗則只驗清除後未登入（不假裝）。
+        if BiliSessionStore.save(sess) {
+            XCTAssertTrue(BiliSessionStore.isLoggedIn)
+            XCTAssertNotNil(BiliSessionStore.cookieHeader(
+                for: URL(string:
+                    "https://api.bilibili.com/x")!))
+            XCTAssertNil(BiliSessionStore.cookieHeader(
+                for: URL(string: "https://example.com/x")!))
+        }
+        BiliSessionStore.clear()
+        XCTAssertFalse(BiliSessionStore.isLoggedIn)
     }
 }
