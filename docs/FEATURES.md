@@ -4,7 +4,7 @@
 圖例：✅ 已完成（建置／沙盒驗證）｜◐ 部分支援（見註）｜❌ 不支援（見原因）｜
 待實測 = 尚未經使用者裝置／真實帳號確認，不等於已確認可用。
 
-| 功能 | Android v1.6.22 prerelease（debug 簽章、split ABI、versionCode 421–424） | Space space-2026.12.21.8 | Windows v1.6.11 preview | Extension v0.7.5（XPI 未簽章） | iOS v0.4.4 unsigned | macOS v0.1.4 universal 未公證 |
+| 功能 | Android v1.6.22 prerelease（debug 簽章、split ABI、versionCode 421–424） | Space space-2026.12.21.8 | Windows v1.6.11 preview | Extension v0.7.5（XPI 未簽章） | iOS v0.4.4 unsigned | macOS v0.1.5 universal 未公證 |
 |---|---|---|---|---|---|---|
 | 四入口（影片→對話→語音→畫面/截圖/文字） | ✅ | ✅ | ✅ | ◐ popup 三入口＋頁面疊加 | ✅ | ✅ 側邊欄＋選單列 |
 | YouTube 播放（官方嵌入） | ✅ | ✅ | ✅ | ✅ 頁面內 | ✅ | ✅ |
@@ -37,7 +37,7 @@
 | Bilibili 登入提示處理 | ◐ 官方頁登入提示自動關閉（記住偏好／可切顯示手動登入；不讀傳 Cookie、不代登入）＋嵌入／官方頁播放方式切換，待真機複測；嵌入內提示跨來源無法自動關閉（已知限制，後路切官方頁） | ◐ 登入提示說明（探針實走），待裝置複測；嵌入內無法自動關閉 | ◐ 登入提示說明，待真機；嵌入內無法自動關閉 | ◐ 登入提示說明，待真瀏覽器；嵌入內無法自動關閉 | ◐ 登入導向攔截提示卡（CI 模擬器） | ◐ 登入攔截提示卡，待 Mac 實測 |
 | 翻譯延遲優化／診斷 | ✅ 斷句停頓不重複計時、partial 先行快速譯文、快取、精修 6 句／3 秒、管線各段耗時診斷（61 單元測試＋assembleRelease＋分 ABI CI 通過，待真機複測延遲） | ✅ 延遲診斷補齊（探針實走診斷數字），待裝置複測 | ✅ 延遲診斷誠實標示（263 測試 CI 通過），待真機 | ✅ 延遲標示（fixture 測試 CI 通過），待真瀏覽器 | ✅ 延遲診斷＋舊譯文不覆蓋新句（CI 模擬器通過） | ✅ 延遲診斷（CI 通過），待 Mac 實測 |
 | 簽章狀態 | debug 簽章 prerelease（解除安裝舊版、設定與模型重置） | 空間內部署 | preview zip 未簽章 | XPI 未簽章 | unsigned IPA（不能裝真 iPhone） | universal、ad-hoc 簽章、未公證 |
-| 成品位置 | GitHub Release [`android-v1.6.22`](https://github.com/JovianPulse/AITranslator/releases/tag/android-v1.6.22) 分 ABI prerelease（debug 簽章，解除安裝舊版、設定與模型重置） | Muse 空間（space-2026.12.21.8，原始碼不在 repo） | Release [`windows-v1.6.11`](https://github.com/JovianPulse/AITranslator/releases/tag/windows-v1.6.11) preview zip 282,715 bytes（B站 AI 翻譯卡片入口/範本讀回驗證/WAF 瀏覽器標頭/412 白話/粵語把關/雲端設定修正；275 測試＋沙盒真連線實打各路徑，Windows 真機待實測） | Release [`extension-v0.7.5`](https://github.com/JovianPulse/AITranslator/releases/tag/extension-v0.7.5) zip／xpi 各 129,848 bytes | Release [`ios-v0.4.4`](https://github.com/JovianPulse/AITranslator/releases/tag/ios-v0.4.4) unsigned IPA 666,213 bytes | Release [`macos-v0.1.4`](https://github.com/JovianPulse/AITranslator/releases/tag/macos-v0.1.4) universal DMG 1,487,461 bytes＋app.zip |
+| 成品位置 | GitHub Release [`android-v1.6.22`](https://github.com/JovianPulse/AITranslator/releases/tag/android-v1.6.22) 分 ABI prerelease（debug 簽章，解除安裝舊版、設定與模型重置） | Muse 空間（space-2026.12.21.8，原始碼不在 repo） | Release [`windows-v1.6.11`](https://github.com/JovianPulse/AITranslator/releases/tag/windows-v1.6.11) preview zip 282,715 bytes（B站 AI 翻譯卡片入口/範本讀回驗證/WAF 瀏覽器標頭/412 白話/粵語把關/雲端設定修正；275 測試＋沙盒真連線實打各路徑，Windows 真機待實測） | Release [`extension-v0.7.5`](https://github.com/JovianPulse/AITranslator/releases/tag/extension-v0.7.5) zip／xpi 各 129,848 bytes | Release [`ios-v0.4.4`](https://github.com/JovianPulse/AITranslator/releases/tag/ios-v0.4.4) unsigned IPA 666,213 bytes | Release [`macos-v0.1.5`](https://github.com/JovianPulse/AITranslator/releases/tag/macos-v0.1.5) universal DMG 1,541,258 bytes＋app.zip 1,110,128 bytes（雲端翻譯設定一致性修正，CI 通過、待 Mac 實測） |
 
 ## 共同邊界
 
@@ -58,6 +58,7 @@
   其餘各版以說明／提示卡引導；**嵌入播放器內的登入提示屬跨來源內容，
   我方無法自動關閉（已知限制）**，後路是切換到官方頁播放。六版皆不讀傳
   Cookie、不代登入、不繞會員／地區／付費／DRM。
+- macOS v0.1.5 雲端翻譯設定一致性：設定②「B站 AI 翻譯（Index-Translate，免費免金鑰）」卡片啟用/停用＋目前有效引擎、影片頁引擎列切換、版號可見；範本/引擎/Keychain 保存讀回驗證失敗明示、供應商範本、進階收合；WAF 瀏覽器 UA＋Referer/Origin、412/429 白話退回不無限重試（沙盒實打 200 約 1.1–1.4 秒繁體台灣，412 未在此網路重現）；全中文 prompt＋簡體/粵語殘留重試、台灣不誤轉臺灣；模型清單＋連線分項測試（文字/模型清單/圖文）。Google client type 與雲端設定無關、未改。ad-hoc 簽章未公證、CI 通過、待 Mac 實測。
 - macOS v0.1.4 另補：聊天重播跟隨接上、番劇選集／多 P 選單、Google
   client type 說明與登入錯誤／裝置代碼顯示修正（CI 通過，待 Mac 實測）。
 - Extension v0.7.5 另加 workflow 版號把關；Space space-2026.12.21.7 修

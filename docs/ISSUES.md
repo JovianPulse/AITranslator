@@ -148,6 +148,20 @@ macOS v0.1.3 未公證（皆已被上方本輪版號取代）。
 | ReplayKit 系統音訊骨架真機未驗證 | 中 | 模擬器測試通過 | 有 iPhone＋簽章後驗證廣播流程 |
 | 使用者無 iPhone，無法真機實測 | 中 | 已知 | 維持模擬器驗證標示 |
 
+## macOS v0.1.5 雲端翻譯設定一致性（DMG 1,541,258 bytes，ad-hoc 未公證）
+
+對照空間版已查證問題逐項檢查 macOS：範本套用原僅設定引擎且無條件宣稱
+已套用、Keychain 保存忽略失敗；Index 請求帶非瀏覽器 UA 且無 Referer/Origin、
+412 僅回原始 HTTP；prompt 未禁粵語、後處理 Hans-Hant 可能台灣→臺灣；
+設定入口無 B站卡片/目前引擎、影片頁無引擎顯示、版號藏「關於」。
+v0.1.5 已修：卡片啟用/停用＋目前有效引擎、影片頁引擎列切換、版號可見、
+保存讀回驗證失敗明示、供應商範本、進階收合、瀏覽器 UA＋Referer/Origin、
+412/429 白話退回、全中文 prompt＋簡體/粵語把關、台灣保護、模型清單與
+連線分項測試。沙盒實打 Index：200、約 1.1–1.4 秒、繁體台灣正確，
+412 未在此網路重現。Google client type（iOS 類型＋Bundle ID）與雲端
+翻譯設定無關、未改登入。CI 單元測試＋universal＋DMG verify 通過；
+未真機實測，待 Mac 驗證卡片/保存重啟/實翻/412 退回/Gatekeeper。
+
 ## macOS v0.1.4 universal 未公證（DMG 1,487,461 bytes）
 
 | Issue | 嚴重度 | 狀態 | 下一步 |
