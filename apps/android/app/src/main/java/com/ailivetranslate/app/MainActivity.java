@@ -470,11 +470,37 @@ public class MainActivity extends Activity {
             new SubtitlePipeline.Segmenter();
     private volatile String diagSegmentInfo = "斷句：等待語音";
     private volatile boolean segmentTickScheduled = false;
+    private volatile int segmentTickGen = 0;
+    // v1.6.21 管線各段耗時診斷（毫秒，-1 尚無）：切塊等待（語音
+    // 開始→切塊送出）／佇列等待（送出→辨識開始）／辨識／斷句等待
+    // ／翻譯／顯示等待（最短停留排隊）。截圖即可定位延遲在哪一段。
+    private volatile long diagStageChunkMs = -1, diagStageQueueMs = -1;
+    private volatile long diagStageSegmentMs = -1;
+    private volatile long diagStageTranslateMs = -1;
+    private volatile long diagStageDisplayMs = -1;
+    // v1.6.21 翻譯快取（ML Kit 重複句/partial 與定稿同文直接命中）
+    private final java.util.LinkedHashMap<String, String> translateCache =
+            new java.util.LinkedHashMap<String, String>(64, 0.75f, true) {
+                @Override protected boolean removeEldestEntry(
+                        java.util.Map.Entry<String, String> e) {
+                    return size() > 200;
+                }
+            };
+    private long lastProvisionalAt = 0;
+    private String lastProvisionalText = "";
+    private volatile boolean lastShownPartial = false;
+    // 字幕雲端翻譯專用單執行緒：依句序翻譯，且不被聊天/搜尋/精修
+    // 批次占用的 net 執行緒池擋住；精修維持 net 背景跑不擋快速軌。
+    private final ExecutorService subtitleNet =
+            Executors.newSingleThreadExecutor();
     private long lastSubtitleShownAt = 0;
     private int subtitleShowSeq = 0;
     private String pendingSubtitleText = null;
     private int hlsLastPos = -1, hlsStallChecks = 0;
 
+    private static String stageMs(long ms) {
+        return ms < 0 ? "尚無" : ms + "ms";
+    }
     private String diagLine() {
         return "診斷｜擷取音量 RMS " + (int) diagRms + "（最高 " + (int) diagMaxRms + "）"
                 + "｜已擷取 " + String.format("%.0f", diagCapturedSec) + " 秒（語音 "
@@ -502,6 +528,12 @@ public class MainActivity extends Activity {
                 + "｜辨識逾時 " + diagRecognizeTimeouts + " 次"
                 + "｜過濾重複/幻覺 " + diagFilteredChunks + " 塊"
                 + "｜" + diagSegmentInfo
+                + "｜管線耗時 切塊等待 " + stageMs(diagStageChunkMs)
+                + "／佇列 " + stageMs(diagStageQueueMs)
+                + "／辨識 " + stageMs(diagLastChunkMs)
+                + "／斷句等待 " + stageMs(diagStageSegmentMs)
+                + "／翻譯 " + stageMs(diagStageTranslateMs)
+                + "／顯示等待 " + stageMs(diagStageDisplayMs)
                 + "｜總延遲估計 " + (diagLastLatencyMs < 0 ? "尚無" : String.format("%.1f", diagLastLatencyMs / 1000.0) + " 秒")
                 + "｜播放恢復 " + playbackResumeCount + " 次"
                 + (diagDegraded ? "｜已降載保播放" : "")
@@ -2884,6 +2916,12 @@ public class MainActivity extends Activity {
             @Override public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
                 injectPlaybackGuardScript();
+                // v1.6.21 Bilibili 官方頁登入提示自動關閉（記住偏好）；
+                // 嵌入 iframe 跨來源無法注入，改由 biliBar 切官方頁。
+                if (BilibiliCore.allowedHost(url)) injectBiliLoginPrompt();
+                if (fullscreenBtn != null) fullscreenBtn.bringToFront();
+                if (subtitleToggleBtn != null) subtitleToggleBtn.bringToFront();
+                if (subtitle != null) subtitle.bringToFront();
             }
         });
         // v1.5.8：先前空的 WebChromeClient 未實作 onShowCustomView，
@@ -2926,14 +2964,13 @@ public class MainActivity extends Activity {
         fullscreenBtn.setContentDescription("全螢幕");
         fullscreenBtn.setPadding(dp(12), dp(6), dp(12), dp(6));
         fullscreenBtn.setStateListAnimator(null);
+        fullscreenBtn.setElevation(dp(24)); // 不被 WebView 畫面蓋住
         FrameLayout.LayoutParams fsLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         fsLp.gravity = Gravity.TOP | Gravity.END;
         fsLp.setMargins(0, dp(8), dp(8), 0);
         fullscreenBtn.setLayoutParams(fsLp);
-        fullscreenBtn.setOnClickListener(v -> {
-            if (isFullscreen) exitFullscreen(true); else enterFullscreen(null, null);
-        });
+        fullscreenBtn.setOnClickListener(v -> toggleFullscreen());
         stage.addView(fullscreenBtn);
         // v1.6.14 字幕開關：播放器左上角，與右上全螢幕對稱、觸控 48dp
         subtitleToggleBtn = new Button(this);
@@ -2943,6 +2980,7 @@ public class MainActivity extends Activity {
         subtitleToggleBtn.setMinWidth(0); subtitleToggleBtn.setMinHeight(dp(48));
         subtitleToggleBtn.setPadding(dp(12), dp(6), dp(12), dp(6));
         subtitleToggleBtn.setStateListAnimator(null);
+        subtitleToggleBtn.setElevation(dp(24));
         FrameLayout.LayoutParams stLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         stLp.gravity = Gravity.TOP | Gravity.START;
@@ -3659,9 +3697,16 @@ public class MainActivity extends Activity {
         return t.length() > cap ? "…" + t.substring(t.length() - cap) : t;
     }
     private void showSubtitle(String translated, String original) {
+        showSubtitle(translated, original, false);
+    }
+    /** provisional=true 為未完句 partial 先行譯文（v1.6.21）：立即
+     *  顯示不排隊、不送精修；定稿句替換 partial 也不等最短停留
+     *  （同一句完成，不算閃爍）。定稿句之間維持約 1.2 秒防閃爍。 */
+    private void showSubtitle(String translated, String original,
+                              boolean provisional) {
         // 雙軌精修：快速軌照常即時顯示不等待，精修批次在背景跑，
         // 回來只替換對應句（仍在顯示才換，不跳動）。
-        if (featureIdx == 0 && translated != null && original != null
+        if (!provisional && featureIdx == 0 && translated != null && original != null
                 && !original.trim().isEmpty() && !translated.trim().isEmpty()
                 && !original.trim().equals(translated.trim()))
             enqueueRefineCue(original.trim(), translated.trim());
@@ -3676,9 +3721,13 @@ public class MainActivity extends Activity {
         ui.post(() -> {
             String shown = bilingualBox.isChecked() && !og.isEmpty() && !og.equals(tr)
                     ? tr + "\n" + og : tr;
-            // 最短停留約 1.2 秒避免字幕閃爍；期間新句只留最新一句排隊
+            // 最短停留約 1.2 秒避免字幕閃爍；期間新句只留最新一句排隊。
+            // partial 先行譯文與「定稿替換 partial」立即顯示（v1.6.21
+            // 延遲修正：先前 partial 與其定稿也被停留擋住最多 1.2 秒）。
             long now = System.currentTimeMillis();
-            long wait = lastSubtitleShownAt + 1200 - now;
+            long wait = (provisional || lastShownPartial)
+                    ? 0 : lastSubtitleShownAt + 1200 - now;
+            diagStageDisplayMs = Math.max(0, wait);
             int seq = ++subtitleShowSeq;
             if (wait > 0 && lastSubtitleShownAt > 0
                     && !shown.equals(pendingSubtitleText)) {
@@ -3687,12 +3736,14 @@ public class MainActivity extends Activity {
                     if (seq != subtitleShowSeq) return;
                     pendingSubtitleText = null;
                     lastSubtitleShownAt = System.currentTimeMillis();
+                    lastShownPartial = provisional;
                     applySubtitleText(shown);
                 }, wait);
                 return;
             }
             pendingSubtitleText = null;
             lastSubtitleShownAt = now;
+            lastShownPartial = provisional;
             applySubtitleText(shown);
         });
     }
@@ -3779,13 +3830,16 @@ public class MainActivity extends Activity {
             refineQueue.addLast(cue);
             refineHistory.add(cue);
             while (refineHistory.size() > 30) refineHistory.remove(0);
-            if (refineQueue.size() >= 10) { flushRefineQueue(); return; }
+            // v1.6.21 精修批次提前：滿 6 句或 3 秒送出（原 10 句/6 秒，
+            // 精修替換等太久）；快速軌照常先顯示，精修不擋快速軌，
+            // Index 併發仍 1 自我節流。
+            if (refineQueue.size() >= 6) { flushRefineQueue(); return; }
             if (!refineTimerScheduled) {
                 refineTimerScheduled = true;
                 ui.postDelayed(() -> {
                     synchronized (refineQueue) { refineTimerScheduled = false; }
                     flushRefineQueue();
-                }, 6000);
+                }, 3000);
             }
         }
     }
@@ -4177,6 +4231,20 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** 我方全螢幕按鈕（舞台右上＋Bilibili 控制列）：直接進全螢幕，
+     *  不需找官方播放器選項。橫向＋沉浸＋字幕疊加保留；官方頁/
+     *  Twitch 頁另注入網頁全屏排版讓播放器鋪滿（v1.6.21）。 */
+    private void toggleFullscreen() {
+        if (isFullscreen) exitFullscreen(true);
+        else enterFullscreen(null, null);
+    }
+    private void injectWebFullscreen(boolean on) {
+        if (web == null || web.getVisibility() != View.VISIBLE) return;
+        try {
+            web.evaluateJavascript(
+                    PlayerScripts.webFullscreenScript(on), null);
+        } catch (Exception ignored) {}
+    }
     private void enterFullscreen(View cv, WebChromeClient.CustomViewCallback cb) {
         if (isFullscreen) { if (cb != null) cb.onCustomViewHidden(); return; }
         isFullscreen = true;
@@ -4231,11 +4299,19 @@ public class MainActivity extends Activity {
         attachOverlayChat();
         fullscreenBtn.setText("✕ 退出全螢幕");
         applyImmersive(true);
+        if (cv == null) {
+            // 舞台全螢幕：官方頁播放器只占頁面一部分，注入網頁全屏
+            // 排版鋪滿；嵌入 iframe 已鋪滿舞台，套用無害。延遲等
+            // 橫向重排後再套，避免尺寸以直向計算。
+            ui.postDelayed(() -> { if (isFullscreen) injectWebFullscreen(true); }, 120);
+            ui.postDelayed(() -> { if (isFullscreen) injectWebFullscreen(true); }, 600);
+        }
     }
 
     private void exitFullscreen(boolean notifyCallback) {
         if (!isFullscreen) return;
         isFullscreen = false;
+        if (customView == null) injectWebFullscreen(false);
         detachOverlayChat();
         WebChromeClient.CustomViewCallback cb = customCallback;
         customCallback = null;
@@ -8050,6 +8126,7 @@ public class MainActivity extends Activity {
     private LinearLayout biliBar, biliChips;
     private TextView biliInfo;
     private Button biliDanmakuBtn, biliLivePlayerBtn;
+    private Button biliFsBtn, biliLoginBtn, biliModeBtn;
     private boolean biliLiveH5 = true;
     private volatile java.net.Socket biliSocket;
     private String wbiMixin = "";
@@ -8094,6 +8171,51 @@ public class MainActivity extends Activity {
             row.addView(b);
         }
         biliBar.addView(row);
+        // v1.6.21 第二列：我方全螢幕（不需官方播放器選項）、登入
+        // 提示自動關閉開關（記住偏好）、嵌入/官方頁播放方式切換
+        // （嵌入 iframe 跨來源無法注入關登入提示，擋住時切官方頁）。
+        LinearLayout row2 = new LinearLayout(this);
+        biliFsBtn = btn("⛶ 全螢幕");
+        biliFsBtn.setOnClickListener(v -> toggleFullscreen());
+        biliLoginBtn = btn("登入提示：自動關閉");
+        biliLoginBtn.setOnClickListener(v -> {
+            boolean on = !prefs.getBoolean("biliLoginAutoClose", true);
+            prefs.edit().putBoolean("biliLoginAutoClose", on).apply();
+            updateBiliBarButtons();
+            if (on) {
+                injectBiliLoginPrompt();
+                toast("Bilibili 登入提示將自動關閉（已記住），不代登入");
+            } else {
+                toast("登入提示改為顯示：重新載入官方頁後可手動登入");
+                if ("official".equals(biliMode)) web.reload();
+            }
+        });
+        biliModeBtn = btn("播放方式：官方嵌入");
+        biliModeBtn.setOnClickListener(v -> {
+            if (biliRef == null || "blocked".equals(biliMode)) {
+                toast("此影片無法在此播放，請點「在 Bilibili 開啟」");
+                return;
+            }
+            if ("official".equals(biliMode)) {
+                loadBiliEmbed(biliRef);
+                biliInfo.setText("已切換官方嵌入播放器。若嵌入內出現"
+                        + "登入提示擋住播放（跨來源無法自動關閉），"
+                        + "切回官方頁面即可自動關閉登入提示。");
+            } else {
+                loadBiliOfficialPage(biliRef,
+                        "已手動切換 Bilibili 官方頁面播放。");
+            }
+            updateBiliBarButtons();
+        });
+        for (Button b : new Button[]{biliFsBtn, biliLoginBtn, biliModeBtn}) {
+            b.setMinWidth(0); b.setMinHeight(dp(48));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            lp.setMarginEnd(dp(8)); lp.topMargin = dp(6); b.setLayoutParams(lp);
+            row2.addView(b);
+        }
+        biliBar.addView(row2);
+        updateBiliBarButtons();
         // 橫向選集列用水平捲動容器
         android.widget.HorizontalScrollView hsv =
                 new android.widget.HorizontalScrollView(this);
@@ -8110,8 +8232,26 @@ public class MainActivity extends Activity {
         root.addView(biliBar); // 可見性由 playBilibili/selectFeature 管理，不進 videoOnlyViews
     }
 
+    private void updateBiliBarButtons() {
+        if (biliLoginBtn != null)
+            biliLoginBtn.setText(prefs.getBoolean("biliLoginAutoClose", true)
+                    ? "登入提示：自動關閉" : "登入提示：顯示");
+        if (biliModeBtn != null)
+            biliModeBtn.setText("official".equals(biliMode)
+                    ? "播放方式：官方頁面" : "播放方式：官方嵌入");
+    }
+    /** 注入登入提示自動關閉（僅 Bilibili 官方頁同源文件可注入；
+     *  嵌入 iframe 跨來源不注入、不讀 Cookie、不代登入）。 */
+    private void injectBiliLoginPrompt() {
+        if (web == null) return;
+        try {
+            web.evaluateJavascript(PlayerScripts.biliLoginPromptScript(
+                    prefs.getBoolean("biliLoginAutoClose", true)), null);
+        } catch (Exception ignored) {}
+    }
     private void loadBiliEmbed(BilibiliCore.Ref ref) {
         biliMode = "embed";
+        updateBiliBarButtons();
         // 桌面 UA 相容模式（使用者 2026-12-21 同意）：僅 Bilibili
         // 播放器/官方頁面載入，避免手機 UA 載桌面播放器回錯誤片。
         setWebDesktopUa(true);
@@ -8137,6 +8277,7 @@ public class MainActivity extends Activity {
      *  登入或跳官方 App，攔截跳轉並保留「在 Bilibili 開啟」後路。 */
     private void loadBiliOfficialPage(BilibiliCore.Ref ref, String reason) {
         biliMode = "official";
+        updateBiliBarButtons();
         setWebDesktopUa(true);
         biliDanmakuBtn.setText("彈幕：官方頁控制");
         biliLivePlayerBtn.setVisibility(View.GONE);
@@ -8145,6 +8286,10 @@ public class MainActivity extends Activity {
                 + "已改載 Bilibili 官方影片頁（桌面 UA 相容模式僅用於"
                 + " Bilibili 載入）：請在上方官方頁面按播放，翻譯字幕疊加"
                 + "與內部音訊擷取照常；彈幕由官方頁面播放器控制。"
+                + "官方頁登入提示會自動關閉（下方「登入提示」可切換，"
+                + "偏好會記住；只關提示、不代登入，內容本身需登入/"
+                + "會員時官方仍會限制）。全螢幕按播放器右上或下方"
+                + "「⛶ 全螢幕」，不需找官方播放器選項。"
                 + "若官方頁要求登入、風控驗證或仍不能播，點"
                 + "「在 Bilibili 開啟」用官方 App 看（該方式無法疊加字幕）。"
                 + "愛翻譯不擷取串流、不讀 Cookie、不繞地區/會員/付費。");
@@ -8155,6 +8300,7 @@ public class MainActivity extends Activity {
     /** 不可播：不載錯誤頁、停字幕管線防無聲幻覺，明示原因與後路。 */
     private void showBiliBlocked(BilibiliCore.Ref ref, String reason) {
         biliMode = "blocked";
+        updateBiliBarButtons();
         setWebDesktopUa(false);
         if (internalActive) stopInternal();
         synchronized (segmenter) { segmenter.reset(); }
@@ -8184,7 +8330,10 @@ public class MainActivity extends Activity {
         video.setVisibility(View.GONE); web.setVisibility(View.VISIBLE);
         biliBar.setVisibility(View.VISIBLE);
         biliChips.removeAllViews();
-        String loginNote = "Bilibili 官方字幕需登入帳號才提供，愛翻譯不代登入"
+        String loginNote = "登入提示：官方頁自動關閉（下方可切換、記住"
+                + "偏好）；嵌入內若出現登入提示擋住，切「播放方式："
+                + "官方頁面」。全螢幕按右上或下方「⛶ 全螢幕」。"
+                + "Bilibili 官方字幕需登入帳號才提供，愛翻譯不代登入"
                 + "（官方 OAuth 非主站登入，不能解鎖字幕/會員；不要求貼 "
                 + "SESSDATA、不讀 Cookie）。翻譯字幕用內部音訊辨識（預設），"
                 + "按下方開始翻譯；官方播放器無可靠進度回報，字幕以擷取時鐘為準。";
@@ -9073,7 +9222,7 @@ public class MainActivity extends Activity {
                     SpeechRecognizer.RESULTS_RECOGNITION);
             if (list != null && !list.isEmpty()) {
                 String text = list.get(0).trim();
-                if (!text.isEmpty()) ui.post(() -> subtitle.setText(text + " …"));
+                if (!text.isEmpty()) ui.post(() -> showProvisionalPartial(text, null));
             }
         }
         @Override public void onEvent(int eventType, Bundle params) {}
@@ -9133,14 +9282,20 @@ public class MainActivity extends Activity {
 
     // 確保 ML Kit 模型已下載；pendingText 非空時下載完成後翻譯該句
     private void ensureModel(String srcMl, String tgtMl, String pendingText, long pendingAt) {
+        ensureModel(srcMl, tgtMl, pendingText, pendingAt, false);
+    }
+    private void ensureModel(String srcMl, String tgtMl, String pendingText,
+                             long pendingAt, boolean provisional) {
         String pair = srcMl + "->" + tgtMl;
         Translator tr = translatorFor(srcMl, tgtMl);
         if (pair.equals(modelReadyPair)) {
             diagMlkitState = "已就緒（" + pair + "）";
-            if (pendingText != null) doTranslate(tr, pendingText, pendingAt, srcMl, tgtMl);
+            if (pendingText != null) doTranslate(tr, pendingText, pendingAt, srcMl, tgtMl, provisional);
             return;
         }
-        if (pendingText != null) { pendingFinalText = pendingText; pendingFinalAt = pendingAt; }
+        // partial 先行譯文不排隊等模型下載，定稿句才排（不擋管線）
+        if (pendingText != null && !provisional) { pendingFinalText = pendingText; pendingFinalAt = pendingAt; }
+        if (provisional) return;
         if (pair.equals(modelDownloadingPair)) return;
         modelDownloadingPair = pair;
         diagMlkitState = "語言模型下載中（" + pair + "）";
@@ -9181,18 +9336,23 @@ public class MainActivity extends Activity {
      *  純文字不經此路徑。 */
     private void translateDevice(String text, long finalAt,
                                  String detectedBase) {
+        translateDevice(text, finalAt, detectedBase, -1);
+    }
+    /** speechEndedAtMs：音訊中語音實際結束時刻（切塊已等停頓，
+     *  斷句停頓以此起算不重複計時，v1.6.21）。 */
+    private void translateDevice(String text, long finalAt,
+                                 String detectedBase, long speechEndedAtMs) {
         double now = System.currentTimeMillis() / 1000.0;
         java.util.List<SubtitlePipeline.Segment> segs;
         synchronized (segmenter) {
-            segs = segmenter.ingest(text, true, now);
+            segs = segmenter.ingest(text, true, now,
+                    speechEndedAtMs > 0 ? speechEndedAtMs / 1000.0 : -1);
             diagSegmentInfo = segmenter.diagnostic();
         }
         if (segs.isEmpty()) {
             String partial;
             synchronized (segmenter) { partial = segmenter.partialText(); }
-            if (!partial.isEmpty())
-                showSubtitle(SubtitlePipeline.SubtitlePunctuation
-                        .display(partial) + " …", "");
+            if (!partial.isEmpty()) showProvisionalPartial(partial, detectedBase);
             scheduleSegmentTick(detectedBase);
             return;
         }
@@ -9201,9 +9361,19 @@ public class MainActivity extends Activity {
         scheduleSegmentTick(detectedBase);
     }
     private void scheduleSegmentTick(String detectedBase) {
-        if (segmentTickScheduled) return;
+        // v1.6.21 依斷句截止時刻排程（原固定 850ms 且停頓重複
+        // 計時）：音訊停頓已滿足時約 60ms 內定稿；新辨識結果到達
+        // 時以世代號重新排程，舊排程作廢。
+        final int gen = ++segmentTickGen;
+        long delay;
+        synchronized (segmenter) {
+            delay = segmenter.tickDelayMillis(
+                    System.currentTimeMillis() / 1000.0);
+        }
+        if (delay < 0) { segmentTickScheduled = false; return; }
         segmentTickScheduled = true;
         ui.postDelayed(() -> {
+            if (gen != segmentTickGen) return;
             segmentTickScheduled = false;
             double now = System.currentTimeMillis() / 1000.0;
             java.util.List<SubtitlePipeline.Segment> segs;
@@ -9217,7 +9387,40 @@ public class MainActivity extends Activity {
             String partial;
             synchronized (segmenter) { partial = segmenter.partialText(); }
             if (!partial.isEmpty()) scheduleSegmentTick(detectedBase);
-        }, 850);
+        }, Math.max(60, Math.min(delay, 7500)));
+    }
+    /** 未完句 partial 先行翻譯（v1.6.21）：ML Kit 本地快速軌先翻
+     *  partial 顯示（加 … 標示未完），定稿整句再替換；雲端翻譯
+     *  不做 partial（避免額外呼叫/費用與延遲），維持原文 partial。
+     *  節流：同文不重翻、至少間隔 400ms。 */
+    private void showProvisionalPartial(String partial, String detectedBase) {
+        String shown = SubtitlePipeline.SubtitlePunctuation.display(partial);
+        if (shown.isEmpty()) return;
+        if (cloudEnabledFor("video") && !indexTemplateEnabled()) {
+            showSubtitle(shown + " …", "", true);
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (shown.equals(lastProvisionalText)
+                || now - lastProvisionalAt < 400) {
+            showSubtitle(shown + " …", "", true);
+            return;
+        }
+        lastProvisionalAt = now;
+        lastProvisionalText = shown;
+        String base = sourceBase();
+        if ("auto".equals(base))
+            base = detectedBase != null ? detectedBase : detectSourceBase(shown);
+        String srcMl = mlLang(base), tgtMl = mlLang(targetLang());
+        if (srcMl.equals(tgtMl)) {
+            boolean toTrad = "zh-TW".equals(targetLang()) && "zh".equals(srcMl);
+            showSubtitle((toTrad ? TraditionalChinese.convert(shown) : shown)
+                    + " …", "", true);
+            return;
+        }
+        // 先顯示原文 partial，譯文回來立即替換（provisional 不排隊）
+        showSubtitle(shown + " …", "", true);
+        ensureModel(srcMl, tgtMl, shown, now, true);
     }
     private void flushSegmenter(String detectedBase) {
         java.util.List<SubtitlePipeline.Segment> segs;
@@ -9231,19 +9434,24 @@ public class MainActivity extends Activity {
     private void translateDeviceSentence(SubtitlePipeline.Segment seg,
             long finalAt, String detectedBase) {
         String text = seg.text;
+        diagStageSegmentMs = Math.round(seg.waitedSeconds * 1000);
         diagSegmentInfo = "斷句：" + seg.reason + "定稿（等待約 "
                 + String.format("%.1f", seg.waitedSeconds) + " 秒）";
         // 雲端翻譯（非 Index 範本）直接翻整句並帶前文上下文；
         // Index 範本維持 ML Kit 快速軌＋雙軌精修（精修批次帶上下文）。
         if (cloudEnabledFor("video") && !indexTemplateEnabled()) {
             showSubtitle(SubtitlePipeline.SubtitlePunctuation
-                    .display(text) + " …", "");
-            net.execute(() -> {
+                    .display(text) + " …", "", true);
+            // 專用單執行緒依句序翻譯，不被精修/聊天/搜尋擋住
+            subtitleNet.execute(() -> {
+                long trT0 = System.currentTimeMillis();
                 try {
                     String out = cloudTranslateKind(text, targetLang(),
                             LANG_NAMES[langSpinner
                                     .getSelectedItemPosition()],
                             "subtitle", null, seg.context);
+                    diagStageTranslateMs =
+                            System.currentTimeMillis() - trT0;
                     showSubtitle(out, text);
                     setStatus("辨識完成＋雲端翻譯（" + seg.reason
                             + "定稿，帶前文上下文）｜已辨識 "
@@ -9269,18 +9477,37 @@ public class MainActivity extends Activity {
         if (srcMl.equals(tgtMl)) {
             // 中文來源→繁體目標：ML Kit 同為 zh 不翻譯，但仍做簡→繁轉換
             boolean toTrad = "zh-TW".equals(targetLang()) && "zh".equals(srcMl);
+            diagStageTranslateMs = 0;
             showSubtitle(toTrad ? TraditionalChinese.convert(text) : text, "");
             setStatus("裝置端辨識｜來源與目標同為 " + srcMl
                     + (toTrad ? "，ML Kit zh→繁體轉換" : "，不需翻譯")
                     + "｜已辨識 " + deviceFinalCount + " 句");
             return;
         }
-        // 先顯示原文，譯文完成後疊加替換
-        showSubtitle(text, "");
+        // 先顯示原文，譯文完成後疊加替換（partial 標示，定稿譯文
+        // 回來立即替換不等最短停留）
+        showSubtitle(SubtitlePipeline.SubtitlePunctuation.display(text)
+                + " …", "", true);
         ensureModel(srcMl, tgtMl, text, finalAt);
     }
 
-    private void doTranslate(Translator tr, String text, long finalAt, String srcMl, String tgtMl) {
+    private void doTranslate(Translator tr, String text, long finalAt,
+                             String srcMl, String tgtMl) {
+        doTranslate(tr, text, finalAt, srcMl, tgtMl, false);
+    }
+    private void doTranslate(Translator tr, String text, long finalAt,
+                             String srcMl, String tgtMl, boolean provisional) {
+        final long translateT0 = System.currentTimeMillis();
+        final boolean toTrad0 = "zh-TW".equals(targetLang()) && "zh".equals(tgtMl);
+        String cacheKey = srcMl + "->" + tgtMl + "|" + text;
+        String cached;
+        synchronized (translateCache) { cached = translateCache.get(cacheKey); }
+        if (cached != null) {
+            diagStageTranslateMs = 0;
+            String out = toTrad0 ? TraditionalChinese.convert(cached) : cached;
+            showSubtitle(provisional ? out + " …" : out, text, provisional);
+            return;
+        }
         // v1.5.6 翻譯看門狗：ML Kit 10 秒未回傳就跳過該句、繼續下一塊，
         // 遲到的回傳直接忽略，不讓整條管線卡死
         final java.util.concurrent.atomic.AtomicBoolean done =
@@ -9297,19 +9524,26 @@ public class MainActivity extends Activity {
         tr.translate(text)
             .addOnSuccessListener(translated -> {
                 if (!done.compareAndSet(false, true)) return; // 逾時後遲到回傳，忽略
-                String out = translated.trim();
+                String rawOut = translated.trim();
+                synchronized (translateCache) {
+                    translateCache.put(srcMl + "->" + tgtMl + "|" + text, rawOut);
+                }
+                diagStageTranslateMs = System.currentTimeMillis() - translateT0;
+                String out = rawOut;
                 if (toTrad) out = TraditionalChinese.convert(out);
                 diagMlkitState = "翻譯正常（" + srcMl + "->" + tgtMl
                         + (toTrad ? "→繁體轉換" : "") + "）";
                 long ms = System.currentTimeMillis() - finalAt;
-                diagLastLatencyMs = ms;
-                showSubtitle(out, text);
+                if (!provisional) diagLastLatencyMs = ms;
+                showSubtitle(provisional ? out + " …" : out, text, provisional);
+                if (provisional) return; // partial 不覆寫狀態列
                 setStatus("辨識完成＋ML Kit 翻譯 " + srcMl + "→" + tgtMl
                         + (toTrad ? "→繁體轉換（ML Kit zh→繁體轉換）" : "")
                         + "｜總延遲估計約 " + String.format("%.1f", ms / 1000.0) + " 秒（擷取→字幕）｜已辨識 " + deviceFinalCount + " 句");
             })
             .addOnFailureListener(e -> {
                 if (!done.compareAndSet(false, true)) return;
+                if (provisional) return; // partial 失敗保留原文 partial
                 diagMlkitState = "翻譯失敗（" + srcMl + "->" + tgtMl + "）";
                 diagLastError = "ML Kit 翻譯失敗：" + e.getMessage();
                 showSubtitle(text, "");
@@ -9805,8 +10039,7 @@ public class MainActivity extends Activity {
                 synchronized (segmenter) {
                     partial = segmenter.partialText();
                 }
-                showSubtitle(SubtitlePipeline.SubtitlePunctuation
-                        .display(partial) + " …", "");
+                showProvisionalPartial(partial, null);
                 scheduleSegmentTick(null);
             } else {
                 for (SubtitlePipeline.Segment seg : segs) {
@@ -10301,7 +10534,7 @@ public class MainActivity extends Activity {
                 sessionCloudStt ? "cloud-stt"
                         : sessionEngine == ENGINE_ZIPFORMER
                                 ? "zipformer" : "onnx-offline");
-        recognizeThread.setPriority(Thread.MIN_PRIORITY + 1);
+        recognizeThread.setPriority(Thread.NORM_PRIORITY - 1); // v1.6.21 辨識延遲優先於省電，播放仍有解碼硬體加速
         recognizeThread.start();
     }
     // 設定變更自動套用：只重啟辨識管線，保留擷取授權、播放與字幕，
@@ -10515,6 +10748,9 @@ public class MainActivity extends Activity {
                 } else if (flush) {
                     float[] samples = new float[chunk.size()];
                     for (int i = 0; i < chunk.size(); i++) samples[i] = chunk.get(i);
+                    // 語音實際結束時刻：切塊送出時刻扣掉尾端靜音，
+                    // 斷句停頓以此起算不重複計時（v1.6.21）
+                    long speechEndAt = now - Math.round(silenceSeconds * 1000);
                     chunk.clear(); speechSeconds = 0; silenceSeconds = 0;
                     long chunkStartAt = chunkSpeechStartAt > 0 ? chunkSpeechStartAt : now;
                     chunkSpeechStartAt = 0;
@@ -10527,7 +10763,7 @@ public class MainActivity extends Activity {
                             // 佇列只留最新一塊：丟舊塊不累積，立即降載保播放
                             chunkQueue.poll(); chunkTimeQueue.poll();
                             chunkQueue.offer(samples);
-                            chunkTimeQueue.offer(new long[]{chunkStartAt, now});
+                            chunkTimeQueue.offer(new long[]{chunkStartAt, now, speechEndAt});
                             diagDroppedChunks++;
                             if (!diagDegraded) {
                                 diagDegraded = true;
@@ -10535,7 +10771,7 @@ public class MainActivity extends Activity {
                                         + "優先保播放流暢，字幕可能跳句。\n" + diagLine());
                             }
                         } else {
-                            chunkTimeQueue.offer(new long[]{chunkStartAt, now});
+                            chunkTimeQueue.offer(new long[]{chunkStartAt, now, speechEndAt});
                         }
                     }
                 } else if (speechSeconds == 0 && silenceSeconds > 2.0) {
@@ -10569,6 +10805,13 @@ public class MainActivity extends Activity {
             long[] chunkTimes = chunkTimeQueue.poll();
             long chunkStartAt = chunkTimes != null ? chunkTimes[0]
                     : System.currentTimeMillis();
+            if (chunkTimes != null && chunkTimes.length > 1) {
+                diagStageChunkMs = Math.max(0, chunkTimes[1] - chunkTimes[0]);
+                diagStageQueueMs = Math.max(0,
+                        System.currentTimeMillis() - chunkTimes[1]);
+            }
+            long chunkSpeechEndAt = chunkTimes != null
+                    && chunkTimes.length > 2 ? chunkTimes[2] : -1;
             byte[] pcm = new byte[samples.length * 2];
             for (int i = 0; i < samples.length; i++) {
                 int v = Math.max(-32768, Math.min(32767,
@@ -10595,7 +10838,7 @@ public class MainActivity extends Activity {
                 setMicInfo("內部音訊：擷取＋雲端辨識中｜第 "
                         + internalChunkCount + " 塊耗時 " + ms + "ms\n"
                         + diagLine());
-                translateDevice(text, chunkStartAt, null);
+                translateDevice(text, chunkStartAt, null, chunkSpeechEndAt);
             } catch (Exception e) {
                 diagLastError = "雲端辨識失敗：" + e.getMessage();
                 setStatus("雲端辨識 STT 失敗：" + e.getMessage()
@@ -10669,6 +10912,13 @@ public class MainActivity extends Activity {
             if (samples == null) continue;
             long[] chunkTimes = chunkTimeQueue.poll();
             long chunkSpeechStartAt = chunkTimes != null ? chunkTimes[0] : System.currentTimeMillis();
+            if (chunkTimes != null && chunkTimes.length > 1) {
+                diagStageChunkMs = Math.max(0, chunkTimes[1] - chunkTimes[0]);
+                diagStageQueueMs = Math.max(0,
+                        System.currentTimeMillis() - chunkTimes[1]);
+            }
+            long chunkSpeechEndAt = chunkTimes != null
+                    && chunkTimes.length > 2 ? chunkTimes[2] : -1;
             double audioSec = samples.length / 16000.0;
             long t0 = System.currentTimeMillis();
             // v1.5.6 辨識看門狗：原生辨識無法中斷，逾時先記錄錯誤並降載，
@@ -10792,9 +11042,10 @@ public class MainActivity extends Activity {
             if (detectedBase != null && !detectedBase.isEmpty())
                 prefs.edit().putString("lastDetectedBase", detectedBase).apply();
             // v1.5.7 流水線平行：翻譯是非同步的，送出後立刻辨識下一塊，
-            // 上一塊翻譯與下一塊辨識同時進行；只留短間隔與播放解碼錯峰
-            translateDevice(text, chunkSpeechStartAt, detectedBase);
-            sleepQuiet(diagDegraded ? 400 : 50);
+            // 上一塊翻譯與下一塊辨識同時進行。v1.6.21 移除每塊固定
+            // 50ms 間隔（佇列 poll 本身會阻塞等待，不需錯峰睡眠）。
+            translateDevice(text, chunkSpeechStartAt, detectedBase, chunkSpeechEndAt);
+            if (diagDegraded) sleepQuiet(200);
         }
         if (offlineRecognizer != null) {
             try { offlineRecognizer.release(); } catch (Throwable ignored) {}
@@ -10958,7 +11209,7 @@ public class MainActivity extends Activity {
                                 ? "zh-TW" : sessionSourceBase;
                         setMicInfo("內部音訊：串流辨識中｜模型 zipformer8｜final 第 "
                                 + diagFinalCount + " 句｜每幀解碼 " + ms + "ms\n" + diagLine());
-                        translateDevice(text, startAt, detectedBase);
+                        translateDevice(text, startAt, detectedBase, frame.capturedAt);
                     }
                 } else if (!text.isEmpty() && !text.equals(lastPartial)) {
                     lastPartial = text;
@@ -10967,7 +11218,11 @@ public class MainActivity extends Activity {
                     long now = System.currentTimeMillis();
                     if (now - lastPartialUi > 250) {
                         lastPartialUi = now;
-                        showSubtitle(capSubtitle(text) + " …", "");
+                        // v1.6.21 partial 先行翻譯（ML Kit 快速軌，
+                        // 節流在 showProvisionalPartial 內）
+                        showProvisionalPartial(capSubtitle(text),
+                                sessionSourceBase.startsWith("zh")
+                                        ? "zh-TW" : sessionSourceBase);
                         setMicInfo("內部音訊：串流辨識中（partial）｜模型 zipformer8｜每幀解碼 "
                                 + ms + "ms\n" + diagLine());
                     }

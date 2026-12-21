@@ -74,8 +74,20 @@ final class SubtitlePipeline {
          *  回傳新定稿句。 */
         synchronized List<Segment> ingest(String text, boolean isFinal,
                                           double now) {
+            return ingest(text, isFinal, now, -1);
+        }
+
+        /** v1.6.21：speechEndedAt 為音訊中語音實際結束時刻（epoch 秒，
+         *  -1 表示未知）。切塊本身已等停頓約 0.8 秒才送辨識，若斷句
+         *  停頓又從辨識結果到達時刻起算，同一停頓被重複計時、字幕
+         *  多等約 0.8 秒；改以語音結束時刻起算停頓，斷句規則不變
+         *  （停頓約 0.8 秒／最大約 7 秒／碎片合併皆保留）。 */
+        synchronized List<Segment> ingest(String text, boolean isFinal,
+                                          double now, double speechEndedAt) {
             String t = text == null ? "" : text.trim();
-            if (!t.equals(current)) lastChangeAt = now;
+            if (!t.equals(current))
+                lastChangeAt = speechEndedAt > 0
+                        ? Math.min(now, speechEndedAt) : now;
             current = t;
             if (pendingSince < 0 && !partialText().isEmpty())
                 pendingSince = now;
@@ -121,6 +133,21 @@ final class SubtitlePipeline {
             pending = ""; current = ""; pendingSince = -1;
             out.add(emit(text, maxed ? "最大等待" : "停頓", now));
             return out;
+        }
+
+        /** 距下一次 tick 可能定稿的毫秒數（-1 無待定稿文字）。
+         *  呼叫端以此排程，不再固定等 850ms：音訊停頓已滿足時
+         *  幾乎立即定稿，短碎片/連接詞延續則等最大等待或下一段
+         *  辨識結果合併（新結果到達時呼叫端重新排程）。 */
+        synchronized long tickDelayMillis(double now) {
+            String text = partialText();
+            if (text.isEmpty() || pendingSince < 0) return -1;
+            double maxDeadline = pendingSince + MAX_WAIT_SECONDS;
+            boolean hold = endsWithContinuation(text)
+                    || isShortFragment(text);
+            double deadline = hold ? maxDeadline
+                    : Math.min(lastChangeAt + PAUSE_SECONDS, maxDeadline);
+            return Math.max(0, Math.round((deadline - now) * 1000));
         }
 
         /** 使用者停止時定稿剩餘文字。 */

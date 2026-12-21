@@ -89,4 +89,20 @@ public class SubtitlePipelineTest {
         assertTrue(w.split("\n").length <= 2);
         assertEquals("短句", SubtitlePipeline.SubtitleWrap.wrap("短句", 10));
     }
+
+    @Test public void speechEndPauseNotDoubleCounted() {
+        // v1.6.21：切塊已等停頓，語音結束在辨識結果到達前 2 秒，
+        // tick 立即以停頓定稿，不再多等約 0.8 秒
+        SubtitlePipeline.Segmenter seg = new SubtitlePipeline.Segmenter();
+        assertTrue(seg.ingest("これはテストです", true, 10.0, 8.0).isEmpty());
+        assertEquals(0, seg.tickDelayMillis(10.0));
+        java.util.List<SubtitlePipeline.Segment> out = seg.tick(10.0);
+        assertEquals(1, out.size());
+        assertEquals("停頓", out.get(0).reason);
+        // 短碎片仍延續合併：tick 延遲到最大等待，不強制碎句
+        SubtitlePipeline.Segmenter seg2 = new SubtitlePipeline.Segmenter();
+        seg2.ingest("今日は", true, 0, -1);
+        assertTrue(seg2.tickDelayMillis(0) > 6000);
+        assertTrue(seg2.tick(1.0).isEmpty());
+    }
 }
