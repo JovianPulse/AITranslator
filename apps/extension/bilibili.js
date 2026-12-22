@@ -352,11 +352,11 @@
     return Number(speechFrames || 0) >= MIN_SPEECH_FRAMES;
   }
 
-  const LOGIN_BOUNDARY = "登入邊界：插件不讀取/外傳 SESSDATA Cookie、不要求貼 Cookie；" +
-    "Bilibili 頁面本身已登入時，只用頁面顯示內容（字幕 DOM／播放音訊）。" +
-    "若 Bilibili 跳出登入提示，可關閉提示繼續匿名觀看（畫質／官方字幕可能受限）；" +
+  const LOGIN_BOUNDARY = "插件不讀 Cookie；" +
+    "只用頁面顯示內容。" +
+    "登入提示可關閉提示繼續匿名觀看；" +
     "插件不代登入，要登入請在官方頁自行登入。" +
-    "地區／會員／付費內容不繞過，看不到的內容插件也看不到。";
+    "地區／會員限制不繞過。";
 
   const apiObj = { md5, wbiKeyFromUrl, getMixinKey, encWbi, parseBilibiliUrl,
     isBilibiliHost, SEARCH_TYPES, searchPageUrl, stripTags, fmtCount,

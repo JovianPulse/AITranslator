@@ -72,13 +72,13 @@ const PROVIDER_PRESETS = {
     needsKey: true, note: "雲端服務：音訊/文字/圖片會送出，可能產生費用，請確認隱私政策。" },
   openrouter: { label: "OpenRouter", endpoint: "https://openrouter.ai/api/v1",
     sttModel: "", translateModel: "openai/gpt-4o-mini", visionModel: "openai/gpt-4o-mini",
-    needsKey: true, note: "雲端聚合服務，會產生費用；語音辨識支援依模型而定，無 STT 時請用字幕軌或本地後端辨識。" },
+    needsKey: true, note: "雲端服務，會收費；辨識依模型支援。" },
   ollama: { label: "Ollama（本機）", endpoint: "http://localhost:11434/v1",
     sttModel: "", translateModel: "qwen2.5:7b", visionModel: "llava",
-    needsKey: false, note: "本機服務、免雲端費用；Ollama 一般不提供 Whisper 語音辨識端點，辨識請用字幕軌或 Windows 本地版。模型需先自行 pull。" },
+    needsKey: false, note: "本機服務免雲端費；無語音辨識，模型需先 pull。" },
   lmstudio: { label: "LM Studio（本機）", endpoint: "http://localhost:1234/v1",
     sttModel: "", translateModel: "", visionModel: "",
-    needsKey: false, note: "本機服務、免雲端費用；需先在 LM Studio 載入模型並啟動 Local Server，模型名稱用「取得模型清單」選。無語音辨識端點。" },
+    needsKey: false, note: "本機服務免雲端費；先載入模型並啟動 Local Server，無語音辨識。" },
   custom: { label: "自訂 OpenAI 相容端點", endpoint: "", sttModel: "", translateModel: "", visionModel: "",
     needsKey: true, note: "自填位址/模型/金鑰；費用與隱私依該服務政策。" },
   // v0.7.1：免金鑰公開端點正式支援（不要求假金鑰）；sttModel=null 表示套用時不改 STT。
@@ -87,7 +87,7 @@ const PROVIDER_PRESETS = {
     endpoint: "https://index-translate.bilibili.com/v1", sttModel: null,
     translateModel: "Index-Translate-35B-A3B", visionModel: "Index-Translate-35B-A3B",
     needsKey: false, viaLocalProxy: true,
-    note: "免費公開服務、免申請免金鑰；文字/圖片會送到 Bilibili 伺服器翻譯，官方未公布額度/限流/資料保留/可用性保證，可能限流、變更或停用，失敗退回既有後端。非預設，只有你按範本並啟用才用。插件直連會被 WAF 回 412，須經 Windows 本地版代理：本地版開啟（區網模式）並在本地版設定套用同一範本，插件填區網位址/token。只能翻譯文字/圖片，不能取得 B 站站內 AI 字幕或影片音訊；不改你的 STT 設定。" }
+    note: "免費免金鑰；文字／圖片送 Bilibili，無可用性保證，須經 Windows 本地版代理（直連被擋 412）。" },
 };
 const INDEX_TRANSLATE = { endpoint: "https://index-translate.bilibili.com/v1",
   host: "index-translate.bilibili.com", model: "Index-Translate-35B-A3B",
@@ -223,9 +223,9 @@ function refineStatus(s) {
   const available = enabled && s.indexTranslateEnabled === true && !!s.localUrl;
   return { enabled, available,
     reason: !enabled ? "雙軌精修已關閉（設定或 popup 可開啟），只顯示快速軌譯文。"
-      : s.indexTranslateEnabled !== true ? "精修不可用：尚未啟用 Bilibili Index-Translate 範本（設定頁套用並啟用後，精修才會經本地版代理送出）；目前只顯示快速軌譯文。"
-      : !s.localUrl ? "精修不可用：未連 Windows 本地版（插件直連 Index 會被 WAF 回 412）；請填本地版區網位址/token 並開啟本地版。目前只顯示快速軌譯文。"
-      : "雙軌精修開啟：快速軌即時顯示，Index 精修經 Windows 本地版代理批次回來只替換對應句（文字送 Bilibili）。" };
+      : s.indexTranslateEnabled !== true ? "精修不可用：未啟用 Index 範本，只顯示快速軌。"
+      : !s.localUrl ? "精修不可用：未連 Windows 本地版，只顯示快速軌。"
+      : "雙軌精修開啟（文字送 Bilibili）。" };
 }
 
 // ---------- 簡→繁（與 App/本地版共用規格：目標繁體時轉換，台灣用語優先） ----------
@@ -451,12 +451,12 @@ function recommendPath(s, hasCaptions) {
   if (s.indexTranslateEnabled === true)
     return { path: "index-proxy", label: "Bilibili Index-Translate（經 Windows 本地版代理）",
       reason: backendReadyFor(s, "local")
-        ? "已啟用免費公開 API 範本（免金鑰、文字/圖片送 Bilibili、無額度/可用性保證）；需本地版開啟並已在本地版套用同一範本，失敗退回既有後端。"
-        : "已啟用範本但未設定 Windows 本地版位址：插件直連會被 WAF 回 412，未連本地版時此範本不可用，請先填區網位址/token 並開啟本地版。" };
+        ? "已啟用 Index 範本（免金鑰、送 Bilibili、無保證；需本地版代理）。"
+        : "已啟用範本但未連 Windows 本地版，此範本不可用。" };
   if (hasCaptions) return { path: "captions", label: "字幕軌翻譯", reason: "影片已有字幕軌，只需翻譯、不需辨識，最快也最省。" };
   if (backendReadyFor(s, "local")) return { path: "local", label: "Windows 本地後端", reason: "已設定本地版位址，音訊不送雲端、無雲端費用。" };
   if (backendReadyFor(s, "openai")) return { path: "openai", label: "雲端 OpenAI 相容服務", reason: "已設定雲端端點；會產生費用，音訊／文字會送到該服務。" };
-  return { path: "none", label: "尚未設定後端", reason: "請先選一條：有電腦選 Windows 本地版，沒電腦選雲端並填金鑰。插件不能連 Muse、本身不含模型。" };
+  return { path: "none", label: "尚未設定後端", reason: "有電腦選 Windows 本地版，沒電腦選雲端；插件不能連 Muse。" };
 }
 
 async function fetchJson(url, opts, timeoutMs, label) {
@@ -632,7 +632,7 @@ async function translate(s, text, opts) {
           b !== "local" && !(b === "openai" && isIndexEndpoint(s.translateEndpoint))))
       : backendOrder(s);
   }
-  if (!order.length) throw new Error("尚未設定翻譯後端：請開啟設定，選 Windows 本地版或填雲端端點與金鑰。插件不能連 Muse。");
+  if (!order.length) throw new Error("尚未設定後端，請開啟設定選本地版或雲端。插件不能連 Muse。");
   const t0 = Date.now(); let lastErr = null;
   for (let i = 0; i < order.length; i++) {
     const backend = order[i];
@@ -767,7 +767,7 @@ async function translateBatch(s, texts, opts) {
   return translateBatchExisting(s, list, opts, backendOrder(s));
 }
 async function translateBatchExisting(s, list, opts, order) {
-  if (!order.length) throw new Error("尚未設定翻譯後端：請開啟設定，選 Windows 本地版或填雲端端點與金鑰。插件不能連 Muse、本身不含模型。");
+  if (!order.length) throw new Error("尚未設定後端，請開啟設定選本地版或雲端。插件不能連 Muse。");
   let lastErr = null;
   for (let i = 0; i < order.length; i++) {
     const backend = order[i];
@@ -1117,7 +1117,7 @@ async function ocrImage(s, dataUrl) {
   const model = s.visionModel || s.translateModel;
   const key = s.visionKey || s.translateKey;
   if (!endpoint || !model) {
-    throw new Error("圖片 OCR 需要雲端視覺模型：請在設定填視覺（OCR）端點與支援圖片的模型（或翻譯端點/模型）與金鑰；或改用 Android App 的 ML Kit 離線 OCR。插件本身不含 OCR 模型。");
+    throw new Error("圖片需雲端視覺模型，請在設定填端點／模型／金鑰。");
   }
   const out = await fetchChat(s, endpoint, key, { model, temperature: 0, messages: [
     { role: "user", content: [

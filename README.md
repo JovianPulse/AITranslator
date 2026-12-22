@@ -15,13 +15,13 @@
 |---|---|---|---|
 | Android App | `apps/android/` | [v1.6.26 prerelease](https://github.com/JovianPulse/AITranslator/releases/tag/android-v1.6.26)（debug 簽章、arm64-v8a 29,980,875 bytes，四 ABI；解除安裝重裝、設定／模型重置） | App 內說明逐頁精簡（待真機確認）；含 v1.6.25 更新檢查 |
 | Windows 本地版 | `apps/windows/` | [v1.6.19 prerelease](https://github.com/JovianPulse/AITranslator/releases/tag/windows-v1.6.19)（ZIP 717,780 bytes） | 更新檢查＋確認下載覆蓋更新保留 `data/`（已實作待真機複測）；含前版四件修復 |
-| 瀏覽器插件 | `apps/extension/` | [v0.7.7](https://github.com/JovianPulse/AITranslator/releases/tag/extension-v0.7.7)（ZIP／XPI 各 155,611 bytes，XPI 未簽章） | 疊加按鈕移出播放器四角、直播聊天可捲動看歷史、播放設定面板、介面減雜（已修待真機複測） |
+| 瀏覽器插件 | `apps/extension/` | [v0.7.8](https://github.com/JovianPulse/AITranslator/releases/tag/extension-v0.7.8)（ZIP／XPI 各 __EXT_SIZE__ bytes，XPI 未簽章） | 程式內說明文案精簡（待真瀏覽器確認）；含 v0.7.7 疊加不壓四角／聊天捲動／播放設定 |
 | iOS 原型 | `apps/ios/` | [v0.4.6 unsigned](https://github.com/JovianPulse/AITranslator/releases/tag/ios-v0.4.6)（IPA 874,569 bytes，不能裝真 iPhone；無真機、僅 CI） | 疊加按鈕移出播放器四角、直播聊天可捲動看歷史、播放設定面板、介面減雜（已修待真機複測） |
 | macOS 版 | `apps/macos/` | [v0.1.7 universal 未公證](https://github.com/JovianPulse/AITranslator/releases/tag/macos-v0.1.7)（DMG 2,019,228 bytes；無真機、僅 CI） | 疊加按鈕移出播放器四角、直播聊天可捲動看歷史、播放設定面板、介面減雜（已修待真機複測） |
 | Muse 空間版 | 原始碼不在 repo | space-2026.12.21.21 | 疊加按鈕移出播放器四角、直播聊天可捲動看歷史、播放設定面板、介面減雜（已修待真機複測） |
 
 repo 已於 2026-12-21 改公開（切換前全歷史敏感資料掃描乾淨），
-GitHub Actions 標準 runner 不限量；Android v1.6.26 說明精簡已發 prerelease（待真機確認）；v1.6.25 更新檢查＋Windows v1.6.19 已實作待真機複測，其餘四版維持空間 space-2026.12.21.21、插件 v0.7.7、iOS v0.4.6、macOS v0.1.7；前輪四件修復六版已發，已修待真機複測（iOS／macOS 無真機、僅 CI）。
+GitHub Actions 標準 runner 不限量；Android v1.6.26 說明精簡已發 prerelease（待真機確認）；v1.6.25 更新檢查＋Windows v1.6.19 已實作待真機複測，插件 v0.7.8 說明精簡已發 prerelease（待真瀏覽器確認）；其餘三版維持空間 space-2026.12.21.21、iOS v0.4.6、macOS v0.1.7；前輪四件修復六版已發，已修待真機複測（iOS／macOS 無真機、僅 CI）。
 
 ## 功能總覽
 

@@ -5,7 +5,7 @@ const fs = require("fs");
 const path = require("path");
 const read = (f) => fs.readFileSync(path.join(__dirname, "..", f), "utf8");
 const manifest = JSON.parse(read("manifest.json"));
-assert.strictEqual(manifest.version, "0.7.7");
+assert.strictEqual(manifest.version, "0.7.8");
 
 const css = read("content.css");
 const content = read("content.js");
@@ -38,12 +38,12 @@ for (const k of ['playbackBtn.id = "ailt-playback-btn"',
                  "buildPlaybackUI", "refreshPlaybackPanel",
                  "v.playbackRate = parseFloat", "v.volume =",
                  "v.muted = !v.muted", "toggleSubtitleOverlay",
-                 "找不到可控制的影片元素", "不假裝能調",
-                 "官方字幕（CC）", "aria-pressed",
-                 "自動畫質依即時網速降檔", "設定齒輪手動選較高畫質",
-                 "程式無法強制鎖定畫質", "指定畫質 API 已棄用",
-                 "目前影片解析度：", "讀不到，不假造數字",
-                 "翻面：插件在官方頁面不提供翻面",
+                 "找不到影片，速度／音量請用播放器設定",
+                 "官方字幕請按播放器 CC 按鈕", "aria-pressed",
+                 "依網速自動降檔", "按齒輪手動選",
+                 "程式無法鎖定畫質",
+                 "目前影片解析度：", "畫質以播放器齒輪顯示為準",
+                 "插件不提供翻面",
                  "requestFullscreen"]) {
   assert.ok(content.includes(k), "content missing " + k);
 }

@@ -42,6 +42,7 @@ jobs:
           node tests/test_v073.js
           node tests/test_v075.js
           node tests/test_v077.js
+          node tests/test_v078.js
           VER=$(python3 -c "import json;print(json.load(open('manifest.json'))['version'])")
           echo "VER=$VER" >> "$GITHUB_ENV"
           echo "Extension version: $VER"
@@ -75,12 +76,11 @@ jobs:
             愛翻譯（AI 翻譯）瀏覽器插件 v${{ env.VER }}（prerelease）
 
             ## 本版變更
-            - 疊加不壓四角：浮動按鈕改右側中段直排，全螢幕聊天／留言面板與字幕疊加避開 CC／齒輪與底部控制列（插件無自家全螢幕／翻面鈕、用播放器全螢幕）。
-            - 聊天可捲動看歷史，不強制跳底，新訊息計數提示回到底部。
-            - 新增播放設定面板「播」：速度／音量／靜音、翻譯字幕開關、官方 CC 引導與畫質白話說明（程式無法鎖定畫質）。
-            - 介面減雜：聊天狀態一行摘要＋統計收合、popup 長說明收合，功能不刪。
+            - 說明文案精簡：popup、浮動面板（譯／聊／史／評／播）、設定／登入／後端、聊天填框與留言面板過長說明縮成一句白話，重複刪除、詳細收合。
+            - 必要邊界各留一句：需 Windows 本地後端、不能連 Muse、Google 未實作 OAuth 走官方頁、B站 QR 非官方端點。
+            - 功能與入口不刪，浮動按鈕維持右側中段不擋四角。
 
-            安裝：桌機 Edge／Chrome 解壓 ZIP 後開發者模式「載入未封裝」選資料夾；Firefox 桌面以 about:debugging 暫時載入 XPI，Firefox Android 需 AMO 簽章、手機 Chrome／Edge 不支援側載。
-            簽章／影響：XPI 未簽章（Firefox 暫時載入於瀏覽器重啟後消失）；插件不含模型、不能連 Muse，需自備雲端或 Windows 本地後端。
-            待實測：真瀏覽器複測全螢幕位置／聊天捲動／播放控制（fixture 測試全過含 test_v077）。
+            安裝：桌機 Edge／Chrome 解壓 ZIP 後開發者模式「載入未封裝」選資料夾；Firefox 桌面以 about:debugging 暫時載入 XPI。
+            簽章／影響：XPI 未簽章，Firefox Android 不能直接安裝（需 AMO 簽章），重啟後暫時載入消失。
+            待實測：真瀏覽器逐頁確認精簡文案與浮動面板（fixture 測試含 test_v078）。
             詳細：[功能矩陣](https://github.com/JovianPulse/AITranslator/blob/main/docs/FEATURES.md)・[已知問題與待辦](https://github.com/JovianPulse/AITranslator/blob/main/docs/ISSUES.md)

@@ -7,11 +7,11 @@
 <button id="translateBtn" class="big">翻譯</button>
 <label style="margin-top:18px">圖片／截圖（需雲端視覺模型）</label>
 <input type="file" id="imageFile" accept="image/*">
-<p class="note">插件不內建 OCR 模型；圖片會送到你設定的雲端視覺模型辨識再翻譯，可能產生費用。離線 OCR 請用 Android App（ML Kit）。</p>
+<p class="note">圖片送雲端視覺模型辨識，可能收費；插件不含 OCR 模型。</p>
 <div id="textOut" class="out">結果會顯示在這裡。</div>
 <button id="copyBtn" class="big" style="background:#555">複製譯文</button></section>
 <section id="tab-voice" class="hidden">
-<p class="note">點按開始說話、再點按結束。辨識與翻譯走你設定的本地／雲端後端；瀏覽器會要求麥克風權限。</p>
+<p class="note">點按開始／結束說話，需麥克風權限。</p>
 <div class="duo">
 <div class="card"><label>我說的語言</label><select id="langA"></select><button id="recA" class="big">🎙 我來說</button><div id="outA" class="out"></div></div>
 <div class="card"><label>對方語言</label><select id="langB"></select><button id="recB" class="big">🎙 對方說</button><div id="outB" class="out"></div></div>

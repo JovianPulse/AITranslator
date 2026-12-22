@@ -1,16 +1,16 @@
 <!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>愛翻譯（AI 翻譯）</title>
 <style>body{font-family:system-ui,sans-serif;width:320px;padding:14px;font-size:15px;margin:0}h3{margin:0 0 4px}.sub{color:#555;font-size:13px;margin-bottom:10px}.tabs{display:flex;gap:6px;margin-bottom:10px}.tabs button{flex:1;padding:9px 2px;border:1px solid #ccc;background:#f6f6f6;border-radius:8px;cursor:pointer}.tabs button.on{background:#1a73e8;color:#fff;border-color:#1a73e8}.big{width:100%;padding:14px;font-size:17px;border:0;border-radius:10px;background:#1a73e8;color:#fff;cursor:pointer}.big.off{background:#888}label{display:block;margin:10px 0}select,textarea{width:100%;padding:10px;font-size:15px;box-sizing:border-box}textarea{min-height:76px}.row{display:flex;gap:8px}.row button{flex:1;padding:11px;border-radius:8px;border:1px solid #ccc;background:#fff;cursor:pointer}#status,#textResult{background:#f4f4f4;border-radius:8px;padding:10px;font-size:13px;margin-top:10px;white-space:pre-wrap}.hidden{display:none}</style></head>
-<body><h3>愛翻譯（AI 翻譯）</h3><div class="sub">影片字幕・聊天室（直播／重播）・搜尋・文字・語音對話 <span id="ver"></span><br>聊天翻譯／發言在播放頁點「聊」</div>
+<body><h3>愛翻譯（AI 翻譯）</h3><div class="sub">字幕・聊天・搜尋・文字・語音 <span id="ver"></span>（聊天在播放頁點「聊」）</div>
 <div class="tabs"><button data-tab="video" class="on">🎬 影片</button><button data-tab="text">🖼 文字</button><button data-tab="voice">🎙 語音</button><button data-tab="search">🔍 搜尋</button></div>
 <section id="tab-video"><button id="enabledBtn" class="big">字幕翻譯：開啟中</button>
 <label><input type="checkbox" id="bilingual"> 雙語顯示（原文＋譯文）</label>
-<label><input type="checkbox" id="refineEnabled"> 雙軌精修字幕（快速軌即時＋Index 批次精修，須啟用 Index 範本並連 Windows 本地版；未連時明示不可用、只顯示快速軌）</label>
+<label><input type="checkbox" id="refineEnabled"> 雙軌精修（需 Index 範本＋Windows 本地版，未連只顯示快速軌）</label>
 <label>翻譯成<select id="targetLang"></select></label><div id="status">讀取狀態中…</div></section>
 <section id="tab-text" class="hidden"><textarea id="textInput" placeholder="貼上要翻譯的文字"></textarea>
 <button id="textTranslate" class="big">翻譯文字</button>
 <div class="row" style="margin-top:8px"><button id="openImage">圖片／截圖翻譯</button><button id="copyText">複製譯文</button></div>
-<div id="textResult">圖片翻譯在完整頁面操作（需雲端視覺模型）。</div></section>
-<section id="tab-voice" class="hidden"><p class="sub">語音與雙語對話翻譯在完整頁面操作，錄音時頁面不會被關閉。</p>
+<div id="textResult">圖片翻譯在完整頁（需雲端視覺模型）。</div></section>
+<section id="tab-voice" class="hidden"><p class="sub">語音／對話在完整頁操作。</p>
 <button id="openVoice" class="big">開啟語音／對話翻譯</button></section>
 <section id="tab-search" class="hidden">
 <label>平台<select id="searchPlatform"><option value="youtube">YouTube</option><option value="twitch">Twitch</option><option value="bilibili">Bilibili</option></select></label>
@@ -26,13 +26,13 @@
 <label>譯後關鍵字（可見可改）<input id="biliKeywordTranslated" type="text" placeholder="翻譯後會填在這裡，可自行修改" style="width:100%;padding:10px;font-size:15px;box-sizing:border-box"></label>
 <label><input type="checkbox" id="biliUseTranslatedKeyword"> 使用譯後關鍵字搜尋（未勾選用上方原文）</label>
 <div id="biliKeywordNote" style="font-size:13px;color:#555"></div>
-<label><input type="checkbox" id="biliTranslateResults" checked> 翻譯搜尋結果（標題／簡介／UP主批次翻譯＋快取去重；失敗保留原文）</label>
+<label><input type="checkbox" id="biliTranslateResults" checked> 翻譯搜尋結果（失敗保留原文）</label>
 <button id="biliToggleOriginal" style="display:none;width:100%;padding:10px;border-radius:8px;border:1px solid #ccc;background:#fff;cursor:pointer">切換原文／譯文</button>
 <button id="searchBilibili" class="big">搜尋 Bilibili（關鍵字會送到 Bilibili）</button>
-<details style="margin-top:8px"><summary>Bilibili 搜尋/字幕說明</summary><div id="biliNote" style="background:#fef7e0;border-radius:8px;padding:10px;font-size:13px;margin-top:6px">Bilibili 搜尋走自寫 WBI 簽名、未登入查詢，不讀取/外傳 SESSDATA Cookie、不要求貼 Cookie；頁面本身已登入時只用頁面顯示內容。地區／會員／付費不繞過；412 風控會明示並給搜尋頁備援，不偽造指紋。字幕：播放頁官方 CC/AI 字幕優先翻譯，無字幕擷取播放音訊辨識，彈幕不會被當字幕。</div></details>
+<details style="margin-top:8px"><summary>Bilibili 搜尋/字幕說明</summary><div id="biliNote" style="background:#fef7e0;border-radius:8px;padding:10px;font-size:13px;margin-top:6px">不讀 Cookie、不繞地區／會員限制；字幕先用官方 CC，無字幕才擷取音訊辨識。</div></details>
 <div id="biliHistory" style="margin-top:8px"></div>
 </div>
-<details style="margin-top:10px"><summary>搜尋三路說明</summary><div id="searchNote" style="background:#f4f4f4;border-radius:8px;padding:10px;font-size:13px;margin-top:6px">①頁面 DOM（主路徑）：開啟平台搜尋頁，再點「聊」→「搜尋直播」→「讀本頁搜尋結果」。②Twitch 免金鑰公開目錄備援（非全站搜尋）。③Twitch 官方登入後 Helix 完整搜尋（設定頁 5 步自建 Client ID）。</div></details>
+<details style="margin-top:10px"><summary>搜尋三路說明</summary><div id="searchNote" style="background:#f4f4f4;border-radius:8px;padding:10px;font-size:13px;margin-top:6px">①開平台搜尋頁讀結果 ②Twitch 目錄備援（非全站）③Twitch 登入後完整搜尋。</div></details>
 <div id="searchGuidance" style="background:#fef7e0;border-radius:8px;padding:10px;font-size:13px;margin-top:8px"></div>
 <div id="searchResults" style="margin-top:8px"></div>
 <button id="searchNext" style="display:none;width:100%;padding:10px;border-radius:8px;border:1px solid #ccc;background:#fff;cursor:pointer">下一頁（Helix）</button>

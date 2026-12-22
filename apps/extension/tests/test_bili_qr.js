@@ -6,7 +6,7 @@ const path = require("path");
 const read = (f) => fs.readFileSync(path.join(__dirname, "..", f), "utf8");
 
 const manifest = JSON.parse(read("manifest.json"));
-assert.strictEqual(manifest.version, "0.7.7");
+assert.strictEqual(manifest.version, "0.7.8");
 assert.ok(manifest.host_permissions.includes("https://passport.bilibili.com/*"));
 assert.ok(!manifest.permissions.includes("cookies"), "不申請 cookies 權限");
 assert.ok(manifest.description.includes("passport.bilibili.com"));

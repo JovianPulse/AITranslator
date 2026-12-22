@@ -5,7 +5,7 @@ for(const[v,t]of LANGS){const o=document.createElement("option");o.value=v;o.tex
 let settings={};
 async function load(){const got=await api.storage.local.get("settings");settings=Object.assign({enabled:true,bilingual:true,targetLang:"zh-TW",backend:"none",refineEnabled:true,searchTranslateEnabled:true},got.settings||{});render();
 const r=await sendMsg({type:"recommend"});
-const rec=r&&r.recommend;const st=r&&r.status;const confList=st?[st.local.configured?"本地版":null,st.openai.configured?"雲端/本機相容":null].filter(Boolean):[];const conf=st?("\n已設定："+(confList.length?confList.join("＋"):"無")):"";$("status").textContent=rec?"推薦路徑："+rec.label+"\n"+rec.reason+conf+"\n下一步：開啟 YouTube／Twitch／Bilibili 影片，有字幕軌請開 CC（Bilibili 官方 CC/AI 字幕優先，無字幕擷取播放音訊）。":"尚未設定後端：點下方設定，選本地版或雲端。插件不能連 Muse。";}
+const rec=r&&r.recommend;const st=r&&r.status;const confList=st?[st.local.configured?"本地版":null,st.openai.configured?"雲端/本機相容":null].filter(Boolean):[];const conf=st?("\n已設定："+(confList.length?confList.join("＋"):"無")):"";$("status").textContent=rec?"推薦路徑："+rec.label+"\n"+rec.reason+conf+"\n下一步：開啟影片，有字幕請開 CC。":"尚未設定後端：點下方設定，選本地版或雲端。插件不能連 Muse。";}
 function render(){$("enabledBtn").textContent=settings.enabled?"字幕翻譯：開啟中（點按關閉）":"字幕翻譯：已關閉（點按開啟）";$("enabledBtn").classList.toggle("off",!settings.enabled);$("bilingual").checked=!!settings.bilingual;$("refineEnabled").checked=settings.refineEnabled!==false;$("biliTranslateResults").checked=settings.searchTranslateEnabled!==false;$("targetLang").value=settings.targetLang;}
 async function save(patch){const got=await api.storage.local.get("settings");settings=Object.assign({},got.settings||{},patch);await api.storage.local.set({settings});render();}
 document.querySelectorAll(".tabs button").forEach((b)=>b.addEventListener("click",()=>{document.querySelectorAll(".tabs button").forEach((x)=>x.classList.toggle("on",x===b));for(const t of["video","text","voice","search"])$("tab-"+t).classList.toggle("hidden",t!==b.dataset.tab);}));
@@ -59,7 +59,7 @@ function renderTwitchResults(r){
   if(!r.results||!r.results.length){
     const d=document.createElement("div");d.style.cssText="font-size:13px;padding:10px";
     d.textContent=r.source==="directory"
-      ?"目錄備援沒找到符合的直播（非全站搜尋，找不到不代表沒開播）。下一步：換關鍵字、取消「只看直播」、開平台搜尋頁讀 DOM，或官方登入走 Helix 完整搜尋。"
+      ?"目錄備援沒找到（非全站）：換關鍵字或開搜尋頁。"
       :"Helix 沒找到符合的頻道。下一步：換關鍵字或取消「只看直播」再搜。";
     box.appendChild(d);return;
   }
@@ -236,7 +236,7 @@ $("biliKeywordTranslate").addEventListener("click",async()=>{
   if(r&&r.ok&&r.translated){
     $("biliKeywordTranslated").value=r.translated.trim();
     $("biliUseTranslatedKeyword").checked=true;
-    $("biliKeywordNote").textContent="譯後關鍵字已填入下方欄位，可自行修改；勾選「使用譯後關鍵字搜尋」時才會用它搜尋，取消勾選用原文。";
+    $("biliKeywordNote").textContent="譯後關鍵字可改，勾選後才用它搜尋。";
   }else{
     $("biliKeywordNote").textContent="關鍵字翻譯失敗，保留原文搜尋："+((r&&r.error)||"後端無回應");
   }
@@ -248,9 +248,9 @@ function refreshSearchPlatform(){
   $("searchLive").closest("label").style.display=isBili?"none":"";
   $("searchGuidance").style.display=isBili?"none":"";
   if(isBili){biliOrders();biliHistoryRender();
-    $("searchNote").textContent="Bilibili：上方搜尋（影片/直播/番劇、排序、下一頁、歷史），或「開啟平台搜尋頁」開 Bilibili 搜尋頁。貼 BV/av/多P/ep/ss/直播/b23 連結可直接辨識開啟。";}
+    $("searchNote").textContent="上方搜尋，或貼 BV／直播等連結直接開啟。";}
   else{$("biliNext").style.display="none";$("biliFallback").style.display="none";
-    $("searchNote").textContent="①頁面 DOM（主路徑）：開啟平台搜尋頁，再點「聊」→「搜尋直播」→「讀本頁搜尋結果」。②Twitch 免金鑰公開目錄備援（非全站搜尋）。③Twitch 官方登入後 Helix 完整搜尋（設定頁 5 步自建 Client ID）。";
+    $("searchNote").textContent="①開搜尋頁讀結果 ②目錄備援（非全站）③登入後完整搜尋。";
     refreshTwitchGuidance();}
 }
 $("searchBilibili").addEventListener("click",()=>runBilibiliSearch(1));

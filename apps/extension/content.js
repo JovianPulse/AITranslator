@@ -81,7 +81,7 @@
       try {
         let done = false;
         const fin = (r) => { if (!done) { done = true; resolve(r || { ok: false, error: "插件背景無回應" }); } };
-        const timer = setTimeout(() => fin({ ok: false, error: "插件背景逾時無回應（65 秒）。下一步：重新整理頁面；仍不行請重新載入插件。" }), 65000);
+        const timer = setTimeout(() => fin({ ok: false, error: "插件逾時無回應，請重新整理頁面。" }), 65000);
         const wrap = (r) => { clearTimeout(timer); fin(r); };
         const p = api.runtime.sendMessage(msg, wrap);
         if (p && p.then) p.then(wrap, (e) => wrap({ ok: false, error: String(e) }));
@@ -166,8 +166,8 @@
     const ok = !!v;
     rate.disabled = vol.disabled = mute.disabled = !ok;
     cap.textContent = ok
-      ? "你已在官方頁面：速度與音量可直接控制下方影片（直播速度依平台支援，設定後以播放器實際為準）。"
-      : "目前頁面找不到可控制的影片元素，速度/音量不能調（不假裝能調）；請用播放器自己的設定。";
+      ? "速度／音量直接控制下方影片。"
+      : "找不到影片，速度／音量請用播放器設定。";
     if (v) {
       rate.value = String(v.playbackRate);
       vol.value = String(Math.round(v.volume * 100));
@@ -176,9 +176,9 @@
     sub.textContent = "翻譯字幕：" + (overlay.style.display === "none" ? "關" : "開");
     quality.textContent = (v && v.videoWidth)
       ? "目前影片解析度：" + v.videoWidth + "×" + v.videoHeight + "（自動畫質會依網速變動）"
-      : "目前畫質/解析度讀不到，不假造數字；以播放器齒輪顯示為準。";
+      : "畫質以播放器齒輪顯示為準。";
     const ccBtn = document.querySelector(".ytp-subtitles-button");
-    cc.textContent = "官方字幕（CC）：開/關請按播放器自己的 CC 按鈕（我方按鈕已移開、不會擋住）" +
+    cc.textContent = "官方字幕請按播放器 CC 按鈕。" +
       (ccBtn ? "；目前 CC 狀態（播放器回報）：" +
         (ccBtn.getAttribute("aria-pressed") === "true" ? "開" : "關") : "") + "。";
   }
@@ -209,9 +209,9 @@
       '<button type="button" id="ailt-pb-mute">靜音</button></div>' +
       '<div class="ailt-pb-row"><button type="button" id="ailt-pb-subtitle">翻譯字幕：開</button></div>' +
       '<div class="ailt-note" id="ailt-pb-cc"></div>' +
-      '<div class="ailt-note">畫質：播放到一半畫質突然變差，多半是自動畫質依即時網速降檔（網路變慢先降畫質保播放不中斷）。你已在官方頁面，可按播放器設定齒輪手動選較高畫質；網路不穩仍可能緩衝或再降檔，程式無法強制鎖定畫質（指定畫質 API 已棄用不生效）。</div>' +
+      '<div class="ailt-note">畫質變差多半是依網速自動降檔；可按齒輪手動選，程式無法鎖定畫質。</div>' +
       '<div class="ailt-note" id="ailt-pb-quality-now"></div>' +
-      '<div class="ailt-note">翻面：插件在官方頁面不提供翻面（不假裝）；直式/橫式請用裝置方向，穩定高畫質與完整控制可用官方 App。</div>' +
+      '<div class="ailt-note">插件不提供翻面，請用裝置方向。</div>' +
       '<div class="ailt-pb-row"><button type="button" id="ailt-pb-fs">⛶ 全螢幕</button>' +
       '<button type="button" id="ailt-pb-close">關閉</button></div>';
     document.documentElement.appendChild(playbackPanel);
@@ -286,8 +286,8 @@
     if (!settings.indexTranslateEnabled || !settings.localUrl) {
       e.status = "unavailable";
       refineNoteShown = !settings.indexTranslateEnabled
-        ? "精修不可用：尚未啟用 Index 範本（設定頁套用並啟用），只顯示快速軌。"
-        : "精修不可用：未連 Windows 本地版（直連 Index 會被 WAF 412），只顯示快速軌。";
+        ? "精修不可用：未啟用 Index 範本，只顯示快速軌。"
+        : "精修不可用：未連 Windows 本地版，只顯示快速軌。";
       return;
     }
     e.status = "pending";
@@ -489,7 +489,7 @@
       return;
     }
     if (!stream || !stream.getAudioTracks().length) {
-      setStatus("擷取不到音訊軌（可能受 DRM 或瀏覽器限制），無法辨識。不會產生假字幕。");
+      setStatus("擷取不到音訊，無法辨識。");
       return;
     }
     const audioOnly = new MediaStream(stream.getAudioTracks());
@@ -565,7 +565,7 @@
     if (!settings || !settings.enabled) return;
     if (checkPlaybackError()) return;
     if (settings.mode === "captionsOnly") { setStatus("只翻既有字幕軌模式：等待頁面字幕出現（請先在播放器開啟 CC" + (isBilibili ? "／AI 字幕" : "") + "）。"); return; }
-    if (!settings.backendReady) { setStatus("尚未設定後端：點插件圖示→設定，填 OpenAI 相容端點金鑰或 Windows 本地版位址。未設定前不會產生字幕。"); return; }
+    if (!settings.backendReady) { setStatus("尚未設定後端（點插件圖示設定），不會產生字幕。"); return; }
     const video = document.querySelector("video");
     if (!video) { setStatus(isBilibili
       ? "Bilibili：" + (biliParsed ? "已辨識 " + biliParsed.label + "，" : "尚未辨識影片（支援 BV/av/多P/ep/ss/直播房間），") +

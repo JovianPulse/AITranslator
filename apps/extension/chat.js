@@ -383,18 +383,18 @@
     if (platform === "bilibili") {
       if (s.isBilibiliLive)
         return s.hasDanmaku
-          ? mk("live", "Bilibili 直播彈幕", "讀取頁面彈幕 DOM（聊天列表優先、浮動彈幕備援），依聊天預設語言偵測/去重/抽樣翻譯；Index 精修俚語經本地版代理。讀不到彈幕照實降級，不讀 Cookie、不連彈幕伺服器。")
-          : mk("unknown", "Bilibili 直播（未讀到彈幕）", "尚未讀到彈幕 DOM：請確認彈幕/聊天欄已開啟且有人發言；若頁面改版或彈幕關閉，插件照實降級、不產生假彈幕，也不讀 Cookie。");
+          ? mk("live", "Bilibili 直播彈幕", "讀頁面彈幕翻譯；讀不到就明示，不讀 Cookie。")
+          : mk("unknown", "Bilibili 直播（未讀到彈幕）", "尚未讀到彈幕：請確認彈幕已開啟且有人發言。");
       if (s.hasDanmaku) return mk("replay", "Bilibili 彈幕（影片）", "讀取頁面彈幕 DOM 跟隨播放呈現翻譯；影片彈幕不能發言，發言請到直播頁。");
-      return mk("none", "無彈幕", "此 Bilibili 頁面未讀到彈幕 DOM（可能彈幕關閉、無人發言或頁面改版）；插件照實降級，不讀 Cookie、不連彈幕伺服器。");
+      return mk("none", "無彈幕", "未讀到彈幕（可能已關閉或無人發言）。");
     }
     if (platform === "twitch" && /^\/videos\/\d+/.test(path)) {
       return s.hasChat
-        ? mk("replay", "存檔聊天重播", "跟隨影片進度讀取頁面聊天重播 DOM；seek 後重新對齊。Twitch IRC 不適用重播。")
+        ? mk("replay", "存檔聊天重播", "跟隨進度顯示聊天重播。")
         : mk("none", "無聊天室", "此存檔沒有聊天重播（可能未開啟或已過期）。");
     }
     if (platform === "youtube") {
-      if (s.hasReplay) return mk("replay", "存檔聊天重播", "跟隨影片進度讀取聊天重播 DOM；seek 後重新對齊。YouTube 無 Innertube 備援。");
+      if (s.hasReplay) return mk("replay", "存檔聊天重播", "跟隨進度顯示聊天重播。");
       if (s.isLive) return mk("live", "直播中", "讀取頁面公開聊天 DOM。");
       if (s.isWatchPage && s.hasChat) return mk("replay", "存檔聊天重播", "已結束直播的聊天重播，跟隨影片進度呈現；seek 後重新對齊。");
       if (s.isWatchPage) return mk("none", "無聊天室", "一般影片或聊天未開啟／已關閉，沒有聊天室可翻譯。");
@@ -507,13 +507,13 @@
     if (!clean) return { ok: false, stage: "empty", error: "沒有可送出的譯文，請先翻譯預覽。" };
     const input = trySelectors(root, SEND_INPUT_SEL[platform]);
     if (!input) return { ok: false, stage: "no-input",
-      error: "找不到頁面聊天輸入框：可能尚未登入、聊天欄未開啟、聊天已關閉，或平台改版。下一步：先在頁面登入並開啟聊天欄，再重試；或用「複製譯文」手動貼上。" };
+      error: "找不到聊天輸入框：請先登入並開啟聊天欄，或複製譯文貼上。" };
     if (!setInputValue(input, clean)) return { ok: false, stage: "fill-failed",
       error: "填入輸入框失敗（平台可能改版）。請用「複製譯文」手動貼上。" };
     if (!sendIt) return { ok: true, stage: "filled", error: "" };
     const btn = trySelectors(root, SEND_BUTTON_SEL[platform]);
     if (!btn || btn.disabled) return { ok: false, stage: "no-send-button",
-      error: "已填入輸入框，但找不到可用的送出按鈕（可能未登入或平台改版）；請在頁面聊天欄自行按送出，或複製譯文手動貼上。" };
+      error: "已填入，請在聊天欄自行按送出。" };
     try { btn.click(); } catch (e) {
       return { ok: false, stage: "send-failed", error: "按下送出按鈕失敗：" + (e && e.message || e) + "；譯文已填入，請自行按送出。" };
     }
@@ -541,7 +541,7 @@
       try {
         let done = false;
         const fin = (r) => { if (!done) { done = true; resolve(r || { ok: false, error: "插件背景無回應" }); } };
-        const timer = setTimeout(() => fin({ ok: false, error: "插件背景逾時無回應（65 秒）。下一步：重新整理頁面；仍不行請重新載入插件。" }), 65000);
+        const timer = setTimeout(() => fin({ ok: false, error: "插件逾時無回應，請重新整理頁面。" }), 65000);
         const wrap = (r) => { clearTimeout(timer); fin(r); };
         const p = api.runtime.sendMessage(msg, wrap);
         if (p && p.then) p.then(wrap, (e) => wrap({ ok: false, error: String(e) }));
@@ -648,7 +648,7 @@
       '<button type="button" id="ailt-search-read">讀本頁搜尋結果</button></div>' +
       '<div class="ailt-row"><button type="button" id="ailt-search-twitch">Twitch 目錄備援／Helix 搜尋</button>' +
       '<button type="button" id="ailt-search-next" style="display:none">下一頁（Helix）</button></div>' +
-      '<div class="ailt-note">搜尋三路、來源明講：①頁面 DOM（主路徑）：開啟平台自己的搜尋頁（YouTube 帶直播篩選參數；Twitch 請點「直播」分頁），再用「讀本頁搜尋結果」讀該頁 DOM，點結果開頁並自動開聊天翻譯（含存檔重播）。②Twitch 免金鑰公開目錄備援：精確頻道／分類＋熱門與中・日・英・韓目錄過濾，非全站搜尋。③Twitch 官方登入後走 Helix 完整搜尋（插件設定頁照 5 步自建 Client ID 登入；未設定時下方會給引導）。</div>' +
+      '<div class="ailt-note">①開平台搜尋頁讀結果 ②目錄備援（非全站）③登入後完整搜尋。</div>' +
       '<div id="ailt-search-results"></div></details>' +
       '<details id="ailt-compose-box"><summary>發言翻譯（填入頁面聊天框）</summary>' +
       '<textarea id="ailt-compose" rows="2" placeholder="輸入中文，譯成直播語言後預覽確認再送出"></textarea>' +
@@ -659,7 +659,7 @@
       '<div class="ailt-row"><button type="button" id="ailt-send-btn">確認送出</button>' +
       '<button type="button" id="ailt-fill-btn">只填入不送</button>' +
       '<button type="button" id="ailt-copy-btn">複製譯文</button></div>' +
-      '<div class="ailt-note">借你已登入的頁面聊天輸入框送出，不需 OAuth、不內建共用 Client ID；Client ID 登入發言是 App／本地／空間版的進階路，插件不需要。未經你預覽確認不會送出；重播／無聊天室不能發言。</div>' +
+      '<div class="ailt-note">預覽確認後填入頁面聊天框送出；重播不能發言。</div>' +
       '<div id="ailt-compose-note"></div></details>' +
       '</div>';
     document.documentElement.appendChild(panel);
@@ -745,7 +745,7 @@
       send({ type: "setChatPrefs", searchLiveOnly: liveOnly });
       if (!q) { searchResultsEl.textContent = "請先輸入關鍵字。"; return; }
       window.open(buildSearchUrl(platform, q, liveOnly), "_blank");
-      searchResultsEl.textContent = "已開啟平台搜尋頁；在該頁點「聊」→「搜尋直播」→「讀本頁搜尋結果」，點結果即可開頁並自動開聊天翻譯。";
+      searchResultsEl.textContent = "已開搜尋頁：點「聊」→「讀本頁搜尋結果」。";
     });
     $("#ailt-search-read").addEventListener("click", readSearchResults);
     $("#ailt-search-twitch").addEventListener("click", () => runTwitchSearch(false, false));
@@ -878,7 +878,7 @@
     if (!r.results || !r.results.length) {
       const d = document.createElement("div");
       d.textContent = r.source === "directory"
-        ? "目錄備援沒找到符合的直播（非全站搜尋，找不到不代表沒開播）。下一步：換關鍵字、取消「只看直播」、用「讀本頁搜尋結果」，或到插件設定頁官方登入走 Helix。"
+        ? "目錄備援沒找到（非全站）：換關鍵字或讀本頁結果。"
         : "Helix 沒找到符合的頻道。下一步：換關鍵字或取消「只看直播」再搜。";
       searchResultsEl.appendChild(d);
       return;
@@ -925,7 +925,7 @@
     searchResultsEl.innerHTML = "";
     if (!results.length) {
       searchResultsEl.textContent = liveOnly
-        ? "本頁未讀到直播結果：請確認在平台搜尋頁、已點「直播」分頁（Twitch）或取消「只看直播」再讀；插件只讀本頁 DOM，不彙整全平台。"
+        ? "本頁未讀到結果：請確認在搜尋頁並點「直播」分頁。"
         : "本頁未讀到搜尋結果：請先用「開啟平台搜尋頁」到搜尋結果頁再讀。";
       return;
     }
@@ -1014,9 +1014,9 @@
     if (chatState.state === "none") {
       emptyEl.textContent = chatState.label + "：" + chatState.hint + " 下一步：用下方「搜尋直播」找直播，或開啟直播／存檔頁。";
     } else if (chatState.state === "replay") {
-      emptyEl.textContent = "存檔聊天重播：跟隨影片進度顯示當時聊天；若一直空白，請確認播放中且聊天重播欄已開啟（YouTube 無 Innertube 備援、Twitch IRC 不適用重播）。";
+      emptyEl.textContent = "聊天重播跟隨進度；空白請確認播放中且重播欄已開。";
     } else if (!settings || !settings.backendReady) {
-      emptyEl.textContent = "等待聊天訊息（只顯示原文）：尚未設定後端，點插件圖示→後端設定後才有譯文。";
+      emptyEl.textContent = "尚未設定後端，只顯示原文（點插件圖示設定）。";
     } else {
       emptyEl.textContent = "等待聊天訊息…請確認聊天欄已開啟；熱門台會抽樣翻譯，丟棄數見狀態列。";
     }
@@ -1122,7 +1122,7 @@
     if (!enabled || translating) return;
     if (!settings || !settings.backendReady) {
       let b; do { b = pipeline.takeBatch(60); } while (b.length);
-      updateStatus("尚未設定後端：點插件圖示→後端設定。未設定前只顯示原文。");
+      updateStatus("尚未設定後端，只顯示原文。");
       return;
     }
     const batch = pipeline.takeBatch(6);
@@ -1263,11 +1263,11 @@
     refreshState();
     if (chatState.state === "none") return chatState.hint;
     if (chatState.state === "replay")
-      return "重播尚未讀到訊息：請確認播放中且聊天重播欄已開啟；備援不適用（Twitch IRC 只讀直播、YouTube 無 Innertube 備援）。";
+      return "重播未讀到訊息：請確認播放中且重播欄已開。";
     if (platform === "bilibili")
-      return "尚未讀到彈幕 DOM：請確認在 Bilibili 直播頁、彈幕/聊天欄已開啟且有人發言。讀不到照實降級：不讀 Cookie、不連彈幕伺服器、不產生假彈幕。";
+      return "尚未讀到彈幕：請確認彈幕已開且有人發言。";
     if (platform === "youtube")
-      return "尚未讀到聊天訊息：請先開啟播放頁的聊天室欄位；會員限定或聊天關閉時讀不到，不會繞過限制。";
+      return "尚未讀到聊天：請開啟聊天欄（會員限定讀不到）。";
     return "尚未讀到聊天訊息：請確認在直播頻道頁且聊天欄已開啟；將嘗試匿名 IRC 備援。";
   }
 
@@ -1335,7 +1335,7 @@
       source = "頁面聊天 DOM（偵測中）"; connState = "偵測中";
       refreshState();
       if (!settings || !settings.backendReady)
-        updateStatus("尚未設定後端：只會顯示原文。點插件圖示→後端設定。");
+        updateStatus("尚未設定後端，只顯示原文。");
       else updateStatus();
       scanDOM();
       watchVideoSeek();

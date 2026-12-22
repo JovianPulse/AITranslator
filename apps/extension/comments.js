@@ -201,7 +201,7 @@
       try {
         let done = false;
         const fin = (r) => { if (!done) { done = true; resolve(r || { ok: false, error: "插件背景無回應" }); } };
-        const timer = setTimeout(() => fin({ ok: false, error: "插件背景逾時無回應（65 秒）。下一步：重新整理頁面；仍不行請重新載入插件。" }), 65000);
+        const timer = setTimeout(() => fin({ ok: false, error: "插件逾時無回應，請重新整理頁面。" }), 65000);
         const wrap = (r) => { clearTimeout(timer); fin(r); };
         const p = api.runtime.sendMessage(msg, wrap);
         if (p && p.then) p.then(wrap, (e) => wrap({ ok: false, error: String(e) }));
@@ -236,7 +236,7 @@
       '<button type="button" id="ailt-comments-close">關閉</button></div>' +
       '<div id="ailt-comments-status">尚未啟動</div>' +
       '<div id="ailt-comments-list"></div>' +
-      '<div class="ailt-note">讀官方頁面留言 DOM，捲動載入的新留言自動補翻；排序跟隨頁面（熱門/最新在頁面留言區切換）。DOM 抓不到時改走備援抓取（YouTube Innertube／B站公開評論經 Windows 本地版代理）。不讀 Cookie、不自動發言。</div>';
+      '<div class="ailt-note">讀頁面留言並翻譯，捲動自動補翻；不讀 Cookie、不自動發言。</div>';
     document.documentElement.appendChild(panel);
     listEl = panel.querySelector("#ailt-comments-list");
     statusEl = panel.querySelector("#ailt-comments-status");
@@ -350,8 +350,8 @@
     if (translating || !pending.length) return;
     if (!settings || !settings.backendReady) {
       pending.splice(0).forEach((p) =>
-        p.noteEl.textContent = "（尚未設定翻譯後端，只顯示原文；點插件圖示→後端設定，選 Windows 本地版或填雲端端點與金鑰）");
-      setStatus("尚未設定後端：留言只顯示原文，未假造譯文。設定後按「重新讀取」補翻。");
+        p.noteEl.textContent = "（尚未設定後端，只顯示原文）");
+      setStatus("尚未設定後端，只顯示原文；設定後重新讀取。");
       return;
     }
     translating = true;
@@ -386,8 +386,8 @@
     if (fallbackTriedFor === key) return;
     fallbackTriedFor = key;
     setStatus(platform === "youtube"
-      ? "頁面留言 DOM 抓不到（可能尚未捲到留言區），改走 Innertube 備援抓取…"
-      : "頁面留言 DOM 抓不到（B站評論可能是 shadow DOM 未載入），改走公開評論介面經 Windows 本地版代理…");
+      ? "頁面留言抓不到，改走備援…"
+      : "頁面留言抓不到，改走備援（需 Windows 本地版）…");
     const r = await send({ type: "commentsFetch", platform, url: location.href });
     if (!enabled || location.href !== key) return;
     if (r.ok && Array.isArray(r.comments) && r.comments.length) {
@@ -397,8 +397,8 @@
       setStatus("此影片的留言功能已被創作者關閉，沒有留言可讀。");
     } else {
       setStatus("留言讀取失敗：" + (r.error || "備援抓取無結果") +
-        "。下一步：捲動頁面到留言區讓留言載入後按「重新讀取」" +
-        (platform === "bilibili" ? "；B站備援需 Windows 本地版開啟並連上（插件不直連繞 412 風控）。" : "。"));
+        "。請捲到留言區後重新讀取" +
+        (platform === "bilibili" ? "；B站備援需 Windows 本地版開啟。" : "。"));
     }
   }
 

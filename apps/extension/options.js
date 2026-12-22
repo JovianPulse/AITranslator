@@ -119,7 +119,7 @@ $("applyPreset").addEventListener("click",async()=>{
     $("result").textContent="已套用並啟用「"+p.label+"」：翻譯 "+p.endpoint+"｜"+p.translateModel
       +($("indexVisionEnabled").checked?"｜OCR/圖文視覺同步套用（圖片經代理送 Bilibili）":"｜圖文視覺未同步")
       +"｜STT 未更動、金鑰未更動（免金鑰）。\n"+p.note
-      +"\n下一步：①開啟 Windows 本地版（區網模式）②在本地版設定套用同一範本 ③確認上方區網位址/token ④按「連線測試」經代理實翻一句驗證。未連本地版時此範本不可用。";
+      +"\n下一步：本地版開區網模式並套用同一範本，再按連線測試。";
     return;
   }
   if(p.endpoint){$("sttEndpoint").value=p.endpoint;$("translateEndpoint").value=p.endpoint;$("visionEndpoint").value="";}
@@ -202,7 +202,7 @@ $("importFile").addEventListener("change",async()=>{
   $("importFile").value="";
 });
 $("resetBtn").addEventListener("click",async()=>{
-  if(!confirm("恢復預設設定？金鑰與區網 token 會保留，其餘設定回到預設（主要後端：尚未設定、字幕模式：自動、翻譯成繁體中文）。"))return;
+  if(!confirm("恢復預設？金鑰與 token 保留。"))return;
   const got=await api.storage.local.get("settings");
   const cur=got.settings||{};
   const next=Object.assign({},DEFAULTS,{
@@ -249,7 +249,7 @@ $("twitchLogin").addEventListener("click",async()=>{
   const box=$("twitchLoginBox");box.style.display="block";
   const clientId=$("twitchClientId").value.trim();
   if(!/^[A-Za-z0-9]{20,40}$/.test(clientId)){
-    box.textContent="還不能登入：Client ID 未填或格式不對（應為 20–40 碼英數字）。\n下一步：照上方 5 步到 dev.twitch.tv/console/apps 建立應用程式，複製 Client ID 貼到上方欄位（不要填 Client Secret），再按「官方登入」。未登入仍可用免金鑰公開目錄備援搜尋。";
+    box.textContent="還不能登入：Client ID 未填或格式不對。照上方 5 步貼上後再登入。";
     $("twitchClientId").focus();
     return;
   }
@@ -277,7 +277,7 @@ $("twitchLogout").addEventListener("click",async()=>{
   try{
     const st=await send({type:"twitchAuthStatus"});
     if(st&&st.ok&&st.status&&!st.status.loggedIn){
-      box.textContent="目前尚未官方登入 Twitch，沒有可登出的 token。下一步：填 Client ID 後按「官方登入（device code）」；未登入搜尋走免金鑰公開目錄備援。";
+      box.textContent="尚未登入 Twitch，沒有可登出的 token。";
       refreshTwitchStatus();return;
     }
     const r=await send({type:"twitchLogout"});
@@ -294,10 +294,10 @@ function loginGuide(text,url){
   if(!win)box.textContent=text+"\n瀏覽器擋下自動開頁，請手動開："+url;
 }
 $("ytLoginBtn").addEventListener("click",()=>loginGuide(
-  "YouTube／Google 登入：插件未實作 Google OAuth 登入（不內建共用 Client ID）。已為你開啟 YouTube 官方頁，請在右上角自行登入 Google 帳號；登入後回直播頁，發言可用「聊」面板翻譯預覽後填入頁面聊天框送出，或複製譯文手動貼上。搜尋/聊天讀取/字幕翻譯不需登入。",
+  "插件未實作 Google OAuth 登入，已開 YouTube 官方頁請自行登入。",
   "https://www.youtube.com/"));
 $("biliLoginBtn").addEventListener("click",()=>loginGuide(
-  "Bilibili 登入：插件不代登入、不讀取/外傳 SESSDATA Cookie、不要求貼 Cookie。已為你開啟 Bilibili 官方登入頁，請自行登入；登入後回影片頁，插件只用頁面顯示內容（字幕 DOM／播放音訊／留言 DOM）。未登入也可匿名觀看與搜尋（畫質/官方字幕可能受限，跳出登入提示可關閉繼續看）。",
+  "已開 Bilibili 官方登入頁請自行登入；插件不讀取/外傳 SESSDATA Cookie。",
   "https://passport.bilibili.com/login"));
 
 // Bilibili QR 掃碼登入：先偵測已登入不重複登入；QR 180 秒倒數/重新產生；
