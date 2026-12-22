@@ -93,67 +93,19 @@ jobs:
             apps/ios/AITranslator-ios-v*-unsigned.ipa
             apps/ios/AITranslator-ios-v*-simulator.app.zip
           prerelease: true
+          # Release 說明精簡格式（勿累積舊版長文）：本版變更 3-5 點＋安裝一句＋
+          # 簽章/影響一句＋待實測一句＋docs 連結；發版前換成本版變更，
+          # 詳細先寫入 docs/FEATURES.md、docs/ISSUES.md。
           body: |
-            愛翻譯 iOS 原型 ${{ github.ref_name }}（SwiftUI，bundle id com.ailivetranslate.app，繁體中文介面，四入口：影片 → 對話 → 語音 → 畫面/截圖/文字，目標語言預設繁體中文）。
+            愛翻譯（AI 翻譯）iOS ${{ github.ref_name }}（prerelease，未簽章）
 
-            ## ⚠️ 未簽章，無法直接裝真 iPhone
-            本 Release 的 IPA 是**未簽章**建置（CODE_SIGNING_ALLOWED=NO），**無法直接安裝到真 iPhone**，需 Apple Developer 簽章／TestFlight 才能安裝。模擬器 .app zip 供模擬器測試。**未真機實測**（開發者沒有 iPhone），僅 CI 模擬器建置＋單元測試通過。
+            ## 本版變更
+            - 播放器四角整理：移除重複字幕疊加按鈕，聊天疊加改播放器左側垂直置中、不擋觸控，捲回底部自動恢復跟隨。
+            - 新增「播放設定」面板：YouTube 速度／音量／靜音、翻譯字幕與聊天開關、官方 CC 引導、全螢幕／翻面集中入口；Twitch／Bilibili 明示不支援 App 程式控制。
+            - 畫質提示：自動畫質依網速降檔、齒輪可手動選較高、程式無法鎖定畫質，讀不到目前畫質明示未回報、不假造。
+            - 介面減雜：首屏只留播放器＋字幕＋主要控制，長說明與統計收合，功能不刪。
 
-            ## 新增／修正（v0.4.5 六件合併，與 macOS 共享邏輯鏡像）
-            - 雲端翻譯設定一致性：B站 AI 翻譯（Index-Translate，免費免金鑰）卡片常駐設定②區啟用／停用、範本與供應商套用讀回驗證失敗明示、目前有效引擎顯示與實際呼叫一致、影片頁播放區引擎切換入口、版號讀 bundle 顯示於設定頂部（不只寫死底部）、進階設定收合、供應商範本／模型清單、連線分項測試（文字／模型清單／圖文，非 Index 後端也測）；Index 請求帶瀏覽器 UA＋Referer/Origin，412／429 白話退回不顯示原始錯誤；全中文 prompt 要求台灣繁體，簡體／粵語殘留偵測加強重試，繁體詞彙表去重；Keychain 保存讀回驗證、遮罩正確。
-            - 一鍵本地模型自我測試：設定①語音轉文字區按鈕，系統語音合成日文／中文已知答案測試音（合法自製、不內建音檔、不需麥克風）→引擎就緒→載入→辨識原文對照→目前翻譯引擎翻繁中，逐步狀態／耗時／明確判定（全部通過／辨識通過翻譯失敗／辨識失敗／未就緒引導），翻譯未設定明示不誤判，可取消。
-            - 全螢幕翻面：App 內全螢幕翻面按鈕切換橫向兩方向，字幕／聊天疊加跟著翻不重疊、不重載播放器、記住方向、退出還原直向。
-            - 影片留言讀取＋翻譯：YouTube 自寫最小 Innertube 留言（continuation，不碰 GPL）與 Bilibili 公開評論介面（oid=aid、排序、分頁、回覆，412 白話退路）；作者／時間／按讚數／置頂、原文＋繁中譯文切換、熱門／最新、載入更多、回覆串展開；翻譯走目前引擎批次快取去重，繁中不重翻、簡轉繁，無後端只顯示原文明示；留言關閉／無留言明示，不假造、不讀 Cookie；Twitch／B站直播・番劇明示不適用；留言區不擋播放，載入失敗不影響播放字幕。
-            - 登入入口全面盤點：Google／YouTube 與 Twitch 設定頁直接登入／登出／測試連線＋狀態，未填 Client ID 按登入開逐步引導並白話說明（不留死按鈕），精靈未設定警告與回填 ID 步、下一步勾選提示、授權取消／失敗白話回饋、token 保存讀回驗證、Twitch 裝置碼等待可取消。
-            - Bilibili QR 掃碼登入：passport QR generate（180 秒倒數／重新產生）→QR 顯示→poll 86101 未掃碼／86090 已掃碼待確認／0 成功／86038 過期白話→session 存 iOS Keychain（不進匯出／log／聊天、絕不輸出 session 值、只送 bilibili.com、登出清除、過期引導重登）；同機三路（點 QR 嘗試跳 B站 App 確認／儲存 QR 圖相簿掃／另一裝置掃，明示至少一條可用）；用途官方 CC／AI 字幕軌、留言／彈幕發言預覽確認、帳號顯示／登出；明示 passport 非官方文件端點風險，會員／地區／付費只用帳號權限。真帳號掃碼與真機未驗證（使用者無 iPhone）。
-            - 簽章：未簽章 IPA，無法直接裝真 iPhone，需 Apple Developer 簽章／TestFlight；未真機實測，僅 CI 模擬器建置＋單元測試。待真機驗證：雲端設定卡片／保存重啟、自我測試真辨識、翻面手感、留言真連線、Google／Twitch 真授權、B站 QR 真帳號掃碼與同機三路、官方字幕軌登入取得。
-            ## 修正（v0.4.4 問題盤點：全螢幕／登入提示／延遲診斷）
-            - App 內全螢幕：播放器填滿畫面、翻譯字幕與聊天疊加保留（WKWebView 系統全螢幕仍由 iOS 接管、無法疊加，介面明示改用 App 內全螢幕）；旋轉／展開重用同一 WKWebView，不重載播放器、不中斷播放與聊天重播進度。
-            - Bilibili 登入提示：播放器導向登入頁（passport／login）時攔截、不在 App 內開登入視窗，改顯示登入提示卡＋「在 Bilibili 開啟」／系統音訊下一步；官方字幕軌需登入時同樣顯示提示卡。App 不做主站 Cookie 登入、不要求貼 SESSDATA，登入也解鎖不了官方字幕軌。
-            - 翻譯延遲診斷：系統音訊區塊顯示上一句翻譯耗時與近 20 句平均（含 Index 併發 1 排隊），偏慢時提示換後端／關精修；舊句譯文晚回不覆蓋新句。
-            - 簽章：未簽章 IPA，無法直接裝真 iPhone，需 Apple Developer 簽章／TestFlight；未真機實測，僅 CI 模擬器建置＋單元測試。待真機驗證：App 內全螢幕疊加、登入攔截、延遲數字、ReplayKit 系統音訊。
-            ## 修正（v0.4.3 Bilibili 播放錯誤與幻覺字幕）
-            - 播放前以公開 view API 查狀態（禁止轉載／刪除／地區／登入等明示＋「在 Bilibili 開啟」備援、不載官方錯誤頁）；嵌入官方格式 aid＋bvid＋cid＋page；無聲不送辨識、低信心幻覺丟棄。
-            ## 修正（v0.4.2 雲端翻譯下載提示）
-            - 設定／影片／對話／語音／圖文分清「① 語音轉文字（辨識）」與「② 文字翻譯」：雲端翻譯（含 Index-Translate 範本）只翻文字、不需下載模型，「模型」欄位只是雲端模型名稱；Apple Speech 缺語系時要下載的是系統語音辨識資產、不是翻譯模型；Apple Vision OCR 免下載。
-            - 官方字幕、聊天／彈幕、搜尋結果與純文字直接走 ② 文字翻譯，不被辨識資產提示擋住；影片無官方字幕時明示雲端翻譯無法辨識語音，下一步為 ReplayKit 系統音訊骨架（需簽章真機、未驗證）或官方字幕／聊天翻譯。
-            - 斷句修正：partial 只顯示未完句，句末標點＋停頓約 0.8 秒＋最大累積約 7 秒定稿，短碎片／連接詞結尾合併，翻譯附前 1–2 句上下文，字幕最短停留 1.2 秒／最多兩行／移除強制句尾句點（逐字稿保留標點）；診斷顯示斷句原因與等待。
-            - 繁體保障：目標繁體中文（台灣）prompt 嚴禁簡體，所有雲端結果經 Apple Hans-Hant＋台灣詞彙後處理，仍有簡體專用字加強 prompt 重試一次；zh-CN 不誤轉、原文不轉。
-            - 簽章影響：仍為未簽章 IPA，無法直接裝真 iPhone，需 Apple Developer 簽章／TestFlight；待真機驗證：提示文案、Apple Speech 資產下載流程、ReplayKit 系統音訊、播放／聊天／OCR 手感（未真機實測，僅 CI 模擬器＋單元測試）。
-            ## 功能（v0.4.1 雙軌精修／搜尋翻譯／彈幕與草稿）
-            - 雙軌精修字幕／聊天：快速軌即時顯示，Index 精修軌批次依前後文／角色名／術語表只替換對應句不跳動，原文與快速譯文保留可查、標示精修狀態，ID 對齊驗證、不一致逐句重試或保留快速，限流／逾時降載，可開關、只有已啟用 Index 範本才送出；適用 YT／Twitch 聊天與 Bilibili 字幕／彈幕。
-            - 搜尋結果翻譯：Bilibili 標題／簡介／UP 主批次翻譯＋原文切換＋快取去重，失敗保留原文；關鍵字可選翻成簡中／日／英再搜尋（可見可改）。
-            - Bilibili 直播彈幕唯讀接入（匿名 token，依聊天預設翻譯，Index 精修俚語），接不到照實降級；發言草稿中文→直播語言（禮貌／口語／粉絲語氣）預覽確認、複製／開官方，不自動送出。
-            ## 功能（v0.4.0 Bilibili 影片／直播／番劇＋Index-Translate 範本）
-            - 連結解析：BV／av／b23 短連結（跟隨轉址）／多 P（?p=＋分 P 選單）／番劇 ep・ss（選集選單、限免／會員徽章）／直播房間，分享文字夾帶連結可解析。
-            - 播放：WKWebView 官方外鏈播放器 player.bilibili.com/player.html＋官方直播嵌入頁，彈幕開關（偏好記住）；地區／會員／付費以官方播放器如實顯示，不繞過。WKWebView 系統全螢幕由 iOS 接管、無法疊加翻譯字幕，請用橫向 App 內畫面（介面明示）。
-            - 搜尋：免登入自寫最小 WBI 簽名（Swift 自行實作 MD5，不用 GPL 函式庫），影片／直播／番劇、排序（影片相關性／播放／最新，直播／番劇用預設並明示）、下一頁、搜尋歷史，點結果播放；快取 5 分鐘、請求限流；412 風控明示＋官方搜尋頁備援，不假造結果、不偽造指紋。
-            - 翻譯字幕：官方 CC／AI 字幕軌匿名可取得時選軌解析、逐句翻譯同步疊加；需登入時明示（不要求貼 SESSDATA、不讀 Cookie），無字幕用既有 ReplayKit 系統音訊骨架／Apple Speech 路徑＋既有翻譯後端。官方外鏈播放器無可靠進度 postMessage（查證），同步用可校正計時（開始同步／±1・±5 秒／暫停繼續，播放器回報進度時可一鍵校正）並明示。
-            - 登入邊界：不實作主站 Cookie 登入；官方開放平台 OAuth 需合作審核、沒有給一般第三方 App 的公開登入，介面明示。彈幕發送需登入故不實作。
-            - 一鍵翻譯範本（正式支援、非預設）：Bilibili Index-Translate（免費公開 API，免申請）（https://index-translate.bilibili.com/v1，模型 Index-Translate-35B-A3B，免金鑰）；內建繁體中文（台灣用語）prompt＋temperature 0＋enable_thinking=false＋自訂 UA＋併發 1，文字會送 Bilibili、非 SLA、失敗退回既有後端。它只能翻譯文字，不能取得站內 AI 字幕或影片音訊。
-            - 沙盒真連線（程式相同 headers，沙盒網路與真機／台灣網路可能不同）：nav 匿名取得 WBI 金鑰、WBI 搜尋影片／直播／番劇皆 code 0、view／pgc season／live room info 可匿名取得、b23 302 正常、官方播放器／直播嵌入頁 200；player/wbi/v2 匿名字幕軌為空（需登入，介面明示）；Index-Translate 低量實測免金鑰 2/2 成功（日／英→繁中，本沙盒各約 7～8 秒，評估報告單句 1.3～2.2 秒）。真 iPhone 播放／彈幕／直播嵌入／字幕疊加／搜尋手感待真機實測（未簽章不能裝真機）。
-            ## 功能（v0.3.0 ReplayKit 系統音訊骨架）
-            - 新增 Broadcast Upload Extension（com.ailivetranslate.app.broadcast）：只處理 .audioApp 系統播放音訊（忽略 video/麥克風），轉 16kHz mono 寫 App Group ring buffer（約 30 秒、溢位丟棄誠實顯示），主 App 讀取餵 Apple Speech 辨識、譯文走既有翻譯後端（無後端只原文）。
-            - 影片頁「系統音訊字幕（ReplayKit）」區塊：系統廣播按鈕手動啟動引導（系統顯示錄製指示、無法背景偷錄、預設不錄麥克風、不存檔）、接收狀態/音量/已接收秒數/丟棄樣本、原文與譯文（字幕開關同步）。
-            - ⚠️ 真機廣播流程未驗證：需 Apple Developer 簽章（主 App＋extension provisioning 與 App Groups entitlement）＋真 iPhone；未簽章 IPA 裝不了真機、模擬器驗不了 broadcast，CI 僅建置＋ring buffer/格式轉換單元測試。DRM/FairPlay 與通話音訊由 iOS 靜音，不繞過。
-            ## 功能（v0.2.2 同步 Android v1.6.15）
-            - Twitch 搜尋兩層：未登入免金鑰公開目錄備援（searchFor 已被 integrity check 擋下、真連線實測，不偽造 integrity／不冒充登入；精確頻道 user(login)＋精確分類 game(name) 直播＋熱門與中／日／英／韓目錄首頁各 30 筆關鍵字過濾，非全站搜尋、來源明講、零結果誠實、不支援下一頁）。
-            - Twitch 官方登入：搜尋頁直接有「Twitch 官方登入搜尋（逐步引導 5 步）」入口；自建 Client ID＋device code 登入（scope 只 user:write:chat、搜尋不需額外 scope、token 存 Keychain、登出清除），登入後搜尋共用 token 走 Helix search/channels 完整搜尋（可分頁），發言沿用同一登入。
-            - 真連線驗證（建置沙盒，程式相同 headers/body）：user(riotgames) 200、game(VALORANT) 28 edges、熱門／ZH／JA／EN／KO 目錄各 29–30 edges、searchFor 仍 IntegrityCheckFailed、Helix 無 token 401、device 無效 Client ID 400。真 iPhone 登入／搜尋待真機實測。
-            ## 功能（v0.2.1 同步 Android v1.6.14）
-            - 翻譯字幕隱藏開關：播放器左上角「字幕：開/關」＋播放器下方控制列與設定頁同步，記住偏好，隱藏時聊天不受影響。控制 App 翻譯字幕疊加；官方字幕在播放器內 CC 控制、App 無法代切。WKWebView 系統全螢幕由 iOS 接管、無法疊加或切換，請用橫向 App 內畫面（介面明講）。
-            - 頁面順序重排：連結→播放器首屏可見→字幕/疊加控制列→聊天→發言→搜尋（預設收合，播放後自動收合）→設定分頁最後；四入口順序不變。
-            - 依裝置閱讀：觸控≥44pt、行距、鍵盤不遮輸入框、橫向播放＋聊天並排/疊加、iPad 限寬。
-            - 沿用 v0.2.0：聊天重播三狀態、發言三條路、免金鑰搜尋、橫向聊天疊加（詳見下）。
-            ## 功能（v0.2.0 同步 Android v1.6.12／v1.6.13）
-            - 免金鑰搜尋直播：YouTube＋Twitch 關鍵字、自寫最小 Innertube search 解析（不碰 GPL），只看直播預設開、排序、下一頁、搜尋歷史，點結果播放並連聊天（含存檔重播）；Twitch 免金鑰搜尋 v0.2.2 起改公開目錄備援（見上）；YouTube Data API 金鑰選填備援（Keychain）。
-            - 聊天三狀態：直播中聊天（YouTube Innertube 雙路徑輪詢／Twitch 匿名 IRC 唯讀）／直播存檔聊天重播（get_live_chat_replay 跟隨播放進度、seek 跳窗、跟隨／全部載入瀏覽切換）／一般影片沒有聊天室明講下一步。翻譯智慧預設（目標語言只原文、刷屏合併 ×N、熱門抽樣丟棄數、重要優先、雙行／只看譯文）；介面含作者／時間／原文／譯文層次、重要醒目、自動跟隨＋上滑暫停＋回最新、字體、面板高度收合、翻譯中先原文。
-            - 發言三條路：①免登入「複製譯文」「複製並開啟官方 App」為預設主要方式（深連結開該直播，失敗退瀏覽器）②自建 Client ID 登入直接發言（Google／Twitch 分開逐步白話引導、開啟主控台、一鍵複製、完成打勾、測試連線；不內建共用 ID，token 存 Keychain；Google 用 iOS 類型用戶端＋PKCE＋系統授權頁）③官方 App／插件頁面發言文案明示。重播／無聊天室不能發言明講。
-            - 橫向聊天疊加：半透明可開關、調透明度字體，不擋控制、避開底部官方字幕。WKWebView 系統全螢幕由 iOS 接管、App 無法疊加，橫向 App 內畫面替代（介面明示）。
-            - 翻譯後端：設定頁填 OpenAI 相容端點/模型/金鑰（Keychain 保存、遮罩顯示）或 Windows 本地版區網端點；無後端只顯示原文並引導設定。iOS 版不能直接連 Muse。
-            - 語音/對話：麥克風＋Apple Speech 辨識→後端翻譯；對話雙區可旋轉 180 度。畫面/文字：貼文字翻譯＋選圖 Vision OCR→翻譯。
-
-            ## 邊界
-            - iOS 沒有 Android 的內部音訊擷取；v0.3.0 起有 ReplayKit 系統音訊骨架（需簽章真機，未驗證），其餘影片字幕靠官方字幕/聊天翻譯/麥克風或 Windows 本地版；畫面翻譯用相簿選圖 OCR，非即時螢幕擷取。
-            - 會員限定/私人聊天讀不到，不繞 DRM、會員或地區限制。
-            - 真連線驗證（建置沙盒，程式相同 headers/body）：直播 get_live_chat 74 actions、存檔重播 offset 逐頁遞增＋seek 跳窗對齊、一般影片無聊天室、搜尋只看直播 20/20 直播徽章；Twitch GQL integrity 被擋（明講備援）、IRC 沙盒 TLS 被擋以 fixture 驗證。真 iPhone 安裝/播放/手感/Speech/OCR/Keychain/登入發言未驗證。
+            安裝：模擬器 .app zip 供模擬器測試；IPA 未簽章，無法直接安裝到真 iPhone。
+            簽章／影響：未簽章建置，需 Apple Developer 簽章／TestFlight 才能裝真機；未真機實測，僅 CI 模擬器建置＋單元測試。
+            待實測：真機驗證聊天疊加位置與觸控、捲動跟隨、播放設定實際生效、畫質回報與首屏收合體感。
+            詳細：[功能矩陣](https://github.com/JovianPulse/AITranslator/blob/main/docs/FEATURES.md)・[已知問題與待辦](https://github.com/JovianPulse/AITranslator/blob/main/docs/ISSUES.md)
