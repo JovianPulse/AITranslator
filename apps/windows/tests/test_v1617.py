@@ -11,9 +11,9 @@ BASE_CFG = dict(app.DEFAULTS)
 
 class TestVersion(unittest.TestCase):
     def test_version_changelog(self):
-        self.assertEqual(app.VERSION, "1.6.18")
-        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.18")
-        j = " ".join(app.CHANGELOG[1]["items"])  # v1.6.17 條目
+        self.assertEqual(app.VERSION, "1.6.19")
+        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.19")
+        j = " ".join(next(c for c in app.CHANGELOG if c["version"] == "1.6.17")["items"])  # v1.6.17 條目
         for k in ("一鍵測試本地模型", "翻面", "影片留言", "QR 掃碼登入",
                   "登入入口盤點", "Index-Translate"):
             self.assertIn(k, j)
