@@ -7,12 +7,12 @@ android {
         applicationId "com.ailivetranslate.app"
         minSdk 26
         targetSdk 33
-        versionCode 42
-        versionName "1.6.24"
+        versionCode 43
+        versionName "1.6.25"
         // v1.6.11 起分 ABI 打包：四個 APK 各只含對應 ABI .so。三組原生依賴
         // （ML Kit translate/OCR、sherpa-onnx）皆提供四種 ABI（v1.6.10 已解包驗證）。
-        // v1.6.24 versionCode：arm64-v8a 441、armeabi-v7a 442、
-        // x86_64 443、x86 444（皆 > v1.6.23 的 431-434）。
+        // v1.6.25 versionCode：arm64-v8a 451、armeabi-v7a 452、
+        // x86_64 453、x86 454（皆 > v1.6.24 的 441-444）。
     }
     splits {
         abi {
@@ -23,8 +23,8 @@ android {
         }
     }
     // 各 ABI versionCode（可辨識且大於上一版）
-    def abiVersionCodes = ["arm64-v8a": 441, "armeabi-v7a": 442,
-                           "x86_64": 443, "x86": 444]
+    def abiVersionCodes = ["arm64-v8a": 451, "armeabi-v7a": 452,
+                           "x86_64": 453, "x86": 454]
     applicationVariants.all { variant ->
         variant.outputs.each { output ->
             def abi = output.getFilter(com.android.build.OutputFile.ABI)
@@ -114,6 +114,8 @@ dependencies {
     implementation "com.microsoft.onnxruntime:onnxruntime-android:1.27.0"
     // Bilibili QR 登入 QR Code 產生（Apache-2.0）
     implementation "com.google.zxing:core:3.5.3"
+    // v1.6.25 更新下載 FileProvider（把下載的 APK 交給系統安裝器）
+    implementation "androidx.core:core:1.13.1"
     implementation "org.jetbrains.kotlin:kotlin-stdlib:1.9.24"
     // v1.6.9 聊天解析 JVM 單元測試（fixture，不進 APK）
     testImplementation "junit:junit:4.13.2"
