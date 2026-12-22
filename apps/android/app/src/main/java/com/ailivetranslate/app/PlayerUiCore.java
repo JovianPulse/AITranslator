@@ -73,48 +73,29 @@ final class PlayerUiCore {
     static String sourceCapabilityText(int src) {
         switch (src) {
             case SRC_YOUTUBE:
-                return "來源：YouTube 嵌入。速度與官方字幕 CC 可在此調"
-                        + "（嵌入 API）；音量為系統媒體音量。";
+                return "YouTube：速度/CC 可在此調。";
             case SRC_HLS:
-                return "來源：HLS 原生播放器。速度可在此調；"
-                        + "無官方字幕 CC 控制；音量為系統媒體音量。";
+                return "HLS：速度可在此調。";
             case SRC_BILI_EMBED:
-                return "來源：Bilibili 嵌入（跨來源）。速度/CC/畫質無法"
-                        + "由愛翻譯控制，請按播放器自身控制（齒輪/CC 已"
-                        + "不被我方按鈕壓住），或開官方 App。音量為系統"
-                        + "媒體音量。";
+                return "B站嵌入：速度/CC/畫質無法在此調，請用播放器控制或官方 App。";
             case SRC_BILI_OFFICIAL:
-                return "來源：Bilibili 官方頁。速度會嘗試套用到頁面"
-                        + "播放器並讀回實際值；CC/畫質請用播放器控制。"
-                        + "音量為系統媒體音量。";
+                return "B站官方頁：CC/畫質用播放器控制。";
             case SRC_TWITCH:
-                return "來源：Twitch 頁面。速度會嘗試套用到頁面播放器"
-                        + "並讀回實際值（直播可能拉回 1x）；CC/畫質請用"
-                        + "播放器齒輪。音量為系統媒體音量。";
+                return "Twitch：CC/畫質用播放器齒輪。";
             case SRC_WEB:
-                return "來源：一般網頁。速度會嘗試套用到頁面播放器並"
-                        + "讀回實際值；找不到播放器會明示。音量為系統"
-                        + "媒體音量。";
+                return "網頁播放器。";
             default:
-                return "尚未載入影片：貼上連結播放後，這裡會依平台顯示"
-                        + "可調項目。音量為系統媒體音量。";
+                return "尚未載入影片。";
         }
     }
 
     /** 畫質白話說明：自動降檔情境、齒輪手動選、API 棄用無法鎖定。 */
     static String qualityHintText(int src) {
-        String base = "畫質：嵌入播放器多為「自動畫質」，會依即時網速"
-                + "自動降檔，播到一半變差多半是網路波動被降檔；可按"
-                + "播放器齒輪手動選較高畫質（嵌入選項有限，齒輪已不被"
-                + "我方按鈕壓住）。程式指定畫質的 API 已棄用、不生效，"
-                + "愛翻譯無法強制鎖定畫質；要穩定高畫質請開官方 App。";
+        String base = "畫質：自動畫質依網速降檔，齒輪可手選；API 已棄用，無法強制鎖定。";
         if (src == SRC_HLS)
-            return "畫質：HLS 依網速自動切換解析度，播到一半變差多半"
-                    + "是自動降檔；原生播放器無法鎖定畫質，要穩定高"
-                    + "畫質請開官方 App／頁面。";
+            return "畫質：HLS 依網速自動降檔，無法鎖定。";
         if (src == SRC_NONE)
-            return "畫質：載入影片後顯示說明；嵌入播放器自動畫質會依"
-                    + "網速降檔，程式無法強制鎖定。";
+            return "畫質：自動畫質依網速降檔，無法強制鎖定。";
         return base;
     }
 }

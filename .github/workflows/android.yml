@@ -60,31 +60,26 @@ jobs:
             exit $RC
           fi
           VER=$(grep -o 'versionName "[^"]*"' app/build.gradle | cut -d'"' -f2)
-          # Release 說明精簡格式（勿累積舊版長文）：本版變更 3-5 點＋安裝一句＋
-          # 簽章/影響一句＋待實測一句＋docs 連結；發版前換成本版變更，
-          # 詳細先寫入 docs/FEATURES.md、docs/ISSUES.md。
           if [ "$HAS_KEYSTORE" = "1" ]; then
-            echo "愛翻譯（AI 翻譯）Android v${VER}" > release-signing-note.md
-            INSTALL_NOTE="安裝：一般手機下載 arm64-v8a APK（舊 32 位元 armeabi-v7a、模擬器 x86_64／x86）直接覆蓋安裝。"
-            SIGN_NOTE="簽章／影響：正式 release keystore，可覆蓋更新、保留設定與已下載模型。"
+            echo "簽章：正式 release keystore，可覆蓋更新。" > release-signing-note.md
           else
-            echo "愛翻譯（AI 翻譯）Android v${VER}（prerelease，debug 簽章測試版）" > release-signing-note.md
-            INSTALL_NOTE="安裝：一般手機下載 arm64-v8a APK（舊 32 位元 armeabi-v7a、模擬器 x86_64／x86），解除安裝舊版後點 APK 安裝。"
-            SIGN_NOTE="簽章／影響：debug 簽章測試版（非正式版），更新須先解除安裝舊版，設定與已下載模型會重置、需重新下載。"
+            echo "debug 簽章 prerelease（非正式版）。" > release-signing-note.md
             echo "::warning::DEBUG-SIGNED TEST BUILD v${VER} (not formal release)"
           fi
           {
             echo ""
-            echo "## 本版變更"
+            echo "## v1.6.26 本版變更"
             echo ""
-            echo "- 新增自動更新檢查：啟動背景查一次、有新版才提示；設定「版本與更新」可手動檢查並顯示目前版號與上次檢查時間，查不到明示「暫時查不到」。"
-            echo "- 更新頻道可選正式版／測試版（預設測試版；目前全為測試版，選正式版暫查不到新版），切換立即重查。"
-            echo "- 有新版顯示版號、說明摘要與對應 ABI 的 APK 大小，確認才下載到「下載/AITranslator」、驗大小後跳系統安裝，未授權未知來源會引導授權。"
+            echo "- App 內說明精簡：首屏、設定、引擎①②、登入、更新、聊天/留言、播放設定、自我測試、模型下載等過長文案縮成一句白話，重複刪除。"
+            echo "- 必要邊界保留一句：debug 簽章解除安裝、未知來源授權、畫質自動降檔、登入需 Client ID/B站 QR。"
+            echo "- 功能、入口與四入口順序不變（影片→對話→語音→畫面/截圖/文字），首屏減雜不回退。"
             echo ""
-            echo "$INSTALL_NOTE"
-            echo "$SIGN_NOTE"
-            echo "待實測：真機複測啟動／手動檢查、頻道切換、查不到明示、下載驗大小、未知來源引導與系統安裝。"
-            echo "詳細：[功能矩陣](https://github.com/JovianPulse/AITranslator/blob/main/docs/FEATURES.md)・[已知問題與待辦](https://github.com/JovianPulse/AITranslator/blob/main/docs/ISSUES.md)"
+            echo "安裝：一般手機選 arm64-v8a，舊 32 位元選 armeabi-v7a，模擬器選 x86_64/x86（versionCode 461-464）。"
+            echo "簽章/影響：debug 簽章 prerelease，須先解除安裝舊版，設定與已下載模型重置。"
+            echo "待實測：真機逐頁看說明是否夠簡、必要提示是否還在（未宣稱真機確認）。"
+            echo ""
+            echo "## 資產大小（CI 解包檢查：每包只含對應 ABI .so）"
+            echo ""
           } >> release-signing-note.md
           for abi in arm64-v8a armeabi-v7a x86_64 x86; do
             SRC=$(find app/build/outputs/apk -name "*-${abi}-*.apk" | head -1)
@@ -100,7 +95,8 @@ jobs:
             done
             SIZE=$(stat -c%s "$OUT")
             ORT=$(unzip -l "$OUT" "lib/${abi}/libonnxruntime.so" | awk '/libonnxruntime.so/{print $1}')
-            echo "$OUT $SIZE bytes (only lib/${abi}/; libonnxruntime.so ${ORT} bytes)"
+            echo "- \`$OUT\`：${SIZE} bytes（只含 lib/${abi}/；libonnxruntime.so ${ORT} bytes）" >> release-signing-note.md
+            echo "$OUT $SIZE bytes"
           done
           cat release-signing-note.md >> "$GITHUB_STEP_SUMMARY"
       - name: Verify APK signature

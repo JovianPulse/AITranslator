@@ -174,9 +174,9 @@ public class MainActivity extends Activity {
     // 預設 SenseVoice。舊 engineIdx（0 Whisper CPU、1 Vulkan、2 SenseVoice、
     // 3 Moonshine、4 Zipformer）在 onCreate 一次性遷移到新索引。
     private static final String[] ENGINE_NAMES = {
-        "【CPU】SenseVoice（預設，約 228MiB，中/英/日/韓/粵）",
-        "【CPU】Moonshine Base JA（僅日文）",
-        "【CPU】Streaming Zipformer 八語（真串流）"};
+        "SenseVoice（預設，中/英/日/韓/粵）",
+        "Moonshine（僅日文）",
+        "Zipformer 八語（串流）"};
     private static final int ENGINE_SENSEVOICE = 0, ENGINE_MOONSHINE = 1, ENGINE_ZIPFORMER = 2;
     private static final String[] MIC_SENS_NAMES = {"低（吵雜環境，少誤觸）","標準（預設）","高（小聲也收）"};
     private static final double[] MIC_SENS_RMS = {900, 450, 180};
@@ -208,7 +208,7 @@ public class MainActivity extends Activity {
                 + "/resolve/2365baeacb507f821a0c8120fcee3d484dba7a07/",
             "中/英/日/韓/粵（可自動偵測）",
             "模型 SenseVoiceSmall by FunASR/FunAudioLLM（FunASR Model Open Source License）",
-            "CTC 非自回歸，整句辨識；不支援西/法/德/越/泰/印尼來源。",
+            "整句辨識。",
             new ModelFile("model.int8.onnx", "sensevoice-model.int8.onnx", 239233841L,
                 "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51"),
             new ModelFile("tokens.txt", "sensevoice-tokens.txt", 315894L,
@@ -219,7 +219,7 @@ public class MainActivity extends Activity {
                 + "/resolve/cf95fc9c3a55a240892c80c501e80b35603d20bc/",
             "僅日文（來源選自動時假設日文）",
             "Powered by Moonshine AI。Moonshine 非英文模型為 Moonshine Community License（非商業授權，不是 MIT），LICENSE 隨模型下載保存",
-            "日文專用整句辨識；來源選其他語言會拒絕啟動。",
+            "僅日文。",
             new ModelFile("encoder_model.ort", "moonshine-base-ja-encoder.ort", 31326816L,
                 "3230cafb84d5f08800e60de6f932aad7c69c649a37fa6997fe04fe25f808b56b"),
             new ModelFile("decoder_model_merged.ort", "moonshine-base-ja-decoder-merged.ort",
@@ -235,8 +235,7 @@ public class MainActivity extends Activity {
                 + "/resolve/c6726c1147387ad2a11148b33973135d92a55e6c/",
             "阿/英/印尼/日/俄/泰/越/中（須明確選來源語言，不自動切換）",
             "模型 PengChengStarling（Apache-2.0），套件 sherpa-onnx（Apache-2.0）",
-            "真串流 partial 字幕；模型大（encoder int8 約 283MiB），中階機可能跟不上，"
-                + "診斷會顯示 RTF 與丟幀。語言標籤以本機修補 decoder 注入（見 README）。",
+            "真串流字幕，模型較大。",
             new ModelFile("encoder-epoch-75-avg-11-chunk-16-left-128.int8.onnx",
                 "zipformer8-encoder.int8.onnx", 296583597L,
                 "f9001ed7a9e46d0294438c1a30cd7c72d1cc4bdd4e7880edbcda36f67081e32e"),
@@ -266,7 +265,7 @@ public class MainActivity extends Activity {
         "35a8257966c5f7774c397ea3313d5229131ecadf875240f734f9b8073baec6b9", // th=8
         "92bd3380b091c0e6d487b00edb4454cf6af97ed739a7e8835927905c91c52151", // id=9
     };
-    private static final String[] PERF_NAMES = {"省電（2 執行緒，預設，優先保播放流暢）","平衡（4 執行緒）","效能（6 執行緒）"};
+    private static final String[] PERF_NAMES = {"省電（2 執行緒）","平衡（4 執行緒）","效能（6 執行緒）"};
     private static final int[] PERF_THREADS = {2, 4, 6};
     // v1.6.7 雲端/本地模型設定：供應商範本只填位址，不填金鑰、不改模型名。
     // Ollama/LM Studio 的 192.168.1.10 是範例電腦 IP，須改成自己電腦的區網 IP
@@ -662,27 +661,23 @@ public class MainActivity extends Activity {
         if (featureIdx != 0) {
             // 還原到對話/語音/畫面文字時不顯示貼連結指示（selectFeature 已設好狀態）
             if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-                micInfo.setText("注意：此裝置沒有可用的語音辨識服務，裝置端模式無法使用，請改用本地版串流或麥克風→後端模式。");
+                micInfo.setText("此裝置無辨識服務，請改本地串流或後端模式。");
             }
             return;
         }
         int m = mode();
         if (m == MODE_INTERNAL) {
-            setStatus("內部音訊模式（推薦）：貼上直播連結播放，按「內部音訊翻譯」，"
-                    + "允許擷取畫面/音訊授權。直接擷取本 App 播放聲音，"
-                    + "不用麥克風、不會中斷播放；辨識模型首次使用需下載（SenseVoice 約 228MiB）。"
+            setStatus("內部音訊（推薦）：貼連結播放後按開始翻譯，允許擷取授權即可。"
                     + migrationNotice);
         } else if (m == MODE_DEVICE) {
-            setStatus("裝置端模式（免設定）：貼上直播連結播放，不要戴耳機、音量開大，"
-                    + "按「裝置端辨識翻譯」。辨識用裝置辨識服務（可能走網路），"
-                    + "翻譯用 ML Kit 裝置端模型（首次需下載語言模型）。");
+            setStatus("裝置端：不要戴耳機、音量開大，貼連結播放後按開始翻譯。");
         } else if (m == MODE_STREAM) {
-            setStatus("本地版串流模式：貼上直播連結，確認下方本地版位址/token 後按「本地版串流翻譯」，不用麥克風。" + migrationNotice);
+            setStatus("本地串流：填電腦位址/token 後按開始翻譯。" + migrationNotice);
         } else {
             setStatus("麥克風→後端模式：貼上直播連結播放；麥克風翻譯需先在下方設定後端。");
         }
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            micInfo.setText("注意：此裝置沒有可用的語音辨識服務，裝置端模式無法使用，請改用本地版串流或麥克風→後端模式。");
+            micInfo.setText("此裝置無辨識服務，請改本地串流或後端模式。");
         }
     }
 
@@ -815,26 +810,24 @@ public class MainActivity extends Activity {
     }
     private String recommendationReason(String base) {
         int rec = recommendedEngineFor(base);
-        if (rec < 0) return "手機端三引擎都不支援此語系，請改用電腦本地版後端串流或麥克風後端。";
+        if (rec < 0) return "此語系手機無引擎，改本地後端。";
         String name = packForEngine(rec).shortName;
         if ("ja".equals(base))
             return rec == ENGINE_MOONSHINE
-                ? "日文只推薦一個：Moonshine Base JA（日文專用、模型較小），不選較重的 Zipformer。"
-                : "日文只推薦一個：SenseVoice（已下載免再下載，不必再下 Moonshine）。";
+                ? "日文推薦 Moonshine（較小）。"
+                : "日文用已下載的 SenseVoice。";
         if (rec == ENGINE_ZIPFORMER)
-            return "此語系手機端僅 Streaming Zipformer 支援（模型較大，入門裝置可能較慢）。";
+            return "此語系僅 Zipformer（較重）。";
         if ("auto".equals(base))
-            return "自動偵測推薦 SenseVoice（中/英/日/韓/粵自動判斷）。";
-        return "推薦 " + name + "（完全適用此語系，較 Zipformer 輕）。";
+            return "自動偵測用 SenseVoice。";
+        return "推薦 " + name + "。";
     }
     private String engineLanguageError(int engine) {
         String base = sourceBase();
         if (engineSupports(engine, base)) return null;
         int rec = recommendedEngineFor(base);
-        return packForEngine(engine).shortName + " 不支援目前來源語言（支援："
-                + packForEngine(engine).langs + "）。"
-                + (rec >= 0 ? "已改用推薦引擎 " + packForEngine(rec).shortName + "。"
-                            : "手機端無適用引擎，請改用電腦本地版後端。");
+        return packForEngine(engine).shortName + " 不支援此語言。"
+                + (rec >= 0 ? "改用 " + packForEngine(rec).shortName + "。" : "改本地後端。");
     }
     private String modeName() { return MODES[mode()]; }
     private String sourceTag() { return SRC_TAGS[sourceSpinner.getSelectedItemPosition()]; }
@@ -944,17 +937,16 @@ public class MainActivity extends Activity {
         for (int i = 6; i < micSection.getChildCount(); i++)
             micSection.getChildAt(i).setVisibility(micBackend ? View.VISIBLE : View.GONE);
         modeHint.setText(g == 0
-                ? "擷取本 App 播放聲音、裝置辨識，不用麥克風、不中斷播放。"
+                ? "擷取播放聲音辨識，不用麥克風。"
                 : g == 2
-                ? "電腦本地版抓串流音訊辨識翻譯，手機輪詢字幕，不用麥克風。"
+                ? "電腦辨識翻譯，手機看字幕。"
                 : micSub() == 1
-                ? "麥克風聽喇叭聲音，切塊送後端辨識翻譯（需先設定後端）。"
-                : "麥克風聽喇叭聲音，裝置辨識服務＋ML Kit 翻譯，免設定。"
+                ? "麥克風送後端辨識（需先設定）。"
+                : "麥克風＋裝置辨識，免設定。"
                 + (g == 1 && featureIdx == 0
-                    ? "\n⚠ 影片翻譯用麥克風會搶音訊焦點、干擾影片播放，"
-                        + "建議改「內部音訊（推薦）」；麥克風只建議用於語音/對話翻譯。"
+                    ? "\n⚠ 麥克風會干擾播放，建議改內部音訊。"
                     : g == 0
-                    ? "\n影片預設內部音訊：不用麥克風、不搶音訊焦點、不中斷播放。"
+                    ? ""
                     : ""));
         boolean micGranted = checkSelfPermission(Manifest.permission.RECORD_AUDIO)
                 == PackageManager.PERMISSION_GRANTED;
@@ -1012,25 +1004,18 @@ public class MainActivity extends Activity {
                 + "｜Android " + Build.VERSION.RELEASE + "（API " + Build.VERSION.SDK_INT + "）"
                 + "\nCPU 核心：" + cores + "｜RAM 約 " + ramMb + "MB｜可用儲存約 " + freeMb + "MB"
                 + "｜裝置分級：" + deviceTier()
-                + "（預設 CPU ONNX int8，大部分裝置可跑；Vulkan 僅可選加速、永遠 CPU 退路）"
+                + "（CPU 辨識）"
                 + ("旗艦".equals(deviceTier())
-                        ? "\nZipformer 較重模型此裝置可試，仍以診斷 RTF 為準。"
-                        : "\nZipformer 為較重模型（約 323MiB），此分級可能跟不上直播，"
-                                + "建議先 SenseVoice/Moonshine，選 Zipformer 請看診斷 RTF。")
+                        ? ""
+                        : "\nZipformer 較重，建議先用 SenseVoice/Moonshine。")
                 + "\nGPU／Vulkan：" + vulkanVersionText()
                 + (vk >= 0x402000
-                        ? "（支援 1.2，但本 App 引擎為 CPU ONNX，不使用 GPU）"
-                        : "（不支援 Vulkan 1.2，GPU 辨識不可用；這也是移除 Vulkan 的原因之一）")
+                        ? "（不使用 GPU）"
+                        : "（不使用 GPU）")
                 + (suggestedEngine() >= 0
                         ? "\n建議：引擎 " + ENGINE_NAMES[suggestedEngine()]
-                        : "\n建議：目前來源語言手機端無引擎，請改本地後端串流／麥克風後端")
-                + "；執行緒 " + PERF_THREADS[suggestedPerfIdx()] + "（"
-                + (suggestedPerfIdx() == 0 ? "優先保播放流暢" : "效能較足可平衡") + "）"
-                + "\n語系對照：SenseVoice＝中/英/日/韓/粵；Moonshine＝僅日文；"
-                + "Zipformer＝阿/英/印尼/日/俄/泰/越/中（合計約 10 種）。"
-                + "法/德/西/義/葡等歐洲與冷門語系手機端無引擎，請用本地後端。"
-                + "\nZipformer 延遲最低但模型最大"
-                + "（約 323MiB），中階機先看診斷 RTF 是否跟得上。";
+                        : "\n建議：改本地後端")
+                + "；執行緒 " + PERF_THREADS[suggestedPerfIdx()];
         hardwareInfo.setText(txt);
     }
     private void applyHardwareSuggestion() {
@@ -1039,8 +1024,7 @@ public class MainActivity extends Activity {
         if (engine < 0) {
             prefs.edit().putInt("perfIdx", perf).apply();
             perfSpinner.setSelection(perf);
-            setStatus("目前來源語言手機端無辨識引擎（歐洲/冷門語系），已只套用執行緒 "
-                    + PERF_THREADS[perf] + "。請改用本地後端串流或麥克風後端模式。");
+            setStatus("此語言手機無引擎，改本地後端。");
             return;
         }
         prefs.edit().putInt("engineIdx", engine).putInt("perfIdx", perf).apply();
@@ -1048,8 +1032,7 @@ public class MainActivity extends Activity {
         perfSpinner.setSelection(perf);
         updateOnnxInfo(); updateHardwareInfo();
         if (internalActive) restartInternalRecognizer("硬體建議已套用");
-        else setStatus("已套用硬體建議：引擎 " + ENGINE_NAMES[engine] + "，執行緒 "
-                + PERF_THREADS[perf] + "。模型未下載時啟動會先下載。");
+        else setStatus("已套用建議：" + ENGINE_NAMES[engine] + "。");
     }
 
     private void updateReadyInfo() {
@@ -1075,17 +1058,16 @@ public class MainActivity extends Activity {
                             .append(hostOf(prefs.getString("sttEndpoint", "")))
                             .append("），不需下載本地模型");
                 else
-                    sb.append(pack.shortName).append(" 本地辨識模型未下載（約 ")
+                    sb.append(pack.shortName).append(" 模型未下載（約 ")
                             .append(pack.sizeText())
-                            .append("，這是語音辨識模型、不是翻譯模型）");
+                            .append("）");
                 sb.append("\n② 文字翻譯：");
                 if (cloudEnabledFor("video"))
                     sb.append(indexTemplateEnabled()
                             ? "Index-Translate 雲端翻譯，不需下載模型"
                             : "雲端翻譯，不需下載模型");
                 else
-                    sb.append("ML Kit 裝置端翻譯（語言包首次使用自動下載，"
-                            + "與語音辨識模型分開）");
+                    sb.append("ML Kit 裝置端");
                 String err = engineLanguageError(engineIdx());
                 if (err != null && !cloudSttReady())
                     sb.append("\n⚠ ").append(err);
@@ -1095,30 +1077,27 @@ public class MainActivity extends Activity {
                 boolean mic = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
                 sb.append(mic ? "　✓ 麥克風已允許" : "　② 按開始時會詢問麥克風權限");
             }
-            sb.append(hasUrl ? "\n按下方大按鈕開始翻譯（會自動播放）" : "");
+            sb.append(hasUrl ? "\n按開始翻譯" : "");
             readyInfo.setText(sb.toString());
             }
             if (recInfo != null && recBtn != null) {
                 int rec = recommendedEngineFor(sourceBase());
                 if (rec < 0) {
-                    recInfo.setText("① 語音轉文字：目前來源語言手機端沒有辨識"
-                            + "模型，請改用雲端辨識 STT 或電腦本地版串流"
-                            + "（進階設定）。② 文字翻譯不需下載辨識模型。");
+                    recInfo.setText("① 此語言手機無辨識模型，請改雲端 STT 或本地串流（進階設定）。");
                     recBtn.setVisibility(View.GONE);
                 } else {
                     ModelPack rp = packForEngine(rec);
-                    recInfo.setText("① 語音轉文字（辨識）只推薦一個完全適用"
-                        + "模型（不用自己挑）："
+                    recInfo.setText("① 推薦辨識模型："
                         + rp.shortName + "，約 " + rp.sizeText()
-                        + (modelPackReady(rp) ? "，已下載 ✓ 沿用不重下"
+                        + (modelPackReady(rp) ? "，已下載 ✓"
                                 : cloudSttReady()
-                                        ? "，尚未下載（已設定雲端辨識，可不下載）"
+                                        ? "，未下載（雲端可用）"
                                         : "，尚未下載")
                         + "\n" + recommendationReason(sourceBase())
                         + "\n② 文字翻譯："
                         + (cloudEnabledFor("video")
                                 ? "雲端翻譯，不需下載模型"
-                                : "ML Kit 裝置端（語言包與辨識模型分開）"));
+                                : "ML Kit 裝置端"));
                     recBtn.setVisibility(featureIdx != 3 ? View.VISIBLE : View.GONE);
                     recBtn.setText(modelPackReady(rp)
                             ? "✓ 語音辨識模型已就緒"
@@ -1127,9 +1106,9 @@ public class MainActivity extends Activity {
             }
             if (diagSummary != null) {
                 String lat = diagLastLatencyMs < 0 ? "尚無" : String.format("%.1f 秒", diagLastLatencyMs/1000.0);
-                String health = diagLastRtf < 0 ? "未啟動" : diagLastRtf <= 1 ? "跟得上直播" : "跟不上直播，建議換較輕引擎或提高執行緒";
-                diagSummary.setText("狀態摘要：延遲 " + lat + "｜" + health
-                    + (diagDroppedChunks+diagSkippedChunks+diagDroppedFrames > 0 ? "｜有丟棄/跳過（裝置忙碌降載保播放）" : "")
+                String health = diagLastRtf < 0 ? "未啟動" : diagLastRtf <= 1 ? "跟得上直播" : "跟不上，建議換較輕引擎";
+                diagSummary.setText("延遲 " + lat + "｜" + health
+                    + (diagDroppedChunks+diagSkippedChunks+diagDroppedFrames > 0 ? "｜有丟棄（降載保播放）" : "")
                     + ("無".equals(diagLastError) ? "" : "｜最近問題：" + diagLastError));
             }
         });
@@ -1219,24 +1198,21 @@ public class MainActivity extends Activity {
                 prefs.edit().putInt("modeGroup", 0).apply();
                 if (modeSpinner != null) modeSpinner.setSelection(0);
                 updateModeSections(); updateMainButton();
-                setStatus("影片即時翻譯已改回內部音訊（麥克風會干擾播放，"
-                        + "只用於語音/對話）。貼連結，按開始翻譯看字幕。");
+                setStatus("影片已改回內部音訊，貼連結按開始翻譯。");
             } else if (modeGroup() == 1) {
-                setStatus("⚠ 影片翻譯目前用麥克風，會搶音訊焦點干擾播放，"
-                        + "建議改「內部音訊（推薦）」。貼連結，按開始翻譯看字幕。");
+                setStatus("⚠ 麥克風會干擾播放，建議改內部音訊。");
             } else {
-                setStatus("影片即時翻譯（內部音訊，不用麥克風、不中斷播放）："
-                        + "貼連結，按開始翻譯看字幕。");
+                setStatus("貼連結，按開始翻譯看字幕。");
             }
         }
-        else if (idx == 1) setStatus("對話翻譯：選兩種語言，上下兩區各按按鈕說話。");
+        else if (idx == 1) setStatus("選語言，各按按鈕說話。");
         else if (idx == 2) {
             prefs.edit().putInt("modeGroup", 1).putInt("micSub", 0).apply();
             if (modeSpinner != null) modeSpinner.setSelection(1);
             if (micSubSpinner != null) micSubSpinner.setSelection(0);
             updateModeSections(); updateMainButton();
-            setStatus("語音翻譯：按大按鈕開始說話，原文與譯文大字顯示。");
-        } else setStatus("畫面／截圖／文字翻譯：貼文字直接翻譯，或選圖片/截圖辨識文字後翻譯。");
+            setStatus("按大按鈕說話看譯文。");
+        } else setStatus("貼文字或選圖片即可翻譯。");
         updateReadyInfo();
     }
     // ---------- 雲端/本地模型設定（v1.6.7，OpenAI 相容） ----------
@@ -1654,12 +1630,11 @@ public class MainActivity extends Activity {
     private void refreshIndexCard() {
         ui.post(() -> {
             if (indexCardInfo != null)
-                indexCardInfo.setText("B站 AI 翻譯（Index-Translate，免費免金鑰）"
+                indexCardInfo.setText("B站 AI 翻譯（免費免金鑰）"
                         + "\n狀態：" + (indexTemplateEnabled()
-                                ? "已啟用" : "未啟用（非預設，按啟用才會送文字到 Bilibili）")
+                                ? "已啟用" : "未啟用")
                         + "\n目前翻譯引擎：" + currentTranslateEngineName()
-                        + "\n文字/圖片會送到 Bilibili 伺服器翻譯，額度與限流"
-                        + "無保證，失敗自動退回 ML Kit。");
+                        + "\n文字/圖片送 Bilibili 翻譯，失敗退回 ML Kit。");
             if (indexEnableBtn != null)
                 indexEnableBtn.setEnabled(!indexTemplateEnabled());
             if (indexDisableBtn != null)
@@ -1696,9 +1671,7 @@ public class MainActivity extends Activity {
                     + "目前翻譯引擎：" + currentTranslateEngineName() + "。");
             toast("B站 AI 翻譯已停用");
         } else {
-            setStatus("⚠ 停用 B站 AI 翻譯保存失敗：設定讀回不一致，"
-                    + "目前翻譯引擎：" + currentTranslateEngineName()
-                    + "。請到進階設定確認翻譯端點後再試。");
+            setStatus("⚠ 停用失敗，請到進階設定確認。");
             toast("停用保存失敗，請看狀態說明");
         }
         refreshIndexCard();
@@ -1710,17 +1683,12 @@ public class MainActivity extends Activity {
      *  蓋掉 providerIdx），寫入後讀回驗證，失敗明示不假裝已啟用。 */
     private void confirmApplyIndexTemplate() {
         final CheckBox ocrSync = new CheckBox(this);
-        ocrSync.setText("同時套用到 OCR/圖文視覺（用途：截圖辨識＋翻譯，圖片送 Bilibili）");
+        ocrSync.setText("同時套用到圖文 OCR");
         ocrSync.setChecked(true);
         ocrSync.setTextColor(C_TEXT); ocrSync.setMinHeight(dp(52));
         new AlertDialog.Builder(this)
                 .setTitle(BilibiliCore.INDEX_TEMPLATE_NAME)
-                .setMessage("一鍵只設定翻譯端點 " + BilibiliCore.INDEX_ENDPOINT
-                        + " 與模型 " + BilibiliCore.INDEX_MODEL
-                        + "（免金鑰公開端點，不用填假金鑰）。不改辨識 STT 設定。\n\n"
-                        + "注意：文字/圖片會送到 Bilibili 伺服器翻譯；免費公開服務"
-                        + "額度與限流無保證，失敗自動退回 ML Kit 裝置端翻譯。"
-                        + "它不能取得 Bilibili 站內 AI 字幕或影片音訊。")
+                .setMessage("文字/圖片送 Bilibili 翻譯（免費免金鑰），失敗退回 ML Kit；不能取得站內字幕/音訊。")
                 .setView(ocrSync)
                 .setPositiveButton("套用並啟用", (d, w) -> {
                     // 保存套用前設定，停用時可還原（已是 Index 則不覆蓋）
@@ -1755,20 +1723,10 @@ public class MainActivity extends Activity {
                             && prefs.getBoolean("cloudEnabled", false)
                             && prefs.getInt("providerIdx", -1) == PROVIDER_INDEX;
                     if (ok) {
-                        setStatus("已啟用 B站 AI 翻譯（Index-Translate，免費免金鑰）"
-                                + "並保存：翻譯端點與模型已設定，雲端翻譯已開啟，"
-                                + (ocrSync.isChecked()
-                                        ? "OCR/圖文視覺已同步（截圖辨識＋翻譯）。"
-                                        : "OCR 未同步。")
-                                + "STT 未更動。失敗會退回 ML Kit。目前翻譯引擎："
-                                + currentTranslateEngineName()
-                                + "。按「連線測試」可一鍵驗證。");
+                        setStatus("已啟用 B站 AI 翻譯。目前引擎：" + currentTranslateEngineName() + "。");
                         toast("B站 AI 翻譯已啟用（免金鑰）");
                     } else {
-                        setStatus("⚠ B站 AI 翻譯套用保存失敗：設定讀回不一致，"
-                                + "尚未啟用，目前翻譯引擎："
-                                + currentTranslateEngineName()
-                                + "。請再按一次啟用，或到進階設定確認翻譯端點。");
+                        setStatus("⚠ 啟用失敗，請再按一次啟用。");
                         toast("套用保存失敗，請看狀態說明");
                     }
                     refreshIndexCard();
@@ -1779,7 +1737,7 @@ public class MainActivity extends Activity {
 
     /** 連線測試：一鍵驗證文字翻譯；圖文測端點狀態（/models 含視覺模型）。 */
     private void testIndexTemplate() {
-        setStatus("Index-Translate 連線測試中（送一句日文測繁中台灣用語）…");
+        setStatus("B站 AI 翻譯測試中…");
         net.execute(() -> {
             StringBuilder sb = new StringBuilder();
             try {
@@ -1907,7 +1865,7 @@ public class MainActivity extends Activity {
     }
     private String effectiveSettingsText() {
         boolean cloudOn = prefs.getBoolean("cloudEnabled", false);
-        return "實際生效設定（與診斷一致，變更自動套用）：\n"
+        return "目前設定：\n"
             + "① 語音轉文字（辨識）：" + (cloudSttReady()
                     && !modelPackReady(packForEngine(engineIdx()))
                     ? "雲端辨識 STT，不需下載本地模型｜"
@@ -1922,15 +1880,13 @@ public class MainActivity extends Activity {
             + hostOf(prefs.getString("trEndpoint", "")) + "／"
             + prefs.getString("trModel", "(未填)") + "／金鑰"
             + (BilibiliCore.isIndexEndpoint(prefs.getString("trEndpoint", ""))
-                    ? "免金鑰公開端點（Index-Translate，額度/限流無保證，"
-                            + "文字/圖片送 Bilibili）"
+                    ? "免金鑰（B站 AI）"
                     : prefs.getString("trKey", "").isEmpty() ? "未填" : "已填（遮罩）")
             + "\n"
             + "目前翻譯引擎：" + currentTranslateEngineName() + "\n"
             + "B站 AI 翻譯（Index-Translate）："
             + (indexTemplateEnabled() ? "已啟用" : "未啟用（非預設）")
-            + "｜雙軌精修字幕：" + (refineEnabled() ? "開（快速軌先顯示，"
-                    + "Index 批次精修後替換）" : "關/未啟用範本")
+            + "｜精修：" + (refineEnabled() ? "開" : "關")
             + "｜實際快速引擎：" + (cloudEnabledFor("video")
                     ? hostOf(prefs.getString("trEndpoint", "")) + "／"
                             + prefs.getString("trModel", "")
@@ -1945,10 +1901,9 @@ public class MainActivity extends Activity {
             + "\n逾時 " + TIMEOUT_SECS[prefIdx("cloudTimeoutIdx", 1, TIMEOUT_SECS.length)]
             + " 秒｜" + RETRY_NAMES[cloudRetries()] + "｜溫度 " + cloudTemp()
             + "｜串流 " + (prefs.getBoolean("cloudStream", false) ? "開" : "關") + "\n"
-            + "雲端用量估算：已呼叫 " + prefs.getInt("cloudCalls", 0) + " 次、送出約 "
+            + "雲端用量：呼叫 " + prefs.getInt("cloudCalls", 0) + " 次、送出約 "
             + prefs.getInt("cloudChars", 0) + " 字、失敗 " + prefs.getInt("cloudFailures", 0)
-            + " 次。實際費用依供應商單價計費，App 不知道單價、無法換算金額；"
-            + "文字/圖片送雲端前請確認隱私。";
+            + " 次（費用依供應商計）。";
     }
     private void updateSettingsDiag() {
         ui.post(() -> {
@@ -2013,7 +1968,7 @@ public class MainActivity extends Activity {
             if (o.has("fontSize")) ed.putFloat("fontSize", (float) o.optDouble("fontSize", 20));
             ed.apply();
             loadSettingsIntoUi(); refreshCloudBoxes(); updateSettingsDiag(); updateOnnxInfo();
-            setStatus("設定已匯入並自動套用（金鑰/token 不匯入"
+            setStatus("設定已匯入（金鑰不匯入"
                     + (hadSecret ? "，JSON 內的金鑰欄位已忽略" : "") + "，請重新確認金鑰）。");
         } catch (Exception e) {
             setStatus("匯入失敗：JSON 格式不對（" + e.getMessage() + "），設定未變更。");
@@ -2022,8 +1977,7 @@ public class MainActivity extends Activity {
     private void resetSettings() {
         new AlertDialog.Builder(this)
                 .setTitle("恢復預設設定？")
-                .setMessage("會清除偏好與所有金鑰/token，回到本地預設（SenseVoice、"
-                        + "省電 2 執行緒、雲端關閉）。已下載模型檔保留，不會刪除。")
+                .setMessage("清除設定與金鑰，模型檔保留。")
                 .setPositiveButton("恢復預設", (d, w) -> {
                     prefs.edit().clear()
                             .putBoolean("v15ModeMigrated", true)
@@ -2143,19 +2097,19 @@ public class MainActivity extends Activity {
         boolean ppReady = PpOcrEngine.isReady(getFilesDir());
         StringBuilder sb = new StringBuilder();
         sb.append("目前引擎：").append(OCR_ENGINE_NAMES[idx]).append("。");
-        if (idx == 0) sb.append("依來源語言自動選中文/日文/韓文/拉丁字母，離線免下載。");
+        if (idx == 0) sb.append("離線免下載。");
         else if (idx == 1) {
             sb.append(ppReady ? "模型已下載，離線 CPU 辨識。"
                     : "模型尚未下載（約 " + PpOcrEngine.sizeText() + "），下載前會先確認。");
-            sb.append("支援繁簡中文/英文/日文/拉丁字母；韓文等不支援語系會自動退回 ML Kit 並明示。");
+            sb.append("不支援語系自動退回 ML Kit。");
         } else {
             sb.append(cloudOcrConfigured()
-                    ? "圖片會送到你設定的雲端視覺服務（注意隱私/費用）；失敗依備援設定退回本地並明示。"
-                    : "尚未設定雲端視覺模型（進階設定填 OCR 視覺模型）；未設定前選圖改用 ML Kit 並明示。");
+                    ? "圖片送雲端辨識（注意隱私/費用）。"
+                    : "未設定雲端視覺，先用 ML Kit。");
         }
         sb.append("\nPP-OCRv6 模型：").append(ppReady
-                ? "已下載（" + PpOcrEngine.sizeText() + "，官方 PaddlePaddle，Apache-2.0）"
-                : "未下載（約 " + PpOcrEngine.sizeText() + "，不佔 APK，確認後才下載）");
+                ? "已下載（" + PpOcrEngine.sizeText() + "，Apache-2.0）"
+                : "未下載（約 " + PpOcrEngine.sizeText() + "，確認後才下載）");
         ocrEngineInfo.setText(sb.toString());
         if (ocrDownloadBtn != null) {
             ocrDownloadBtn.setText(ocrDownloading ? "取消下載" : "下載 PP-OCRv6 模型");
@@ -2171,17 +2125,13 @@ public class MainActivity extends Activity {
             return;
         }
         new AlertDialog.Builder(this)
-                .setTitle("下載 PP-OCRv6 small 模型？")
-                .setMessage("大小約 " + PpOcrEngine.sizeText()
-                        + "（偵測＋辨識 ONNX＋字典），下載後離線 CPU 辨識，不需網路。"
-                        + "\n來源：官方 PaddlePaddle（Hugging Face）與 PaddleOCR 字典，"
-                        + "授權 Apache-2.0；逐檔 SHA-256 驗證，失敗不啟用並退回 ML Kit。"
-                        + "\n支援繁簡中文/英文/日文/拉丁字母；韓文等不支援語系自動退回 ML Kit。"
-                        + "\n建議用 Wi-Fi 下載。")
+                .setTitle("下載 PP-OCRv6 模型？")
+                .setMessage("約 " + PpOcrEngine.sizeText()
+                        + "，離線辨識（Apache-2.0）；不支援語系退回 ML Kit。建議 Wi-Fi。")
                 .setPositiveButton("下載", (d, w) -> startPpOcrDownload(afterReady))
                 .setNegativeButton("先用 ML Kit", (d, w) -> {
                     if (afterReady != null) {
-                        setOcrDiag("PP-OCRv6 尚未下載，你選擇先用 ML Kit 辨識這張圖。");
+                        setOcrDiag("先用 ML Kit 辨識。");
                         runOcrWithEngine(afterReady, 0);
                     }
                 }).show();
@@ -2233,9 +2183,7 @@ public class MainActivity extends Activity {
     private void confirmDeletePpOcr() {
         new AlertDialog.Builder(this)
                 .setTitle("刪除 PP-OCRv6 模型？")
-                .setMessage("會刪掉已下載的 PP-OCRv6 small 模型（約 "
-                        + PpOcrEngine.sizeText() + "），釋放空間；之後要用需重新下載。"
-                        + "ML Kit 預設 OCR 不受影響。")
+                .setMessage("刪除後需重新下載，ML Kit 不受影響。")
                 .setPositiveButton("刪除", (d, w) -> {
                     boolean ok = PpOcrEngine.deleteAll(getFilesDir());
                     updateOcrEngineUi();
@@ -2256,8 +2204,7 @@ public class MainActivity extends Activity {
             if (bmp == null) { textResult.setText("圖片讀取失敗，請換一張圖片或截圖。"); return; }
             if (engine == 2) {
                 if (!cloudOcrConfigured()) {
-                    setOcrDiag("選了雲端視覺但尚未設定 OCR 視覺模型，這張圖改用 ML Kit（預設）。"
-                            + "到進階設定填 OCR 視覺模型後再選雲端。");
+                    setOcrDiag("雲端視覺未設定，這張改用 ML Kit。");
                     startMlKitOcr(bmp, "");
                     return;
                 }
@@ -2419,9 +2366,7 @@ public class MainActivity extends Activity {
         convSection.setOrientation(LinearLayout.VERTICAL);
         voiceSection.addView(convSection);
         TextView hint = infoText();
-        hint.setText("面對面雙語對話：上下兩區各按自己的按鈕說話，說完再按一次停止，"
-            + "原文與譯文大字顯示。對方區可旋轉 180 度方便對面的人看。"
-            + "辨識用 SenseVoice（中/英/日/韓/粵），其他語系請改用電腦本地版後端。");
+        hint.setText("上下各按按鈕說話，說完再按一次停止。");
         convSection.addView(hint);
         LinearLayout langRow = new LinearLayout(this);
         convLangA = spinner(LANG_NAMES); convLangB = spinner(LANG_NAMES);
@@ -2880,18 +2825,15 @@ public class MainActivity extends Activity {
         StringBuilder sb = new StringBuilder();
         sb.append("目前版本：v").append(currentVersionName());
         sb.append("\n更新頻道：").append(updateChannelIsFormal()
-                ? "正式版（只認正式 Release）"
-                : "測試版（正式版＋測試版都認，取最高）");
-        sb.append("\n目前發布的全部是測試版；選正式版會查不到新版，"
-                + "直到有正式版發布為止。");
+                ? "正式版"
+                : "測試版");
+        sb.append("\n目前只有測試版，選正式版查不到新版。");
         sb.append("\n上次成功檢查：").append(updateLastSuccessText());
         String pending = prefs.getString("updatePendingApkName", "");
         if (!pending.isEmpty())
             sb.append("\n已下載待安裝：").append(pending);
         if (state != null && !state.isEmpty()) sb.append("\n").append(state);
-        sb.append("\n更新來源：GitHub Releases（免帳號）；debug 簽章期間"
-                + "更新須先解除安裝舊版，設定與已下載模型會重置，"
-                + "正式 keystore 後才能覆蓋保留。");
+        sb.append("\ndebug 簽章：更新須先解除安裝舊版（設定/模型重置）。");
         updateInfo.setText(sb.toString());
         if (updateInstallBtn != null)
             updateInstallBtn.setVisibility(pending.isEmpty()
@@ -3044,21 +2986,16 @@ public class MainActivity extends Activity {
                 .append(" → 新版 v").append(latest.version)
                 .append(latest.prerelease ? "（測試版）" : "（正式版）")
                 .append("\n\n");
-        String summary = UpdateCore.summarize(latest.body, 700);
+        String summary = UpdateCore.summarize(latest.body, 300);
         if (!summary.isEmpty()) msg.append(summary).append("\n\n");
         if (asset != null) {
-            msg.append("你的裝置 ABI：").append(abi).append("\n安裝包：")
+            msg.append("ABI：").append(abi).append("\n安裝包：")
                     .append(asset.name).append("（")
-                    .append(UpdateCore.formatBytes(asset.size))
-                    .append("，").append(asset.size).append(" bytes）\n\n");
+                    .append(UpdateCore.formatBytes(asset.size)).append("）\n\n");
         } else {
-            msg.append("找不到對應你裝置 ABI（").append(abi)
-                    .append("）的安裝包，請到 Release 頁手動選對應 APK。\n\n");
+            msg.append("找不到對應 ABI 安裝包，請到 Release 頁手動選。\n\n");
         }
-        msg.append("注意：debug 簽章期間更新須先解除安裝舊版，"
-                + "設定與已下載模型會重置、需重新下載模型；"
-                + "正式 keystore 後才能覆蓋保留。下載的 APK 會放在"
-                + "「下載/AITranslator」資料夾，解除安裝後點它即可安裝。");
+        msg.append("debug 簽章須先解除安裝舊版（設定/模型重置）；APK 在「下載/AITranslator」。");
         AlertDialog.Builder b = new AlertDialog.Builder(this)
                 .setTitle("有新版 v" + latest.version)
                 .setMessage(msg.toString())
@@ -3248,14 +3185,8 @@ public class MainActivity extends Activity {
                         + " bytes）。" + where);
                 new AlertDialog.Builder(this)
                         .setTitle("下載完成 v" + latest.version)
-                        .setMessage("已驗證檔案大小與 Release 資產一致（"
-                                + finalWritten + " bytes）。" + where + "\n\n"
-                                + "debug 簽章期間須先解除安裝舊版才能裝新版，"
-                                + "設定與已下載模型會重置；正式 keystore 後"
-                                + "才能覆蓋保留。\n\n"
-                                + "可先按「開啟安裝畫面」試裝；若系統提示簽章"
-                                + "不符或無法覆蓋，請解除安裝舊版後，"
-                                + "到「下載/AITranslator」點該 APK 安裝。")
+                        .setMessage("下載完成（" + finalWritten + " bytes）。" + where + "\n\n"
+                                + "debug 簽章須先解除安裝舊版（設定/模型重置），再到「下載/AITranslator」點 APK 安裝。")
                         .setPositiveButton("開啟安裝畫面",
                                 (d, w) -> installDownloadedApk(finalUri,
                                         asset.name))
@@ -3275,11 +3206,7 @@ public class MainActivity extends Activity {
                     .apply();
             new AlertDialog.Builder(this)
                     .setTitle("需要授權安裝")
-                    .setMessage("Android 預設不讓 App 直接安裝下載的安裝包。"
-                            + "請到設定把「愛翻譯」允許「安裝未知應用程式」"
-                            + "（或「安裝未知來源」）打開，授權後回到本 App "
-                            + "會提示繼續安裝。\n\n這是系統的安全設定，"
-                            + "只影響愛翻譯安裝自己的更新包。")
+                    .setMessage("請允許愛翻譯「安裝未知應用程式」，授權後回 App 繼續安裝。")
                     .setPositiveButton("前往設定授權", (d, w) -> {
                         prefs.edit().putBoolean(
                                 "updateAwaitingInstallPerm", true).apply();
@@ -3328,8 +3255,7 @@ public class MainActivity extends Activity {
                 new AlertDialog.Builder(this)
                         .setTitle("授權完成，繼續安裝？")
                         .setMessage("已下載的更新包：" + name + "\n\n"
-                                + "debug 簽章期間須先解除安裝舊版，"
-                                + "設定與已下載模型會重置。")
+                                + "debug 簽章須先解除安裝舊版（設定/模型重置）。")
                         .setPositiveButton("開啟安裝畫面",
                                 (d, w) -> installDownloadedApk(
                                         Uri.parse(uri), name))
@@ -3364,14 +3290,14 @@ public class MainActivity extends Activity {
             versionName = getPackageManager()
                     .getPackageInfo(getPackageName(), 0).versionName;
         } catch (Exception ignored) {}
-        subtitleHint.setText("AI 翻譯・即時辨識翻譯字幕（預設繁體中文）"
+        subtitleHint.setText("即時翻譯字幕（預設繁中）"
                 + (versionName == null || versionName.isEmpty()
                         ? "" : "｜v" + versionName));
         subtitleHint.setTextSize(13); subtitleHint.setTextColor(C_MUTED);
         subtitleHint.setPadding(dp(2), dp(2), 0, dp(14));
         root.addView(subtitleHint);
         stepsView = infoText();
-        stepsView.setText("只要三步：① 貼連結或搜尋　② 按開始翻譯　③ 看字幕（播放器左上可隱藏字幕）");
+        stepsView.setText("① 貼連結　② 開始翻譯　③ 看字幕");
         stepsView.setTextColor(C_TEXT); stepsView.setTextSize(14);
         stepsView.setBackground(rounded(C_CARD, 14, C_STROKE, 1));
         stepsView.setPadding(dp(14), dp(12), dp(14), dp(12));
@@ -3400,17 +3326,16 @@ public class MainActivity extends Activity {
         voiceBtn.setOnClickListener(v -> { selectFeature(2); toggleMain(); });
         voiceSection.addView(voiceBtn);
         voiceResult = infoText(); voiceResult.setTextSize(20); voiceResult.setTextColor(C_TEXT);
-        voiceResult.setText("譯文會大字顯示在這裡。來源/目標語言在下方語言設定。");
+        voiceResult.setText("譯文顯示在這裡（語言在下方設定）");
         voiceSection.addView(voiceResult);
         buildConversationUi();
         // 畫面/截圖/文字翻譯區
         textSection = section(root); textSection.setVisibility(View.GONE);
         textSection.addView(label("畫面／截圖／文字翻譯"));
         TextView textHint = infoText();
-        textHint.setText("圖片先用下方選的 OCR 引擎辨識文字，再翻譯；不使用語音模型。純文字不需 OCR，貼上直接翻譯。"
-            + "系統畫面即時擷取尚未支援，請先截圖再選圖。");
+        textHint.setText("選圖片辨識後翻譯；純文字貼上直接翻。畫面請先截圖。");
         textSection.addView(textHint);
-        textSection.addView(label("圖片 OCR 引擎（只影響選圖片，純文字不用）"));
+        textSection.addView(label("圖片 OCR 引擎"));
         ocrEngineSpinner = spinner(OCR_ENGINE_NAMES);
         ocrEngineSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
@@ -3420,7 +3345,7 @@ public class MainActivity extends Activity {
                 if (pos == 1 && !PpOcrEngine.isReady(getFilesDir()))
                     confirmPpOcrDownload(null);
                 else if (pos == 2 && !cloudOcrConfigured())
-                    toast("雲端視覺尚未設定：到進階設定填 OCR 視覺模型，未設定前選圖會改用 ML Kit 並明示");
+                    toast("雲端視覺未設定，先用 ML Kit");
             }
             @Override public void onNothingSelected(AdapterView<?> parent) {}
         });
@@ -3445,7 +3370,7 @@ public class MainActivity extends Activity {
         ocrProgressBar.setVisibility(View.GONE);
         textSection.addView(ocrProgressBar);
         ocrDiagInfo = infoText();
-        ocrDiagInfo.setText("OCR 診斷：尚未選圖。選圖後這裡顯示實際使用的引擎、耗時與行數。");
+        ocrDiagInfo.setText("OCR：尚未選圖");
         textSection.addView(ocrDiagInfo);
         updateOcrEngineUi();
         textInput = field("貼上要翻譯的文字", false);
@@ -3472,7 +3397,7 @@ public class MainActivity extends Activity {
         }
         textSection.addView(textRow);
         textResult = infoText(); textResult.setTextSize(18); textResult.setTextColor(C_TEXT);
-        textResult.setText("翻譯結果會顯示在這裡，可複製。");
+        textResult.setText("結果顯示在這裡");
         textSection.addView(textResult);
         TextView urlLabel = label("① 直播連結（影片翻譯）");
         root.addView(urlLabel); videoOnlyViews.add(urlLabel);
@@ -3554,7 +3479,7 @@ public class MainActivity extends Activity {
         root.addView(recBtn); speechModelViews.add(recBtn);
         // v1.6.23 一鍵本地模型自我測試（①語音轉文字區，不藏進階設定）：
         // 內建已知答案合成音走完整管線，不需麥克風、不改設定、可取消。
-        selfTestBtn = btn("🧪 一鍵測試本地模型（免麥克風）");
+        selfTestBtn = btn("🧪 測試本地模型");
         stylePrimary(selfTestBtn);
         selfTestBtn.setMinHeight(dp(56));
         selfTestBtn.setOnClickListener(v -> startSelfTest());
@@ -3571,10 +3496,7 @@ public class MainActivity extends Activity {
         });
         root.addView(selfTestCancelBtn); speechModelViews.add(selfTestCancelBtn);
         selfTestResult = infoText(); selfTestResult.setTextColor(C_TEXT);
-        selfTestResult.setText("自我測試：用內建已知答案測試音（日文一句"
-                + "，SenseVoice/Zipformer 另加中文一句）檢查目前選定的"
-                + "裝置模型是否下載就緒→載入→辨識對照→翻譯繁中，"
-                + "每步顯示狀態與耗時。不需麥克風、不改設定。");
+        selfTestResult.setText("用內建測試音檢查模型，不需麥克風。");
         root.addView(selfTestResult); speechModelViews.add(selfTestResult);
 
         // 播放器 + 字幕疊加
@@ -3610,9 +3532,7 @@ public class MainActivity extends Activity {
                 if (biliRef != null && !url.startsWith("http://")
                         && !url.startsWith("https://")
                         && !url.startsWith("about:")) {
-                    setStatus("已阻止跳轉到 Bilibili 官方 App，留在愛翻譯"
-                            + "內播放以保留翻譯字幕。若官方頁無法播放，"
-                            + "按「在 Bilibili 開啟」到官方 App 觀看。");
+                    setStatus("已留在本 App 播放；播不了請按「在 Bilibili 開啟」。");
                     return true;
                 }
                 return false;
@@ -3688,7 +3608,7 @@ public class MainActivity extends Activity {
         playerSettingsBtn.setMinWidth(0); playerSettingsBtn.setMinHeight(dp(48));
         playerSettingsBtn.setPadding(dp(8), dp(6), dp(8), dp(6));
         playerSettingsBtn.setStateListAnimator(null);
-        playerSettingsBtn.setContentDescription("播放設定（速度/音量/字幕/畫質說明）");
+        playerSettingsBtn.setContentDescription("播放設定");
         playerSettingsBtn.setOnClickListener(v -> togglePlayerSettingsPanel());
         playerControlRow = new LinearLayout(this);
         playerControlRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -3720,7 +3640,7 @@ public class MainActivity extends Activity {
         refineStatusView.setText("翻譯引擎：ML Kit 裝置端（免金鑰）");
         refineStatusView.setOnClickListener(v -> toast(
                 refineStatusView.getText().toString()
-                + "｜雙軌精修：快速軌即時顯示，啟用 B站 AI 翻譯後背景精修替換。"));
+                + "｜精修需啟用 B站 AI 翻譯"));
         refineStatusView.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -3733,9 +3653,7 @@ public class MainActivity extends Activity {
         engineSwitchBtn.setMinWidth(0); engineSwitchBtn.setMinHeight(dp(48));
         engineSwitchBtn.setSingleLine(true);
         engineSwitchBtn.setOnClickListener(v -> {
-            setStatus("目前翻譯引擎：" + currentTranslateEngineName()
-                    + "。在下方「② 文字翻譯」可啟用/停用 B站 AI 翻譯，"
-                    + "或進階設定改其他雲端端點/模型/金鑰。");
+            setStatus("目前翻譯引擎：" + currentTranslateEngineName() + "（下方②可切換）");
             if (mainScroll != null && sharedSection != null)
                 mainScroll.post(() -> mainScroll.smoothScrollTo(0,
                         Math.max(0, sharedSection.getTop() - dp(60))));
@@ -3771,7 +3689,7 @@ public class MainActivity extends Activity {
         status.setLayoutParams(statusLp);
         root.addView(status);
 
-        TextView modeLabel = label("② 翻譯方式（預設已選好，平常不用改）");
+        TextView modeLabel = label("② 翻譯方式（預設即可）");
         root.addView(modeLabel); videoOnlyViews.add(modeLabel);
         modeSpinner = spinner(MODE_GROUPS);
         modeSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
@@ -3785,8 +3703,7 @@ public class MainActivity extends Activity {
                 updateMainButton(); updateModeSections(); updateReadyInfo();
                 setStatus("已切換到「" + MODE_GROUPS[pos] + "」模式。" + modeNextStep()
                         + (pos == 1 && featureIdx == 0
-                            ? "\n⚠ 影片翻譯用麥克風會搶音訊焦點、干擾影片播放，"
-                                + "建議改「內部音訊（推薦）」；麥克風只建議用於語音/對話翻譯。"
+                            ? "\n⚠ 麥克風會干擾播放，建議改內部音訊。"
                             : ""));
             }
             @Override public void onNothingSelected(AdapterView<?> p) {}
@@ -3869,14 +3786,14 @@ public class MainActivity extends Activity {
         root.addView(volumeBar); speechModelViews.add(volumeBar);
         diagSummary = infoText(); diagSummary.setTextColor(C_TEXT);
         root.addView(diagSummary); speechModelViews.add(diagSummary);
-        Button diagToggle = btn("詳細診斷（出問題時看）▾");
+        Button diagToggle = btn("詳細診斷 ▾");
         micInfo = infoText();
         micInfo.setText("未啟動");
         micInfo.setVisibility(View.GONE);
         diagToggle.setOnClickListener(v -> {
             boolean show = micInfo.getVisibility() != View.VISIBLE;
             micInfo.setVisibility(show ? View.VISIBLE : View.GONE);
-            diagToggle.setText(show ? "詳細診斷（出問題時看）▴" : "詳細診斷（出問題時看）▾");
+            diagToggle.setText(show ? "詳細診斷 ▴" : "詳細診斷 ▾");
         });
         root.addView(diagToggle); speechModelViews.add(diagToggle);
         root.addView(micInfo);
@@ -3891,7 +3808,7 @@ public class MainActivity extends Activity {
         // prerelease=false，查不到新版直到有正式版發布。切換立即重查。
         sharedSection.addView(label("更新頻道"));
         updateChannelSpinner = spinner(new String[]{
-                "測試版（prerelease，預設）", "正式版（Release）"});
+                "測試版（預設）", "正式版"});
         updateChannelSpinner.setSelection(
                 "release".equals(prefs.getString("updateChannel",
                         "prerelease")) ? 1 : 0);
@@ -3929,8 +3846,8 @@ public class MainActivity extends Activity {
         }
         sharedSection.addView(updateBtnRow);
         refreshUpdateInfo("");
-        sharedSection.addView(label("語言設定"));
-        sharedSection.addView(label("來源語言（自動＝裝置預設／引擎自動偵測）"));
+        sharedSection.addView(label("語言"));
+        sharedSection.addView(label("來源語言"));
         sourceSpinner = spinner(SRC_NAMES);
         sourceSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
@@ -3959,7 +3876,7 @@ public class MainActivity extends Activity {
             @Override public void onNothingSelected(AdapterView<?> p) {}
         });
         sharedSection.addView(sourceSpinner);
-        sharedSection.addView(label("目標語言（預設繁體中文）"));
+        sharedSection.addView(label("目標語言"));
         langSpinner = spinner(LANG_NAMES);
         langSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
@@ -3972,12 +3889,9 @@ public class MainActivity extends Activity {
             @Override public void onNothingSelected(AdapterView<?> p) {}
         });
         sharedSection.addView(langSpinner);
-        sharedSection.addView(label("② 文字翻譯（預設 ML Kit 裝置端，雲端選用）"));
+        sharedSection.addView(label("② 文字翻譯"));
         TextView cloudHint = infoText();
-        cloudHint.setText("本地翻譯預設免金鑰。開啟雲端後，文字會送到你填的 "
-            + "OpenAI 相容服務（可能收費、有延遲、注意隱私）；失敗自動退回本地並明示。"
-            + "金鑰只存手機本機、遮罩顯示。其他供應商位址/模型/金鑰在進階設定"
-            + "「雲端/本地模型」填寫，變更自動套用；Ollama/LM Studio 本地端點免金鑰。");
+        cloudHint.setText("預設本地免金鑰；雲端會送出文字（可能收費），失敗退回本地。");
         sharedSection.addView(cloudHint);
         // v1.6.22 B站 AI 翻譯卡片直接放在②文字翻譯，不藏進階設定範本選單
         indexCardInfo = infoText();
@@ -3986,7 +3900,7 @@ public class MainActivity extends Activity {
         indexCardInfo.setPadding(dp(14), dp(12), dp(14), dp(12));
         sharedSection.addView(indexCardInfo);
         LinearLayout indexBtnRow = new LinearLayout(this);
-        indexEnableBtn = btn("啟用 B站 AI 翻譯（免費免金鑰）");
+        indexEnableBtn = btn("啟用 B站 AI 翻譯");
         stylePrimary(indexEnableBtn);
         indexEnableBtn.setOnClickListener(v -> confirmApplyIndexTemplate());
         indexDisableBtn = btn("停用");
@@ -4004,7 +3918,7 @@ public class MainActivity extends Activity {
         sharedSection.addView(indexBtnRow);
         refreshIndexCard();
         cloudBox = new CheckBox(this);
-        cloudBox.setText("啟用雲端翻譯（一般雲端需金鑰；B站 AI 翻譯/本地端點免金鑰）");
+        cloudBox.setText("啟用雲端翻譯");
         cloudBox.setTextColor(C_TEXT);
         cloudBox.setMinHeight(dp(48));
         cloudBox.setChecked(prefs.getBoolean("cloudEnabled", false));
@@ -4015,7 +3929,7 @@ public class MainActivity extends Activity {
             setStatus(c ? (cloudReady(prefs.getString("trEndpoint", ""),
                     prefs.getString("trKey", ""))
                 ? "雲端翻譯已啟用，備援順序：" + FALLBACK_NAMES[fallbackIdx()] + "。"
-                : "雲端已開啟但尚未填金鑰：請到進階設定填翻譯端點/模型/金鑰，未填前仍用本地。")
+                : "雲端未填金鑰，先用本地（進階設定填）。")
                 : "雲端已關閉，使用本地模型。");
         });
         sharedSection.addView(cloudBox);
@@ -4035,10 +3949,10 @@ public class MainActivity extends Activity {
             cloudFeatRow.addView(cb);
         }
         sharedSection.addView(cloudFeatRow);
-        Button cloudTest = btn("分項測試雲端連線（位址/金鑰/模型）");
+        Button cloudTest = btn("測試雲端連線");
         cloudTest.setOnClickListener(v -> testCloudDetailed());
         sharedSection.addView(cloudTest);
-        Button advToggle = btn("進階設定（雲端端點/模型/金鑰・引擎細節，平常不用動）▾");
+        Button advToggle = btn("進階設定 ▾");
         LinearLayout.LayoutParams advLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         advLp.topMargin = dp(18); advToggle.setLayoutParams(advLp);
         root.addView(advToggle);
@@ -4047,22 +3961,16 @@ public class MainActivity extends Activity {
         advToggle.setOnClickListener(v -> {
             boolean show = advancedSection.getVisibility() != View.VISIBLE;
             advancedSection.setVisibility(show ? View.VISIBLE : View.GONE);
-            advToggle.setText(show ? "進階設定（雲端端點/模型/金鑰・引擎細節）▴"
-                    : "進階設定（雲端端點/模型/金鑰・引擎細節，平常不用動）▾");
+            advToggle.setText(show ? "進階設定 ▴"
+                    : "進階設定 ▾");
         });
 
 
         // ---- 內部音訊區 ----
         internalSection = section(advancedSection);
-        internalSection.addView(label("語音辨識引擎與模型（影片／對話／語音用，圖文翻譯不用）"));
+        internalSection.addView(label("① 語音辨識引擎"));
         TextView engineGuide = infoText();
-        engineGuide.setText("這區是語音辨識（SenseVoice／Moonshine／Zipformer），只供影片／對話／語音；畫面／截圖／文字走圖文頁選的 OCR 引擎（ML Kit 預設／PP-OCRv6 small 進階／雲端視覺）＋翻譯，不用這裡的模型。辨識引擎皆為 CPU（ONNX，sherpa-onnx），所有裝置可用。"
-                + "語系對照：SenseVoice＝中/英/日/韓/粵（預設）；Moonshine＝僅日文；"
-                + "Zipformer＝阿/英/印尼/日/俄/泰/越/中，合計約 10 種。"
-                + "法/德/西/義/葡等歐洲與冷門語系手機端無引擎，請改本地後端串流或麥克風後端。"
-                + "要低延遲 partial 字幕選 Zipformer"
-                + "（模型最大、中階機可能跟不上）。GPU／Vulkan 已移除：Vulkan 後端僅"
-                + " Whisper 可用、不能跑這三個 ONNX 模型，且多數裝置驅動不支援。");
+        engineGuide.setText("供影片/對話/語音；圖文不用。SenseVoice 中/英/日/韓/粵，Moonshine 僅日文，Zipformer 八語較重；其他語系改本地後端。");
         internalSection.addView(engineGuide);
         engineSpinner = spinner(ENGINE_NAMES);
         engineSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
@@ -4073,21 +3981,12 @@ public class MainActivity extends Activity {
                 if (internalActive) restartInternalRecognizer("辨識引擎已變更");
                 ModelPack pack = packForEngine(pos);
                 String langErr = engineLanguageError(pos);
-                setStatus("辨識引擎已改為【CPU】" + pack.name
-                        + (modelPackReady(pack) ? "（模型已下載）"
-                                : "（模型約 " + pack.sizeText() + " 尚未下載，啟動時會先下載）")
-                        + "。支援語言：" + pack.langs + "。"
-                        + (langErr != null ? langErr : "")
-                        + (pos == ENGINE_ZIPFORMER && !"旗艦".equals(deviceTier())
-                                ? "注意：此裝置分級為" + deviceTier()
-                                        + "，Zipformer 較重、可能跟不上直播，診斷 RTF>1 請換引擎。"
-                                : "")
-                        + "下次啟動內部音訊辨識時生效。");
+                setStatus("辨識引擎：" + pack.name + (modelPackReady(pack) ? "（已下載）" : "（約 " + pack.sizeText() + "，啟動時下載）") + "。" + (langErr != null ? langErr : ""));
             }
             @Override public void onNothingSelected(AdapterView<?> p) {}
         });
         internalSection.addView(engineSpinner);
-        internalSection.addView(label("CPU 引擎模型（下載後離線辨識）"));
+        internalSection.addView(label("模型（下載後離線）"));
         onnxSummary = infoText(); onnxSummary.setTextColor(C_TEXT);
         internalSection.addView(onnxSummary);
         unusedDeleteBtn = btn("刪除未使用模型（釋放空間）");
@@ -4142,7 +4041,7 @@ public class MainActivity extends Activity {
             row.addView(dl); row.addView(del);
             internalSection.addView(row);
         }
-        internalSection.addView(label("辨識效能（執行緒數；變更自動套用）"));
+        internalSection.addView(label("辨識效能"));
         perfSpinner = spinner(PERF_NAMES);
         perfSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
@@ -4157,12 +4056,12 @@ public class MainActivity extends Activity {
 
         // ---- 硬體檢測卡 ----
         LinearLayout hwSection = section(advancedSection);
-        hwSection.addView(label("裝置硬體檢測與建議"));
+        hwSection.addView(label("裝置檢測"));
         hardwareInfo = infoText();
         hardwareInfo.setBackground(rounded(C_CARD, 14, C_STROKE, 1));
         hardwareInfo.setPadding(dp(14), dp(12), dp(14), dp(12));
         hwSection.addView(hardwareInfo);
-        Button applyHw = btn("套用建議（引擎＋執行緒）");
+        Button applyHw = btn("套用建議");
         stylePrimary(applyHw);
         LinearLayout.LayoutParams hwLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -4173,19 +4072,15 @@ public class MainActivity extends Activity {
 
         // ---- 雲端/本地模型設定區（v1.6.7，進階收合內，常用開關在上方）----
         LinearLayout cloudSection = section(advancedSection);
-        cloudSection.addView(label("雲端/本地模型（OpenAI 相容，預設本地）"));
+        cloudSection.addView(label("雲端/本地模型"));
         TextView cloudGuide = infoText();
-        cloudGuide.setText("三種模型分開填：辨識 STT（語音用，圖文不用）／翻譯／OCR 視覺（圖文用）。模型名可按「取得清單」"
-                + "從供應商 GET /models 選，也可手填。金鑰只存手機本機、遮罩顯示、"
-                + "不進匯出檔。雲端可能收費（依供應商單價，App 無法換算金額）、有延遲，"
-                + "文字/圖片會送到該服務，注意隱私；本地端點（Ollama/LM Studio）免金鑰、"
-                + "資料不出區網。所有變更自動套用，不用按儲存。");
+        cloudGuide.setText("分開填辨識/翻譯/OCR；金鑰只存本機，雲端可能收費，變更自動套用。");
         cloudSection.addView(cloudGuide);
-        cloudSection.addView(label("供應商範本（只填位址，不改模型/金鑰）"));
+        cloudSection.addView(label("供應商範本"));
         providerSpinner = spinner(PROVIDER_NAMES);
         bindSpinner(providerSpinner, "providerIdx");
         cloudSection.addView(providerSpinner);
-        Button applyProvider = btn("套用範本（Index 範本只設翻譯端點與模型）");
+        Button applyProvider = btn("套用範本");
         applyProvider.setOnClickListener(v -> {
             int idx = providerSpinner.getSelectedItemPosition();
             if (idx == PROVIDER_INDEX) { confirmApplyIndexTemplate(); return; }
@@ -4197,43 +4092,39 @@ public class MainActivity extends Activity {
             boolean ok = url.equals(prefs.getString("trEndpoint", ""))
                     && prefs.getInt("providerIdx", -1) == idx
                     && !indexTemplateEnabled();
-            setStatus(ok ? "已套用範本並保存：" + PROVIDER_NAMES[idx]
-                    + "（" + url + "）。B站 AI 翻譯已停用。目前翻譯引擎："
-                    + currentTranslateEngineName() + "。"
-                    + (idx >= 2 ? "請把 192.168.1.10 改成你電腦的區網 IP（手機 localhost 是手機自己），"
-                            + "並確認電腦已開啟該服務且允許區網連入。" : "請填金鑰與模型名。")
-                    : "⚠ 範本套用保存失敗：設定讀回不一致，目前翻譯引擎："
-                    + currentTranslateEngineName() + "。請再試一次。");
+            setStatus(ok ? "已套用範本：" + PROVIDER_NAMES[idx] + "。"
+                    + (idx >= 2 ? "請把 IP 改成電腦區網 IP。" : "請填金鑰與模型。")
+                    : "⚠ 範本套用失敗，請再試一次。");
         });
         cloudSection.addView(applyProvider);
-        cloudSection.addView(label("辨識 STT 端點（語音用，圖文不用）"));
+        cloudSection.addView(label("辨識 STT 端點"));
         fSttEndpoint = field("https://api.openai.com/v1", false); cloudSection.addView(fSttEndpoint);
-        cloudSection.addView(label("辨識 STT 模型（例 whisper-1，依供應商）"));
+        cloudSection.addView(label("辨識 STT 模型"));
         fSttModel = field("例如 whisper-1", false); cloudSection.addView(fSttModel);
-        Button sttList = btn("取得辨識模型清單（GET /models）");
+        Button sttList = btn("取得辨識模型清單");
         sttList.setOnClickListener(v -> fetchModelList("辨識", fSttEndpoint, fSttKey, fSttModel));
         cloudSection.addView(sttList);
-        cloudSection.addView(label("辨識 STT 金鑰（只存手機本機，遮罩）"));
+        cloudSection.addView(label("辨識 STT 金鑰"));
         fSttKey = field("sk-...", true); cloudSection.addView(fSttKey);
         cloudSection.addView(label("翻譯端點"));
         fTrEndpoint = field("https://api.openai.com/v1", false); cloudSection.addView(fTrEndpoint);
         cloudSection.addView(label("翻譯模型"));
         fTrModel = field("gpt-4o-mini", false); cloudSection.addView(fTrModel);
-        Button trList = btn("取得翻譯模型清單（GET /models）");
+        Button trList = btn("取得翻譯模型清單");
         trList.setOnClickListener(v -> fetchModelList("翻譯", fTrEndpoint, fTrKey, fTrModel));
         cloudSection.addView(trList);
-        cloudSection.addView(label("翻譯金鑰（只存手機本機，遮罩）"));
+        cloudSection.addView(label("翻譯金鑰"));
         fTrKey = field("sk-...", true); cloudSection.addView(fTrKey);
         cloudSection.addView(label("OCR 視覺端點（留空沿用翻譯端點）"));
         fOcrEndpoint = field("留空沿用翻譯端點", false); cloudSection.addView(fOcrEndpoint);
-        cloudSection.addView(label("OCR 視覺模型（圖文頁選「雲端視覺」時用；留空則雲端未設定，改用 ML Kit）"));
+        cloudSection.addView(label("OCR 視覺模型（留空用 ML Kit）"));
         fOcrModel = field("例如支援圖片的視覺模型名", false); cloudSection.addView(fOcrModel);
-        Button ocrList = btn("取得 OCR 模型清單（GET /models）");
+        Button ocrList = btn("取得 OCR 模型清單");
         ocrList.setOnClickListener(v -> fetchModelList("OCR",
                 fOcrEndpoint.getText().toString().trim().isEmpty() ? fTrEndpoint : fOcrEndpoint,
                 fOcrKey.getText().toString().trim().isEmpty() ? fTrKey : fOcrKey, fOcrModel));
         cloudSection.addView(ocrList);
-        cloudSection.addView(label("OCR 金鑰（留空沿用翻譯金鑰，遮罩）"));
+        cloudSection.addView(label("OCR 金鑰（留空沿用翻譯）"));
         fOcrKey = field("留空沿用翻譯金鑰", true); cloudSection.addView(fOcrKey);
         cloudSection.addView(label("備援順序"));
         fallbackSpinner = spinner(FALLBACK_NAMES);
@@ -4247,14 +4138,14 @@ public class MainActivity extends Activity {
         tempSpinner = spinner(TEMP_NAMES); bindSpinner(tempSpinner, "cloudTempIdx");
         cloudSection.addView(tempSpinner);
         cloudStreamBox = new CheckBox(this);
-        cloudStreamBox.setText("串流回應（供應商需支援 stream，預設關）");
+        cloudStreamBox.setText("串流回應");
         cloudStreamBox.setTextColor(C_TEXT);
         cloudStreamBox.setChecked(prefs.getBoolean("cloudStream", false));
         cloudStreamBox.setOnCheckedChangeListener((b, c) -> {
             prefs.edit().putBoolean("cloudStream", c).apply(); updateSettingsDiag();
         });
         cloudSection.addView(cloudStreamBox);
-        Button cloudTest2 = btn("分項測試（位址可達/金鑰有效/模型存在）");
+        Button cloudTest2 = btn("測試雲端連線");
         cloudTest2.setOnClickListener(v -> testCloudDetailed());
         cloudSection.addView(cloudTest2);
         Button usageReset = btn("清除雲端用量估算");
@@ -4267,20 +4158,19 @@ public class MainActivity extends Activity {
         cloudDiagInfo = infoText(); cloudDiagInfo.setTextColor(C_TEXT);
         cloudSection.addView(cloudDiagInfo);
         // v1.6.19 Index-Translate：連線測試、術語表、雙軌精修開關
-        Button indexTest = btn("Index-Translate 連線測試（文字翻譯一鍵驗證）");
+        Button indexTest = btn("測試 B站 AI 翻譯");
         indexTest.setOnClickListener(v -> testIndexTemplate());
         LinearLayout.LayoutParams itLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         itLp.topMargin = dp(8); indexTest.setLayoutParams(itLp);
         cloudSection.addView(indexTest);
-        cloudSection.addView(label("術語/角色名對照（精修與 Index 翻譯用，例：原神=Genshin；推し=我推）"));
+        cloudSection.addView(label("術語對照（例：原神=Genshin）"));
         fGlossary = field("術語對照（選填）", false);
         cloudSection.addView(fGlossary);
         autoSaveField(fGlossary);
         refineBox = new CheckBox(this);
-        refineBox.setText("雙軌精修字幕（快速軌即時顯示，Index 批次精修後替換；"
-                + "只有啟用 Index 範本才會送出原文）");
+        refineBox.setText("雙軌精修字幕（需 B站 AI 翻譯）");
         refineBox.setTextColor(C_TEXT); refineBox.setTextSize(14);
         refineBox.setButtonTintList(ColorStateList.valueOf(C_ACCENT));
         refineBox.setMinHeight(dp(52));
@@ -4292,11 +4182,7 @@ public class MainActivity extends Activity {
         });
         cloudSection.addView(refineBox);
         TextView indexNote = infoText();
-        indexNote.setText("Index-Translate 是 Bilibili 免費公開 API（免申請、免金鑰），"
-                + "非預設、套用範本才啟用。文字/圖片會送到 Bilibili 伺服器翻譯，"
-                + "額度與限流無保證、失敗自動退回 ML Kit/你設定的雲端備援。"
-                + "它不能取得 Bilibili 站內 AI 字幕或影片音訊；字幕來源仍是"
-                + "內部音訊辨識/官方播放器。");
+        indexNote.setText("B站 AI 翻譯免費免金鑰，文字/圖片送 Bilibili，失敗退回 ML Kit。");
         cloudSection.addView(indexNote);
         for (EditText f : new EditText[]{fSttEndpoint, fSttModel, fSttKey, fTrEndpoint,
                 fTrModel, fTrKey, fOcrEndpoint, fOcrModel, fOcrKey}) autoSaveField(f);
@@ -4320,7 +4206,7 @@ public class MainActivity extends Activity {
             @Override public void onNothingSelected(AdapterView<?> p) {}
         });
         micSection.addView(micSubSpinner);
-        micSection.addView(label("麥克風靈敏度（後端模式靜音門檻；裝置端由系統 VAD 決定）"));
+        micSection.addView(label("麥克風靈敏度"));
         micSensSpinner = spinner(MIC_SENS_NAMES);
         micSensSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
@@ -4329,7 +4215,7 @@ public class MainActivity extends Activity {
             @Override public void onNothingSelected(AdapterView<?> p) {}
         });
         micSection.addView(micSensSpinner);
-        micSection.addView(label("後端翻譯服務（後端 STT 方式才需要）"));
+        micSection.addView(label("後端服務"));
         backendSpinner = spinner(BACKENDS);
         backendSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
@@ -4344,15 +4230,14 @@ public class MainActivity extends Activity {
         streamSection = section(advancedSection);
         streamSection.addView(label("電腦本地版串流設定"));
         streamInfo = infoText();
-        streamInfo.setText("電腦先開 Windows 本地版並貼上直播連結，手機填區網位址與 token，"
-                + "按測試連線確認後再開始。不用麥克風，辨識翻譯在電腦執行。");
+        streamInfo.setText("電腦開本地版，手機填位址/token 後測試連線。");
         streamSection.addView(streamInfo);
-        streamSection.addView(label("Windows 本地版位址（例 http://192.168.1.10:8772）"));
+        streamSection.addView(label("本地版位址"));
         fLocalUrl = field("http://192.168.1.10:8772", false); streamSection.addView(fLocalUrl);
-        streamSection.addView(label("本地版 token（區網模式主控台印出的那組，遮罩顯示）"));
+        streamSection.addView(label("本地版 token"));
         fLocalToken = field("token", true); streamSection.addView(fLocalToken);
         autoSaveField(fLocalUrl); autoSaveField(fLocalToken);
-        Button localTest = btn("測試本地服務（Windows/Ollama/LM Studio）");
+        Button localTest = btn("測試本地服務");
         localTest.setOnClickListener(v -> testLocalServices());
         streamSection.addView(localTest);
         localSvcInfo = infoText(); localSvcInfo.setTextColor(C_TEXT);
@@ -4360,21 +4245,14 @@ public class MainActivity extends Activity {
 
         // ---- v1.6.11 聊天登入發言（官方 OAuth，憑證自建）----
         LinearLayout oauthSection = section(advancedSection);
-        oauthSection.addView(label("聊天登入發言（YouTube／Twitch 官方 OAuth）"));
+        oauthSection.addView(label("聊天登入發言"));
         TextView oauthGuide = infoText();
-        oauthGuide.setText("發言有三條路：①免登入複製貼上（發言框「複製譯文／"
-                + "複製並開啟官方 App」，不用設定，未設定時這是主要方式）"
-                + "②自建 Client ID 登入直接發言（進階，免費做一次，"
-                + "按下方逐步引導，不用自己找設定）"
-                + "③電腦瀏覽器插件頁面發言。\n"
-                + "讀聊天免登入免金鑰。App 不內建共用 Client ID，"
-                + "未設定不會假裝已登入。token 以 Android Keystore 加密保存、"
-                + "遮罩顯示、登出清除，不進設定匯出。");
+        oauthGuide.setText("讀聊天免登入；直接發言需自建 Client ID（下方引導），或免登入複製貼上。");
         oauthSection.addView(oauthGuide);
-        Button gWizard = btn("逐步引導設定 Google／YouTube 登入發言");
+        Button gWizard = btn("引導設定 Google 登入");
         stylePrimary(gWizard);
         gWizard.setOnClickListener(v -> openChatAuthWizard("google"));
-        Button tWizard = btn("逐步引導設定 Twitch 登入發言");
+        Button tWizard = btn("引導設定 Twitch 登入");
         stylePrimary(tWizard);
         tWizard.setOnClickListener(v -> openChatAuthWizard("twitch"));
         for (Button b : new Button[]{gWizard, tWizard}) {
@@ -4383,7 +4261,7 @@ public class MainActivity extends Activity {
             lp.topMargin = dp(8); b.setLayoutParams(lp);
             oauthSection.addView(b);
         }
-        oauthSection.addView(label("已自己建好用戶端的人可直接填（一般用戶用上方引導即可）"));
+        oauthSection.addView(label("已有 Client ID 可直接填"));
         fGoogleClientId = field("Google OAuth Client ID（桌面應用程式）", false);
         fGoogleClientSecret = field("Google OAuth Client Secret（遮罩保存）", true);
         fTwitchClientId = field("Twitch Client ID", false);
@@ -4429,12 +4307,7 @@ public class MainActivity extends Activity {
         // Keystore 加密存本機，不進匯出/log/診斷）
         oauthSection.addView(label("Bilibili 登入（QR 掃碼）"));
         TextView biliQrGuide = infoText();
-        biliQrGuide.setText("用途：官方 CC/AI 字幕軌取得、留言/彈幕發言"
-                + "（預覽確認才送）、帳號名稱顯示。掃碼登入走 Bilibili "
-                + "passport 非官方文件端點，可能因 B站調整失效；"
-                + "會員/地區/付費只用你帳號本身權限，不繞過。"
-                + "同支手機掃不到自己螢幕：QR 畫面有跳 B站 App、"
-                + "存相簿掃描、另一裝置掃碼三路。");
+        biliQrGuide.setText("QR 登入後可用官方字幕與發言（只用你的帳號權限）。");
         oauthSection.addView(biliQrGuide);
         LinearLayout biliQrRow = new LinearLayout(this);
         Button biliQrLogin = btn("Bilibili QR 掃碼登入");
@@ -4456,7 +4329,7 @@ public class MainActivity extends Activity {
 
         // ---- 設定匯出/匯入/恢復預設/實際生效診斷（v1.6.7）----
         LinearLayout settingsSection = section(advancedSection);
-        settingsSection.addView(label("設定管理（匯出不含金鑰）"));
+        settingsSection.addView(label("設定管理"));
         settingsInfo = infoText(); settingsInfo.setTextColor(C_TEXT);
         settingsSection.addView(settingsInfo);
         fSettingsJson = field("設定 JSON（匯出會填入這裡，也可貼上後匯入）", false);
@@ -4480,9 +4353,7 @@ public class MainActivity extends Activity {
         settingsSection.addView(setRow);
 
         TextView boundary = infoText();
-        boundary.setText("邊界說明：本 App 不能直接連 Muse，也不能擷取 YouTube App 等其他 App 的音訊。"
-                + "內部音訊擷取本 App 播放聲音、裝置辨識；麥克風聽喇叭聲音（不要戴耳機）；"
-                + "本地後端串流由電腦抓串流音訊。未設定後端時後端方式不會產生字幕。");
+        boundary.setText("不能連 Muse，也不能擷取其他 App 音訊；麥克風請勿戴耳機。");
         boundary.setPadding(dp(2), dp(14), dp(2), 0);
         advancedSection.addView(boundary);
 
@@ -5063,7 +4934,7 @@ public class MainActivity extends Activity {
         playerSettingsPanel.addView(playerQualityLabel);
         LinearLayout qRow = new LinearLayout(this);
         qRow.setGravity(Gravity.CENTER_VERTICAL);
-        playerQualityOpenBtn = btn("開啟官方 App／頁面調畫質");
+        playerQualityOpenBtn = btn("官方 App 調畫質");
         playerQualityOpenBtn.setOnClickListener(v -> openOfficialForQuality());
         Button fsBtn2 = btn("⛶ 全螢幕");
         fsBtn2.setOnClickListener(v -> toggleFullscreen());
@@ -5077,9 +4948,7 @@ public class MainActivity extends Activity {
         }
         playerSettingsPanel.addView(qRow);
         TextView hint = infoText(); hint.setTextSize(12);
-        hint.setText("全螢幕後「翻面」在畫面上方中央列（與字幕開關、退出"
-                + "全螢幕同一列），播放器四角不再被我方按鈕壓住，齒輪與 "
-                + "CC 可直接按。");
+        hint.setText("全螢幕翻面在上方中央列。");
         playerSettingsPanel.addView(hint);
         root.addView(playerSettingsPanel);
         videoOnlyViews.add(playerSettingsPanel);
@@ -5121,7 +4990,7 @@ public class MainActivity extends Activity {
                     : "官方字幕 CC：請用播放器 CC");
         }
         playerQualityLabel.setText(PlayerUiCore.qualityHintText(src)
-                + "\n目前畫質：查詢中…（讀不到會明示，不假造）");
+                + "\n目前畫質：查詢中…");
         refreshPlayerVolumeLabel();
         queryCurrentQuality(src);
     }
@@ -5137,7 +5006,7 @@ public class MainActivity extends Activity {
         }
         if (src == PlayerUiCore.SRC_BILI_EMBED
                 || src == PlayerUiCore.SRC_NONE || web == null) {
-            setQualityLine(src, "讀不到（嵌入播放器跨來源不回報畫質）");
+            setQualityLine(src, "讀不到");
             return;
         }
         String js = "(function(){var v=document.querySelector('video');"
@@ -5298,8 +5167,7 @@ public class MainActivity extends Activity {
         if (u == null || u.isEmpty()) { toast("先貼上連結"); return; }
         if (!u.startsWith("http")) u = "https://" + u;
         openUrl(u);
-        toast("已開啟官方 App／頁面，可在那裡手動選較高畫質"
-                + "（該方式無法疊加愛翻譯字幕）");
+        toast("已開啟官方頁面（無翻譯字幕疊加）");
     }
 
     /** 全螢幕中央控制列：字幕開關＋翻面＋退出，頂部置中，
@@ -5729,7 +5597,7 @@ public class MainActivity extends Activity {
         LinearLayout head = new LinearLayout(this);
         head.setGravity(Gravity.CENTER_VERTICAL);
         TextView title = new TextView(this);
-        title.setText("🔍 搜尋直播（免金鑰）");
+        title.setText("🔍 搜尋直播");
         title.setTextSize(15); title.setTextColor(C_TEXT);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setLayoutParams(new LinearLayout.LayoutParams(
@@ -5910,11 +5778,9 @@ public class MainActivity extends Activity {
         renderSearchHistory();
 
         searchStatus = infoText(); searchStatus.setTextColor(C_TEXT);
-        searchStatus.setText("免金鑰搜尋：輸入關鍵字按搜尋，點結果直接播放並連聊天。"
-                + "只看直播預設開。Bilibili 搜尋使用非官方介面，可能隨時失效"
-                + "或限流；播放使用官方嵌入播放器。");
+        searchStatus.setText("輸入關鍵字搜尋，點結果播放。");
         searchBody.addView(searchStatus);
-        Button twitchLoginBtn = btn("Twitch 官方登入搜尋（逐步引導 5 步）");
+        Button twitchLoginBtn = btn("Twitch 登入搜尋");
         twitchLoginBtn.setOnClickListener(v -> openChatAuthWizard("twitch"));
         LinearLayout.LayoutParams twLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -5933,26 +5799,24 @@ public class MainActivity extends Activity {
         nextLp.topMargin = dp(8); searchNextBtn.setLayoutParams(nextLp);
         searchBody.addView(searchNextBtn);
 
-        Button advBtn = btn("搜尋進階設定（官方 API 金鑰備援）▾");
+        Button advBtn = btn("搜尋進階設定 ▾");
         LinearLayout advBox = new LinearLayout(this);
         advBox.setOrientation(LinearLayout.VERTICAL);
         advBox.setVisibility(View.GONE);
         advBtn.setOnClickListener(v -> {
             boolean show = advBox.getVisibility() != View.VISIBLE;
             advBox.setVisibility(show ? View.VISIBLE : View.GONE);
-            advBtn.setText(show ? "搜尋進階設定（官方 API 金鑰備援）▴"
-                    : "搜尋進階設定（官方 API 金鑰備援）▾");
+            advBtn.setText(show ? "搜尋進階設定 ▴"
+                    : "搜尋進階設定 ▾");
         });
         LinearLayout.LayoutParams advLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         advLp.topMargin = dp(8); advBtn.setLayoutParams(advLp);
         searchBody.addView(advBtn);
         TextView advHint = infoText();
-        advHint.setText("YouTube 免金鑰搜尋失效/被擋時，可填自己的 YouTube Data API "
-                + "金鑰作備援（選填，遮罩保存、不進匯出）。Twitch 官方搜尋用"
-                + "聊天發言引導設定的 Client ID＋登入，不用另外填。");
+        advHint.setText("YouTube 搜尋被擋時可填 API 金鑰備援（選填）。");
         advBox.addView(advHint);
-        fYtApiKey = field("YouTube Data API 金鑰（選填備援，遮罩）", true);
+        fYtApiKey = field("YouTube API 金鑰（選填）", true);
         String savedKey = secureGet("ytApiKey");
         if (savedKey != null) fYtApiKey.setText(savedKey);
         advBox.addView(fYtApiKey);
@@ -6116,14 +5980,7 @@ public class MainActivity extends Activity {
                         ? e.getClass().getSimpleName() : e.getMessage();
                 ui.post(() -> {
                     if (gen != searchGen) return;
-                    searchStatus.setText("搜尋失敗/被擋：" + msg
-                            + "。這不代表沒有結果。下一步：按「開平台搜尋」，"
-                            + (bili ? "或直接貼上 Bilibili 連結播放。"
-                                    : twitch
-                                    ? "或完成 Twitch 登入設定後用官方搜尋"
-                                            + "（發言框旁逐步引導）。"
-                                    : "或在搜尋進階設定填 YouTube Data API "
-                                            + "金鑰備援後重搜。"));
+                    searchStatus.setText("搜尋失敗：" + msg + "。請按「開平台搜尋」或貼連結播放。");
                     if (searchNextBtn != null) {
                         searchNextBtn.setEnabled(true);
                         searchNextBtn.setVisibility(View.GONE);
@@ -6716,13 +6573,13 @@ public class MainActivity extends Activity {
         }
         chatBody.addView(chatPrimaryRow);
 
-        chatMoreBtn = btn("聊天顯示設定（翻譯模式／語系／字體／面板高度）▾");
+        chatMoreBtn = btn("聊天顯示設定 ▾");
         chatMoreBtn.setOnClickListener(v -> {
             boolean show = chatAdvanced.getVisibility() != View.VISIBLE;
             chatAdvanced.setVisibility(show ? View.VISIBLE : View.GONE);
             chatMoreBtn.setText(show
-                    ? "聊天顯示設定（翻譯模式／語系／字體／面板高度）▴"
-                    : "聊天顯示設定（翻譯模式／語系／字體／面板高度）▾");
+                    ? "聊天顯示設定 ▴"
+                    : "聊天顯示設定 ▾");
         });
         LinearLayout.LayoutParams moreLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -6783,7 +6640,7 @@ public class MainActivity extends Activity {
         chatAdvanced.addView(chatHeightBtn);
         refreshChatHeightBtn();
         CheckBox overlayBox = new CheckBox(this);
-        overlayBox.setText("全螢幕聊天疊加（半透明、不可捲動、不擋觸控；看歷史請退出全螢幕捲聊天面板）");
+        overlayBox.setText("全螢幕聊天疊加");
         overlayBox.setTextColor(C_TEXT); overlayBox.setTextSize(14);
         overlayBox.setMinHeight(dp(48));
         overlayBox.setButtonTintList(ColorStateList.valueOf(C_ACCENT));
@@ -6822,10 +6679,7 @@ public class MainActivity extends Activity {
         }
         chatAdvanced.addView(overlayRow);
         TextView advHint = infoText(); advHint.setTextSize(12);
-        advHint.setText("預設智慧翻譯：已是目標語言只顯示原文，其他語系才翻；"
-                + "純表情／連結／數字與重複刷屏不送翻譯（合併 ×N）。"
-                + "熱門抽樣只翻一部分並顯示丟棄數；Super Chat／會員／置頂／版主優先。"
-                + "會員限定、私人或聊天已關閉讀不到，不繞過登入／會員限制。");
+        advHint.setText("已是目標語言不翻；刷屏合併；會員限定讀不到。");
         chatAdvanced.addView(advHint);
         // v1.6.24 聊天統計（速率/已收/已翻/丟棄/輪詢/模式）收合於此，
         // 首屏狀態列只留一行摘要；功能不刪、展開可見。
@@ -6899,7 +6753,7 @@ public class MainActivity extends Activity {
         // 發言區：未設定時直接給「設定登入發言」入口（逐步引導），不只寫進階設定
         chatAuthStatus = infoText(); chatAuthStatus.setTextColor(C_TEXT);
         chatBody.addView(chatAuthStatus);
-        chatSetupBtn = btn("設定登入發言（逐步引導）");
+        chatSetupBtn = btn("設定登入發言");
         stylePrimary(chatSetupBtn);
         chatSetupBtn.setOnClickListener(v -> openChatAuthSetup());
         LinearLayout.LayoutParams setupLp = new LinearLayout.LayoutParams(
@@ -6979,9 +6833,7 @@ public class MainActivity extends Activity {
         chatBody.addView(toneRow);
 
         TextView hint = infoText(); hint.setTextSize(12);
-        hint.setText("發言：免登入複製貼上（預設）、自建 Client ID 登入、"
-                + "或電腦插件頁面發言。全螢幕聊天疊加在右側、不可捲動"
-                + "（不擋播放器觸控），看歷史請退出全螢幕在上方訊息區捲動。");
+        hint.setText("發言：複製貼上免登入，或自建 Client ID 登入。");
         chatBody.addView(hint);
 
         root.addView(chatSection);
@@ -7003,7 +6855,7 @@ public class MainActivity extends Activity {
         if (chatHeightBtn == null) return;
         String[] names = {"小（170）", "中（260）", "大（380）"};
         chatHeightBtn.setText("聊天面板高度：" + names[prefIdx("chatPanelHeightIdx", 1, 3)]
-                + "（點按切換；無訊息時自動縮小不留空白）");
+                + "");
     }
 
     private int chatRowCount() {
@@ -8010,9 +7862,7 @@ public class MainActivity extends Activity {
         }
         new AlertDialog.Builder(this)
                 .setTitle("設定登入發言")
-                .setMessage("讀聊天不用登入；發言需要你自己的免費 OAuth 用戶端，"
-                        + "App 不內建共用 Client ID。選要設定的平台，"
-                        + "照一步一步引導完成（每步有開啟主控台與一鍵複製）。")
+                .setMessage("直接發言需自建 Client ID，選平台照引導完成。")
                 .setPositiveButton("Google／YouTube", (d, w) -> openChatAuthWizard("google"))
                 .setNegativeButton("Twitch", (d, w) -> openChatAuthWizard("twitch"))
                 .setNeutralButton("取消", null)
@@ -8166,123 +8016,64 @@ public class MainActivity extends Activity {
     private java.util.List<WizardStep> wizardSteps(String platform) {
         java.util.List<WizardStep> steps = new ArrayList<>();
         if ("google".equals(platform)) {
-            steps.add(new WizardStep("先講清楚：為什麼要自己設定？",
-                    "讀聊天不用登入；想在 App 裡直接發言，Google 要求每個 App "
-                            + "用自己的「用戶端 ID」（Client ID）證明身分。\n\n"
-                            + "這是免費的，不用付費、不用信用卡，只需做一次，"
-                            + "約 5～10 分鐘。App 不能內建共用 ID（會被濫用、"
-                            + "配額共用、可能被 Google 封鎖），所以要你用自己的"
-                            + " Google 帳號建一個。\n\n"
-                            + "不想設定也沒關係：發言框的「複製譯文／複製並開啟"
-                            + "官方 App」免登入就能用（複製貼上到官方 App 聊天室）。\n\n"
-                            + "準備好就按下一步，中途可關閉，下次會接著上次進度。",
+            steps.add(new WizardStep("為什麼要自己設定？",
+                    "直接發言需自己的 Client ID（免費，約 5～10 分鐘，做一次）。不想設定可用免登入複製貼上。",
                     "開啟 Google Cloud Console",
                     "https://console.cloud.google.com/",
                     new String[][]{}, 0));
             steps.add(new WizardStep("建立一個專案",
-                    "1. 按下方按鈕開啟「建立專案」頁（要用你自己的 Google 帳號登入）。\n"
-                            + "2. 專案名稱貼上下面複製的值（或自己取也行）。\n"
-                            + "3. 按「建立」，等幾秒專案建好。\n"
-                            + "4. 確認畫面上方選的是這個新專案。",
+                    "1. 開建立專案頁。\n2. 貼專案名稱。\n3. 按建立並確認選中新專案。",
                     "開啟建立專案頁",
                     "https://console.cloud.google.com/projectcreate",
                     new String[][]{{"專案名稱", "AITranslator Chat"}}, 0));
             steps.add(new WizardStep("啟用 YouTube Data API v3",
-                    "1. 按下方按鈕開啟 YouTube Data API v3 頁面。\n"
-                            + "2. 確認上方專案是剛建的那個。\n"
-                            + "3. 按「啟用」（Enable）。\n\n"
-                            + "這是讓 App 能用官方方式送聊天訊息的開關，"
-                            + "免費額度一般發言用不完。",
+                    "確認專案後按「啟用」。",
                     "開啟 YouTube Data API v3 頁",
                     "https://console.cloud.google.com/apis/library/youtube.googleapis.com",
                     new String[][]{}, 0));
-            steps.add(new WizardStep("設定 OAuth 同意畫面＋加入自己為測試使用者",
-                    "1. 按下方按鈕開啟同意畫面設定。\n"
-                            + "2. User Type 選「外部」（External），按建立。\n"
-                            + "3. 應用程式名稱貼下面複製的值；支援電子郵件與"
-                            + "開發人員聯絡資訊填你自己的信箱。\n"
-                            + "4. 範圍（Scopes）可跳過不加（App 登入時會自己要求"
-                            + "下面這個權限，只用於送聊天訊息）。\n"
-                            + "5. 最重要：到「測試使用者」把你自己的 Google 帳號"
-                            + "加進去，否則登入會被擋。\n"
-                            + "6. 儲存完成。",
+            steps.add(new WizardStep("OAuth 同意畫面",
+                    "1. User Type 選外部。\n2. 貼應用程式名稱、填你的信箱。\n3. Scopes 跳過。\n4. 測試使用者加入你自己（重要）。\n5. 儲存。",
                     "開啟 OAuth 同意畫面設定",
                     "https://console.cloud.google.com/apis/credentials/consent",
                     new String[][]{
                             {"應用程式名稱", "愛翻譯聊天發言"},
                             {"權限 scope（核對用）", ChatAuth.GOOGLE_SCOPE}}, 0));
-            steps.add(new WizardStep("建立 OAuth 用戶端 ID（桌面應用程式）",
-                    "1. 按下方按鈕開啟「憑證」頁。\n"
-                            + "2. 按「建立憑證」→「OAuth 用戶端 ID」。\n"
-                            + "3. 應用程式類型選「桌面應用程式」（Desktop app），"
-                            + "這一步選錯會登入失敗。\n"
-                            + "4. 名稱貼下面複製的值，按建立。\n"
-                            + "5. 畫面會顯示 Client ID 與 Client Secret，下一步貼回 App。\n\n"
-                            + "桌面類型不用填 redirect URI；App 登入時用本機 "
-                            + ChatAuth.GOOGLE_REDIRECT + " 接收授權（下面可複製核對）。",
+            steps.add(new WizardStep("建立用戶端 ID",
+                    "建立憑證→OAuth 用戶端 ID→類型選桌面應用程式→貼名稱建立。下一步貼回 ID/Secret。",
                     "開啟憑證頁",
                     "https://console.cloud.google.com/apis/credentials",
                     new String[][]{
                             {"用戶端名稱", "愛翻譯聊天發言"},
                             {"redirect（核對用，桌面類型不用填）", ChatAuth.GOOGLE_REDIRECT}}, 0));
-            steps.add(new WizardStep("把 Client ID 與 Secret 貼回來",
-                    "把上一步畫面顯示的 Client ID 與 Client Secret 分別貼到"
-                            + "下面兩個欄位，按「儲存」。\n\n"
-                            + "Client ID 通常以 .apps.googleusercontent.com 結尾。"
-                            + "Secret 只存在你手機裡（加密保存、遮罩顯示），"
-                            + "不會上傳、不進設定匯出，也不要貼給任何人。",
+            steps.add(new WizardStep("貼回 ID 與 Secret",
+                    "貼上 ID 與 Secret 按儲存（只存本機，勿外傳）。",
                     null, null, new String[][]{}, 1));
             steps.add(new WizardStep("登入＋測試連線",
-                    "1. 按「登入 Google／YouTube」，會開瀏覽器用你的帳號授權"
-                            + "（只要求送聊天訊息的權限）。\n"
-                            + "2. 授權後自動回到 App。\n"
-                            + "3. 按「測試連線」確認登入有效。\n\n"
-                            + "完成後就能在聊天面板直接送出訊息；"
-                            + "免登入複製貼上也還是可以用。",
+                    "登入授權後回 App，按測試連線。",
                     null, null, new String[][]{}, 3));
         } else {
-            steps.add(new WizardStep("先講清楚：為什麼要自己設定？",
-                    "讀聊天不用登入；想在 App 裡直接發言，Twitch 要求每個 App "
-                            + "用自己的「用戶端 ID」（Client ID）證明身分。\n\n"
-                            + "免費、不用信用卡、不用 secret，只需做一次，約 3 分鐘。"
-                            + "App 不能內建共用 ID（會被濫用、可能被 Twitch 封鎖），"
-                            + "所以要你用自己的 Twitch 帳號建一個。\n\n"
-                            + "不想設定也沒關係：發言框的「複製譯文／複製並開啟"
-                            + "官方 App」免登入就能用。",
+            steps.add(new WizardStep("為什麼要自己設定？",
+                    "直接發言需自己的 Client ID（免費，約 3 分鐘）。不想設定可用免登入複製貼上。",
                     "開啟 Twitch 開發者主控台",
                     "https://dev.twitch.tv/console/apps",
                     new String[][]{}, 0));
             steps.add(new WizardStep("註冊一個應用程式",
-                    "1. 按下方按鈕開啟註冊頁（用你的 Twitch 帳號登入，"
-                            + "需先完成信箱驗證）。\n"
-                            + "2. 名稱貼下面複製的值（若說名稱已被使用，後面加幾個數字）。\n"
-                            + "3. OAuth 重新導向 URL 貼下面複製的值"
-                            + "（表格必填；本 App 用裝置代碼登入，實際不會用到它）。\n"
-                            + "4. 類別選 Chat Bot 或 Application Integration。\n"
-                            + "5. 通過驗證後按「建立」。",
+                    "1. 貼名稱與重新導向 URL。\n2. 類別選 Chat Bot。\n3. 建立。",
                     "開啟註冊應用程式頁",
                     "https://dev.twitch.tv/console/apps/register",
                     new String[][]{
                             {"應用程式名稱", "愛翻譯聊天發言"},
                             {"OAuth 重新導向 URL", "http://localhost"}}, 0));
             steps.add(new WizardStep("複製 Client ID",
-                    "1. 回到應用程式清單，點剛建的那個「管理」。\n"
-                            + "2. 複製「用戶端 ID」（Client ID）那串英數字。\n"
-                            + "3. 不需要 Client Secret，不要按產生 secret。\n\n"
-                            + "登入時 App 只要求下面這個權限（送聊天訊息）。",
+                    "複製 Client ID（不需 Secret）。",
                     "開啟應用程式清單",
                     "https://dev.twitch.tv/console/apps",
                     new String[][]{{"權限 scope（核對用）", ChatAuth.TWITCH_SCOPE}}, 0));
             steps.add(new WizardStep("把 Client ID 貼回來",
-                    "把 Client ID 貼到下面欄位，按「儲存」。\n\n"
-                            + "只存在你手機裡，不會上傳、不進設定匯出。",
+                    "貼上 Client ID 按儲存（只存本機）。",
                     null, null, new String[][]{}, 2));
             steps.add(new WizardStep("登入＋測試連線",
-                    "1. 按「登入 Twitch」，App 會顯示代碼並開啟 twitch.tv/activate。\n"
-                            + "2. 輸入代碼授權（只要求送聊天訊息的權限）。\n"
-                            + "3. 回到 App 按「測試連線」確認登入有效。\n\n"
-                            + "完成後就能在聊天面板直接送出訊息；"
-                            + "免登入複製貼上也還是可以用。",
+                    "登入輸入代碼授權後，按測試連線。",
                     null, null, new String[][]{}, 3));
         }
         return steps;
@@ -9723,9 +9514,7 @@ public class MainActivity extends Activity {
             }
             if ("official".equals(biliMode)) {
                 loadBiliEmbed(biliRef);
-                biliInfo.setText("已切換官方嵌入播放器。若嵌入內出現"
-                        + "登入提示擋住播放（跨來源無法自動關閉），"
-                        + "切回官方頁面即可自動關閉登入提示。");
+                biliInfo.setText("已切換官方嵌入；登入提示擋住請切官方頁面。");
             } else {
                 loadBiliOfficialPage(biliRef,
                         "已手動切換 Bilibili 官方頁面播放。");
@@ -9843,18 +9632,8 @@ public class MainActivity extends Activity {
         biliLivePlayerBtn.setVisibility(View.GONE);
         web.loadUrl(BilibiliCore.officialPageUrl(ref));
         biliInfo.setText(reason
-                + "已改載 Bilibili 官方影片頁（桌面 UA 相容模式僅用於"
-                + " Bilibili 載入）：請在上方官方頁面按播放，翻譯字幕疊加"
-                + "與內部音訊擷取照常；彈幕由官方頁面播放器控制。"
-                + "官方頁登入提示會自動關閉（下方「登入提示」可切換，"
-                + "偏好會記住；只關提示、不代登入，內容本身需登入/"
-                + "會員時官方仍會限制）。全螢幕按播放器右上或下方"
-                + "「⛶ 全螢幕」，不需找官方播放器選項。"
-                + "若官方頁要求登入、風控驗證或仍不能播，點"
-                + "「在 Bilibili 開啟」用官方 App 看（該方式無法疊加字幕）。"
-                + "愛翻譯不擷取串流、不讀 Cookie、不繞地區/會員/付費。");
-        setStatus("來源：Bilibili 官方頁面（禁止轉載影片）。字幕模式："
-                + modeName() + "。按官方頁播放後，再按開始翻譯。");
+                + "官方頁播放後按開始翻譯；播不了點「在 Bilibili 開啟」。");
+        setStatus("官方頁播放後按開始翻譯。");
     }
 
     /** 不可播：不載錯誤頁、停字幕管線防無聲幻覺，明示原因與後路。 */
@@ -9872,13 +9651,12 @@ public class MainActivity extends Activity {
                 + "font-family:sans-serif;padding:24px;line-height:1.7\">"
                 + "<h3 style=\"margin-top:0\">這支影片無法在此播放</h3>"
                 + "<p>" + msg + "</p>"
-                + "<p>點下方「在 Bilibili 開啟」用官方 App/頁面觀看。"
-                + "字幕管線已停止，不會產生無聲幻覺字幕。</p>"
+                + "<p>點下方「在 Bilibili 開啟」觀看。</p>"
                 + "</body></html>";
         web.loadDataWithBaseURL("https://com.ailivetranslate.app", html,
                 "text/html", "UTF-8", null);
         biliInfo.setText(reason
-                + "字幕管線已停止防幻覺；點「在 Bilibili 開啟」觀看。");
+                + "點「在 Bilibili 開啟」觀看。");
         setStatus("Bilibili：無法在此播放。" + reason);
     }
 
@@ -9891,23 +9669,11 @@ public class MainActivity extends Activity {
         video.setVisibility(View.GONE); web.setVisibility(View.VISIBLE);
         biliBar.setVisibility(View.VISIBLE);
         biliChips.removeAllViews();
-        String loginNote = "登入提示：官方頁自動關閉（下方可切換、記住"
-                + "偏好）；嵌入內若出現登入提示擋住，切「播放方式："
-                + "官方頁面」。全螢幕按右上或下方「⛶ 全螢幕」，"
-                + "全螢幕內可翻面。"
-                + "官方字幕需登入才提供：按下方「B站 QR 登入」掃碼登入"
-                + "後可用「官方字幕軌」（passport 非官方文件端點，"
-                + "session 加密存本機；不要求貼 SESSDATA）。"
-                + "不登入可用內部音訊辨識字幕，按下方開始翻譯；"
-                + "官方播放器無可靠進度回報，字幕以擷取時鐘為準。";
+        String loginNote = "官方字幕需 B站 QR 登入；不登入按開始翻譯用辨識字幕。";
         if (ref.isLive()) {
             loadBiliEmbed(ref);
-            biliInfo.setText("Bilibili 直播房間 " + ref.roomId
-                    + "（官方直播嵌入播放器，桌面 UA 相容模式僅用於"
-                    + " Bilibili 載入，彈幕預設關）。" + loginNote
-                    + "彈幕翻譯在下方聊天面板（唯讀）。");
-            setStatus("來源：Bilibili 直播（官方嵌入）。字幕模式：" + modeName()
-                    + "。若 H5 播放器無法播放，點「直播播放器」切活動版。");
+            biliInfo.setText("Bilibili 直播 " + ref.roomId + "。" + loginNote);
+            setStatus("Bilibili 直播，播不了切活動版播放器。");
             return;
         }
         // v1.6.20 先查影片狀態再決定播放方式，不先載可能出錯的嵌入頁：
@@ -10005,11 +9771,7 @@ public class MainActivity extends Activity {
                     default:
                         loadBiliEmbed(ref);
                         biliInfo.setText(fVerdict.message + loginNote);
-                        setStatus("來源：Bilibili 官方外鏈播放器"
-                                + "（桌面 UA 相容模式僅用於 Bilibili 載入）。"
-                                + "字幕模式：" + modeName()
-                                + "。地區/會員/付費限制由官方播放器顯示，"
-                                + "愛翻譯不繞過。");
+                        setStatus("Bilibili 官方播放器。");
                         break;
                 }
             });
@@ -10026,14 +9788,10 @@ public class MainActivity extends Activity {
                                 || "blocked".equals(biliMode)) return;
                         biliInfo.setText(biliInfo.getText() + "\n"
                                 + ("need_login".equals(state)
-                                        ? "官方字幕：需登入才提供"
-                                                + "（need_login_subtitle），"
-                                                + "愛翻譯不代登入。"
+                                        ? "官方字幕需登入（B站 QR）。"
                                         : "has_tracks".equals(state)
-                                                ? "官方播放器可能有 CC 字幕"
-                                                        + "（點播放器 CC），"
-                                                        + "愛翻譯不擷取字幕軌。"
-                                                : "官方字幕：此影片無公開字幕軌。"));
+                                                ? "官方 CC 請點播放器 CC。"
+                                                : "無公開官方字幕軌。"));
                     });
                 }
             } catch (Exception ignored) {}
@@ -10056,8 +9814,7 @@ public class MainActivity extends Activity {
         biliChips.removeAllViews();
         if (!info.title.isEmpty())
             setStatus("Bilibili：" + info.title + "｜字幕模式：" + modeName()
-                    + (info.pay ? "｜此內容可能需會員/付費/受地區限制，"
-                            + "官方播放器會顯示，愛翻譯不繞過。" : ""));
+                    + (info.pay ? "｜可能需會員/付費" : ""));
         if (info.parts.size() <= 1) return;
         for (BilibiliCore.Part part : info.parts) {
             Button chip = btn(part.label.trim());
@@ -10449,12 +10206,8 @@ public class MainActivity extends Activity {
                 .setMessage("原文：" + original + "\n譯文：" + translated
                         + "\n引擎：" + engine
                         + (canSend
-                                ? "\n\n已 QR 登入（帳號 " + biliUname()
-                                        + "）：按「送出彈幕」才真的送出，"
-                                        + "不自動送；也可複製到官方 App。"
-                                : "\n\n未登入 Bilibili：複製後到官方 "
-                                        + "App/頁面貼上送出；或按下方"
-                                        + "「B站 QR 登入」後可直接送彈幕。"))
+                                ? "\n\n按送出才會送彈幕。"
+                                : "\n\n未登入：複製到官方 App 貼上，或 B站 QR 登入後送出。"))
                 .setNegativeButton("取消", null);
         if (canSend) {
             builder.setPositiveButton("送出彈幕（已預覽）",
@@ -10554,24 +10307,19 @@ public class MainActivity extends Activity {
                     + "</iframe></body></html>";
             web.loadDataWithBaseURL("https://com.ailivetranslate.app", html,
                     "text/html", "UTF-8", null);
-            setStatus("來源：YouTube 官方 IFrame 嵌入（Referer 識別 "
-                    + "https://com.ailivetranslate.app，符合 2025-10 規範）。"
-                    + "官方字幕自動翻譯已開啟（視影片有無字幕軌）；若仍轉圈/無法播放，"
-                    + "點「外部開啟」用瀏覽器看，翻譯仍可用。"
-                    + "即時翻譯字幕：按下方按鈕（模式：" + modeName() + "）");
+            setStatus("YouTube 播放中，按開始翻譯看字幕。");
         } else if (url.contains("twitch.tv/")) {
             video.stopPlayback(); hlsStarted = false; video.setVisibility(View.GONE);
             web.setVisibility(View.VISIBLE);
             String ch = url.replaceAll(".*twitch\\.tv/([A-Za-z0-9_]+).*", "$1");
             // v1.2：同 YouTube，改載入行動版頻道頁，避免嵌入 parent 驗證失敗。
             web.loadUrl("https://m.twitch.tv/" + ch);
-            setStatus("來源：Twitch 行動版頻道頁（若無法播放請點「外部開啟」用瀏覽器看，翻譯仍可用）。"
-                    + "字幕模式：" + modeName());
+            setStatus("Twitch 播放中，播不了點外部開啟。");
         } else {
             video.stopPlayback(); hlsStarted = false; video.setVisibility(View.GONE);
             web.setVisibility(View.VISIBLE);
             web.loadUrl(url.startsWith("http") ? url : "https://" + url);
-            setStatus("來源：網頁播放。字幕模式：" + modeName());
+            setStatus("網頁播放中。");
         }
     }
 
@@ -11309,7 +11057,7 @@ public class MainActivity extends Activity {
         String url = urlInput.getText().toString().trim();
         if (url.isEmpty()) url = currentUrl;
         if (base.isEmpty()) {
-            setStatus("尚未填本地版位址。請在下方填 Windows 本地版區網位址（例 http://192.168.1.10:8772）與 token 後再按。");
+            setStatus("先填本地版位址與 token（進階設定）。");
             toast("尚未填本地版位址");
             return;
         }
@@ -11772,14 +11520,14 @@ public class MainActivity extends Activity {
                 }
             }
             final long fUnused = unusedBytes;
-            String txt = "已下載模型總容量：約 " + String.format("%.1fMiB", total / 1048576.0)
-                + "\n推薦理由：" + recommendationReason(sourceBase())
+            String txt = "已下載模型：約 " + String.format("%.1fMiB", total / 1048576.0)
+                + "\n推薦：" + recommendationReason(sourceBase())
                 + "（執行緒 " + PERF_THREADS[perfIdx()] + "、裝置分級 " + deviceTier() + "）"
                 + (unused.length() > 0
                     ? "\n目前語系未使用：" + unused.toString().trim() + "（約 "
                         + String.format("%.1fMiB", unusedBytes / 1048576.0)
-                        + "，建議刪除釋放空間，之後需要再下載）"
-                    : "\n沒有未使用的已下載模型。");
+                        + "，可刪除）"
+                    : "");
             ui.post(() -> {
                 onnxSummary.setText(txt);
                 if (unusedDeleteBtn != null) {
@@ -11796,10 +11544,10 @@ public class MainActivity extends Activity {
             TextView view = onnxInfoViews[i];
             if (view == null) continue;
             String txt = pack.name + "：" + (modelPackReady(pack) ? "已下載" : "未下載")
-                    + "（共 " + pack.sizeText() + "，逐檔驗 SHA-256）"
+                    + "（" + pack.sizeText() + "）"
                     + "\n支援語言：" + pack.langs
                     + "\n" + pack.note
-                    + "\n授權：" + pack.license + "；引擎 sherpa-onnx（Apache-2.0）。";
+                    + "\n授權：" + pack.license + "。";
             ui.post(() -> view.setText(txt));
         }
     }
@@ -11823,18 +11571,11 @@ public class MainActivity extends Activity {
             // 下載前只推薦一個並明示大小與理由，避免默默下載兩個才發現選錯
             String reason = recommendationReason(sourceBase());
             new AlertDialog.Builder(this)
-                .setTitle("下載語音辨識模型 " + pack.shortName + "？")
-                .setMessage("這是①語音轉文字用的辨識模型，不是翻譯模型。"
-                    + "大小約 " + pack.sizeText() + "（建議 Wi-Fi）。\n" + reason
-                    + "\n②文字翻譯若用雲端（含 Index-Translate）不需下載"
-                    + "模型；官方字幕、聊天/彈幕、搜尋、純文字、圖文翻譯"
-                    + "都不需此模型。已設定雲端辨識 STT 時也可不下載。"
-                    + "\n已下載的適用模型會優先沿用，不會重複下載。")
+                .setTitle("下載辨識模型 " + pack.shortName + "？")
+                .setMessage("①辨識模型約 " + pack.sizeText() + "（建議 Wi-Fi）。" + reason)
                 .setPositiveButton("下載辨識模型", (d, w) -> downloadOnnxModelConfirmed(pack, onReady))
                 .setNegativeButton("先不要", (d, w) ->
-                    setStatus("已取消下載語音辨識模型 " + pack.shortName
-                            + "。官方字幕/聊天/搜尋/文字/圖文翻譯仍可用；"
-                            + "需要辨識時按「下載語音辨識模型」或設定雲端辨識。"))
+                    setStatus("已取消下載。"))
                 .show();
             return;
         }
@@ -11957,38 +11698,23 @@ public class MainActivity extends Activity {
         if (!ensureMicPermission(MODE_INTERNAL)) return;
         if (!modelPackReady(pack) && cloudSttReady()) {
             // 已設定雲端辨識：不要求下載本地辨識模型
-            setStatus("① 語音轉文字：雲端辨識 STT（"
-                    + hostOf(prefs.getString("sttEndpoint", ""))
-                    + "），不需下載本地模型。② 文字翻譯："
-                    + (cloudEnabledFor("video")
-                            ? "雲端翻譯，不需下載模型。" : "ML Kit 裝置端。")
-                    + "請允許擷取授權…");
+            setStatus("雲端辨識，請允許擷取授權…");
             requestProjection();
             return;
         }
         if (!modelPackReady(pack)) {
             diagEngineState = pack.shortName + " 辨識模型未下載（尚未辨識）";
             new AlertDialog.Builder(this)
-                .setTitle("影片沒有官方字幕時需要語音辨識")
-                .setMessage("① 語音轉文字目前未就緒：本地辨識模型 "
-                        + pack.shortName + "（約 " + pack.sizeText()
-                        + "）尚未下載，也未設定雲端辨識 STT。\n"
-                        + "② 文字翻譯" + (cloudEnabledFor("video")
-                                ? "已是雲端翻譯，不需下載模型；缺的只有辨識。"
-                                : "用 ML Kit 裝置端。")
-                        + "\n官方字幕、聊天/彈幕、搜尋、純文字、圖文翻譯"
-                        + "不需辨識模型，現在就能用。")
+                .setTitle("需要辨識模型")
+                .setMessage("辨識模型 " + pack.shortName + "（約 " + pack.sizeText() + "）未下載；官方字幕/聊天/文字仍可用。")
                 .setPositiveButton("下載本地辨識模型", (d, w) ->
                         downloadOnnxModel(pack, this::requestProjection))
                 .setNeutralButton("設定雲端辨識", (d, w) -> {
-                    setStatus("請在進階設定填雲端辨識 STT 端點/模型/金鑰"
-                            + "並開啟雲端，設定後按開始翻譯即可，"
-                            + "不需下載本地模型。");
+                    setStatus("到進階設定填雲端辨識 STT。");
                     toast("到進階設定填辨識 STT");
                 })
                 .setNegativeButton("只看官方字幕/聊天", (d, w) ->
-                    setStatus("未啟動語音辨識。官方字幕（播放器 CC）、"
-                            + "聊天/彈幕翻譯、搜尋與文字/圖文翻譯照常可用。"))
+                    setStatus("未啟動辨識，其他功能照常可用。"))
                 .show();
             return;
         }
@@ -13264,8 +12990,7 @@ public class MainActivity extends Activity {
         commentsSection.addView(commentsBody);
         commentsStatus = infoText(); commentsStatus.setTextColor(C_TEXT);
         commentsStatus.setTextSize(13);
-        commentsStatus.setText("貼上 YouTube／Bilibili 影片連結後，"
-                + "展開留言讀取並翻譯（不影響播放與字幕）。");
+        commentsStatus.setText("貼影片連結後展開留言。");
         commentsBody.addView(commentsStatus);
         LinearLayout row = new LinearLayout(this);
         commentsSortBtn = btn("排序：熱門");
@@ -13387,14 +13112,12 @@ public class MainActivity extends Activity {
         if (commentsLoading) { toast("留言載入中"); return; }
         if (commentsYtId == null && commentsBiliRef == null) {
             commentsStatus.setText(commentsKey.startsWith("tw:")
-                    ? "Twitch 沒有影片留言區（留言不適用）："
-                            + "即時聊天在上方聊天室面板翻譯。"
-                    : "先貼上 YouTube／Bilibili 影片連結再展開留言。");
+                    ? "Twitch 無留言區，聊天在上方。"
+                    : "先貼影片連結。");
             return;
         }
         if (commentsBiliRef != null && commentsBiliRef.isLive()) {
-            commentsStatus.setText("Bilibili 直播沒有影片留言區："
-                    + "彈幕在上方聊天室面板翻譯。");
+            commentsStatus.setText("直播彈幕在上方聊天面板。");
             return;
         }
         commentsLoading = true;
@@ -14097,13 +13820,7 @@ public class MainActivity extends Activity {
         title.setTypeface(Typeface.DEFAULT_BOLD);
         box.addView(title);
         TextView guide = infoText(); guide.setTextColor(C_TEXT);
-        guide.setText("同支手機掃不到自己螢幕，三路任選：\n"
-                + "① 按「開 B站 App 確認」跳官方 App（能通則通，失敗會明示）\n"
-                + "② 按「存到相簿」後開 Bilibili App 掃一掃→相簿選這張圖\n"
-                + "③ 用另一台裝置的 Bilibili App 掃描下方 QR\n"
-                + "QR 有效 180 秒，過期按重新產生。登入走 passport "
-                + "非官方文件端點，可能因 B站調整失效；session 加密存"
-                + "本機、不外傳。");
+        guide.setText("同支手機：跳 B站 App 或存相簿掃描；也可另一裝置掃碼。QR 有效 180 秒。");
         box.addView(guide);
         android.widget.ImageView qrView = new android.widget.ImageView(this);
         qrView.setImageBitmap(biliQrBitmap);
@@ -14331,13 +14048,8 @@ public class MainActivity extends Activity {
                         new AlertDialog.Builder(this)
                                 .setTitle("官方字幕軌")
                                 .setMessage(needLogin && !biliLoggedIn()
-                                        ? "官方字幕需登入才提供"
-                                                + "（need_login_subtitle）。"
-                                                + "按「B站 QR 登入」掃碼登入後"
-                                                + "再取字幕軌；不登入可用"
-                                                + "內部音訊辨識字幕。"
-                                        : "這支影片沒有公開官方字幕軌。"
-                                                + "可用內部音訊辨識字幕。")
+                                        ? "官方字幕需 B站 QR 登入；不登入可用辨識字幕。"
+                                        : "無公開官方字幕軌，可用辨識字幕。")
                                 .setPositiveButton(biliLoggedIn()
                                                 ? "知道了" : "B站 QR 登入",
                                         (d, w) -> {
