@@ -90,6 +90,53 @@
   播放（實驗）＋搜尋標記，無法改 iframe UA、伺服器代理不做（需偽造
   身分），待真機複測。
 
+## Release 說明精簡格式與各平台安裝／簽章詳細
+
+2026-12-22 起 GitHub Release 說明欄一律精簡，詳細內容寫在本文件與
+[ISSUES.md](ISSUES.md)，不在 Release 累積舊版長文。格式：標題含平台與版號、
+「本版變更」3–5 點、安裝方式一句、簽章／影響一句、待實測一句、
+詳細文件連結（本文件＋ISSUES.md）。各平台 workflow 的 Release 模板已照此格式，
+發新版前只換「本版變更」與待實測，版號／簽章／安裝影響不得省略。
+
+- Android：分 ABI 打包（v1.6.11 起，取代 v1.6.10 通用單包 98,551,358 bytes）。
+  一般手機（近幾年 Android 裝置）選 **arm64-v8a**、舊 32 位元手機選
+  **armeabi-v7a**、電腦模擬器選 **x86_64**（舊模擬器 x86）。v1.6.25 各包
+  versionCode：arm64-v8a 451、armeabi-v7a 452、x86_64 453、x86 454；
+  資產大小 arm64-v8a 29,991,855、armeabi-v7a 27,532,297、x86_64 32,000,118、
+  x86 32,484,749 bytes（CI 解包驗證每包只含對應 ABI 的 .so，
+  libonnxruntime.so 分別為 21,684,880／15,027,384／25,000,416／25,924,732 bytes）。
+  更新檢查下載的 APK 放在「下載/AITranslator」資料夾，驗大小一致才進系統安裝，
+  未授權「安裝未知來源」時引導去設定授權、授權後回 App 可繼續安裝；
+  debug 簽章期間更新須先解除安裝舊版再點 APK 安裝，設定與已下載模型重置，
+  正式 keystore 後才能覆蓋保留。
+- Windows：唯一 ZIP 包、不分架構，需 Python 3.10 以上；不要下載 Android APK
+  或插件包。解壓後雙擊 `AILiveTranslate/start.bat`，瀏覽器開啟
+  `http://127.0.0.1:8772`，黑色視窗不要關；手機連區網用 `start.bat --lan`，
+  以主控台顯示的含 token 網址開啟、勿外流 token。ffmpeg（LGPL 建置）與 yt-dlp
+  不內建，由使用者在元件頁觸發下載。一鍵更新：下載 ZIP 驗大小、解壓暫存驗包內
+  版號、先備份使用者設定／金鑰／登入／資料庫檔（`data/config.json`、
+  `twitch_auth.json`、`bilibili_auth.json`、`app.db` 等，備份在
+  `data/update_backup-時間/`），更新腳本等主程式結束後覆蓋程式（避開執行中鎖檔
+  與 start.bat）、保留 `data/`，失敗還原備份（結果寫 `data/update_result.json`），
+  成功自動重新啟動；手動解壓覆蓋保留 `data/` 仍可用。更新頻道存
+  `data/config.json`、ETag 快取存 `data/update_check.json`，不內建 token。
+- 插件：桌機 Edge／Chrome 解壓 ZIP 後以開發者模式「載入未封裝」選解壓資料夾
+  （Kiwi 已停止維護、不推薦）；Firefox 桌面以 about:debugging 暫時載入 XPI
+  （未簽章、瀏覽器重啟後消失）；Firefox Android 正式版需 AMO 簽章／自訂集合，
+  未簽章 XPI 不能直接安裝；手機 Chrome／Edge 不支援側載。插件不含模型、
+  不能連 Muse，需自備雲端或 Windows 本地後端。
+- iOS：IPA 為未簽章建置（CODE_SIGNING_ALLOWED=NO），無法直接安裝到真 iPhone，
+  需 Apple Developer 簽章／TestFlight；模擬器 .app zip 供模擬器測試。
+  bundle id `com.ailivetranslate.app`，四入口影片→對話→語音→畫面/截圖/文字，
+  目標語言預設繁體中文。未真機實測（使用者沒有 iPhone），僅 CI 模擬器建置＋
+  單元測試。
+- macOS：下載 DMG 後把「愛翻譯」拖進 Applications；ad-hoc 簽章、未經 Apple
+  公證，首次開啟若被 Gatekeeper 攔下，在 Finder 對 App 按右鍵→「打開」→再按
+  「打開」，或到「系統設定→隱私權與安全性」允許開啟。系統音訊字幕需「螢幕錄製」
+  權限、語音／對話需麥克風與語音辨識權限；ad-hoc 簽章每次建置身分不同，
+  更新後權限可能需重新授權。macOS 13+、universal binary（arm64 + x86_64），
+  bundle id `com.ailivetranslate.mac`。未真機實測，僅 CI 建置＋單元測試。
+
 ## 正式版門檻（目前皆 prerelease，待使用者確認）
 
 目前六版皆為 prerelease／preview／unsigned／未公證／XPI 未簽章，
