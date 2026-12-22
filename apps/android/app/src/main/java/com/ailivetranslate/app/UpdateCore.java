@@ -40,14 +40,21 @@ public final class UpdateCore {
         public final String name;
         public final String body;
         public final String htmlUrl;
+        public final boolean prerelease;
         public final List<Asset> assets;
         public ReleaseInfo(String tag, String version, String name,
                            String body, String htmlUrl, List<Asset> assets) {
+            this(tag, version, name, body, htmlUrl, assets, true);
+        }
+        public ReleaseInfo(String tag, String version, String name,
+                           String body, String htmlUrl, List<Asset> assets,
+                           boolean prerelease) {
             this.tag = tag == null ? "" : tag;
             this.version = version == null ? "" : version;
             this.name = name == null ? "" : name;
             this.body = body == null ? "" : body;
             this.htmlUrl = htmlUrl == null ? "" : htmlUrl;
+            this.prerelease = prerelease;
             this.assets = assets == null ? new ArrayList<>() : assets;
         }
     }
@@ -95,13 +102,24 @@ public final class UpdateCore {
         return 0;
     }
 
-    /** 從 releases 列表 JSON 取 android 最高版（跳過 draft 與其他平台）。 */
+    /** 從 releases 列表 JSON 取 android 最高版（跳過 draft 與其他平台）。
+     *  測試版頻道：正式版＋測試版都認，取版號最高。 */
     public static ReleaseInfo pickLatestAndroid(JSONArray releases) {
+        return pickLatestAndroid(releases, true);
+    }
+
+    /** 更新頻道過濾：includePrerelease=false（正式版頻道）只認
+     *  prerelease=false 的 android-v tag；true（測試版頻道）兩者都認。
+     *  目前全是測試版時，正式版頻道回 null（查不到新版，非已是最新）。 */
+    public static ReleaseInfo pickLatestAndroid(JSONArray releases,
+                                                boolean includePrerelease) {
         if (releases == null) return null;
         ReleaseInfo best = null;
         for (int i = 0; i < releases.length(); i++) {
             JSONObject r = releases.optJSONObject(i);
             if (r == null || r.optBoolean("draft", false)) continue;
+            if (!includePrerelease && r.optBoolean("prerelease", false))
+                continue;
             String version = versionFromTag(r.optString("tag_name", ""));
             if (version == null) continue;
             List<Asset> assets = new ArrayList<>();
@@ -117,7 +135,8 @@ public final class UpdateCore {
             }
             ReleaseInfo info = new ReleaseInfo(r.optString("tag_name", ""),
                     version, r.optString("name", ""), r.optString("body", ""),
-                    r.optString("html_url", ""), assets);
+                    r.optString("html_url", ""), assets,
+                    r.optBoolean("prerelease", false));
             if (best == null
                     || compareVersions(info.version, best.version) > 0)
                 best = info;
@@ -187,6 +206,7 @@ public final class UpdateCore {
             o.put("tag", r.tag); o.put("version", r.version);
             o.put("name", r.name); o.put("body", summarize(r.body, 2000));
             o.put("htmlUrl", r.htmlUrl);
+            o.put("prerelease", r.prerelease);
             JSONArray arr = new JSONArray();
             for (Asset a : r.assets) {
                 JSONObject ao = new JSONObject();
@@ -215,7 +235,8 @@ public final class UpdateCore {
             }
             ReleaseInfo r = new ReleaseInfo(o.optString("tag", ""),
                     o.optString("version", ""), o.optString("name", ""),
-                    o.optString("body", ""), o.optString("htmlUrl", ""), assets);
+                    o.optString("body", ""), o.optString("htmlUrl", ""),
+                    assets, o.optBoolean("prerelease", true));
             return parseVersion(r.version) == null ? null : r;
         } catch (Exception e) { return null; }
     }
