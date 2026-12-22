@@ -1226,7 +1226,7 @@ public enum BilibiliCore {
     }
     public static var loginRedirectPrompt: String {
         "已攔下不在播放器裡登入。"
-        + "到「設定 → Bilibili」QR 登入後重新載入"
+        + "到「設定 → Bilibili」QR 掃碼登入後重新載入"
         + "，或按「在 Bilibili 開啟」"
         + "，或改用"
         + systemAudioName + "翻譯播放聲音。"
