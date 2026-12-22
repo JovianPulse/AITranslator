@@ -9,9 +9,9 @@ import app  # noqa: E402
 
 class TestVersion(unittest.TestCase):
     def test_version_changelog(self):
-        self.assertEqual(app.VERSION, "1.6.18")
-        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.18")
-        j = " ".join(app.CHANGELOG[0]["items"])
+        self.assertEqual(app.VERSION, "1.6.19")
+        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.19")
+        j = " ".join(next(c for c in app.CHANGELOG if c["version"] == "1.6.18")["items"])
         for k in ("不再壓播放器四角", "可收合", "回到底部", "播放設定",
                   "自動畫質依即時網速降檔", "已被 YouTube 棄用",
                   "無法強制鎖定", "不假造"):
