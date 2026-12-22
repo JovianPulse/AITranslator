@@ -658,10 +658,10 @@ public enum ChatAuthCore {
             in: .whitespacesAndNewlines)
         if platform == "google" {
             if id.isEmpty {
-                return "尚未設定 Google Client ID：照逐步引導建立後貼回，或免登入複製貼上。"
+                return "尚未設定 Google Client ID：照逐步引導建立「iOS」類型後貼回，或免登入複製貼上。"
             }
             if reversedClientScheme(id) == nil {
-                return "Client ID 格式不對：請確認選「iOS」類型、Bundle ID 填 \(bundleId) 後重新複製。"
+                return "Client ID 格式不對：請確認選「iOS」類型（不要選桌面應用程式）、Bundle ID 填 \(bundleId) 後重新複製。"
             }
             return nil
         }
