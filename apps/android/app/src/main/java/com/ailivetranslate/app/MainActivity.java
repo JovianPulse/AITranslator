@@ -15,6 +15,7 @@ import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.provider.MediaStore;
+import android.provider.Settings;
 import android.content.ContentValues;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -74,6 +75,8 @@ import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 import android.widget.VideoView;
+
+import androidx.core.content.FileProvider;
 
 import com.google.mlkit.common.model.DownloadConditions;
 import com.google.mlkit.vision.common.InputImage;
@@ -343,6 +346,12 @@ public class MainActivity extends Activity {
     private volatile String googleLoginUrl = "";
     private volatile java.net.ServerSocket googleLoginServer;
     private TextView biliQrStatus;
+    // v1.6.25 更新檢查＋下載（GitHub Releases，免帳號免金鑰）
+    private TextView updateInfo;
+    private Button updateCheckBtn, updateInstallBtn;
+    private volatile boolean updateChecking = false;
+    private volatile boolean updateDownloading = false;
+    private volatile boolean updateDownloadCancel = false;
     private Button[] featureBtns;
     private Button recBtn;
     private LinearLayout voiceSection, textSection;
@@ -645,6 +654,9 @@ public class MainActivity extends Activity {
         loadSettingsIntoUi();
         updateMainButton();
         ui.post(() -> uiReady = true);
+        // v1.6.25 啟動查一次更新：背景執行、不擋首屏；只有有新版才提示，
+        // 查不到/已是最新不彈窗（設定區「版本與更新」可看狀態與手動檢查）。
+        checkForUpdates(false);
         if (featureIdx != 0) {
             // 還原到對話/語音/畫面文字時不顯示貼連結指示（selectFeature 已設好狀態）
             if (!SpeechRecognizer.isRecognitionAvailable(this)) {
@@ -2834,6 +2846,454 @@ public class MainActivity extends Activity {
         });
     }
 
+
+    // ---------- v1.6.25 更新檢查＋下載 ----------
+    // 查公開 repo Releases 列表（不用 /releases/latest：全 prerelease
+    // 查不到且不分平台），依 android-v 前綴過濾、版號數字逐段比。
+    // 未登入每 IP 每小時 60 次，ETag 快取 304 不計配額；不內建 token。
+    // 查不到一律明示「暫時查不到」，不假裝已是最新。確認才下載，
+    // 不背景偷下載；下載後驗大小與 Release 資產一致才進安裝。
+    private String currentVersionName() {
+        try {
+            String v = getPackageManager()
+                    .getPackageInfo(getPackageName(), 0).versionName;
+            return v == null ? "" : v;
+        } catch (Exception e) { return ""; }
+    }
+
+    private String updateLastSuccessText() {
+        long t = prefs.getLong("updateLastSuccessMs", 0);
+        if (t <= 0) return "尚無成功檢查紀錄";
+        return new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.TAIWAN)
+                .format(new java.util.Date(t));
+    }
+
+    private void refreshUpdateInfo(String state) {
+        if (updateInfo == null) return;
+        StringBuilder sb = new StringBuilder();
+        sb.append("目前版本：v").append(currentVersionName());
+        sb.append("\n上次成功檢查：").append(updateLastSuccessText());
+        String pending = prefs.getString("updatePendingApkName", "");
+        if (!pending.isEmpty())
+            sb.append("\n已下載待安裝：").append(pending);
+        if (state != null && !state.isEmpty()) sb.append("\n").append(state);
+        sb.append("\n更新來源：GitHub Releases（免帳號）；debug 簽章期間"
+                + "更新須先解除安裝舊版，設定與已下載模型會重置，"
+                + "正式 keystore 後才能覆蓋保留。");
+        updateInfo.setText(sb.toString());
+        if (updateInstallBtn != null)
+            updateInstallBtn.setVisibility(pending.isEmpty()
+                    ? View.GONE : View.VISIBLE);
+    }
+
+    private void checkForUpdates(boolean manual) {
+        if (updateChecking) {
+            if (manual) toast("更新檢查進行中，請稍候");
+            return;
+        }
+        updateChecking = true;
+        ui.post(() -> {
+            refreshUpdateInfo("檢查中…（連 GitHub Releases）");
+            if (updateCheckBtn != null) updateCheckBtn.setEnabled(false);
+        });
+        new Thread(() -> {
+            String unknownReason = null;
+            UpdateCore.ReleaseInfo latest = null;
+            boolean success = false;
+            HttpURLConnection c = null;
+            try {
+                c = (HttpURLConnection) new URL(UpdateCore.RELEASES_URL)
+                        .openConnection();
+                c.setConnectTimeout(10000);
+                c.setReadTimeout(15000);
+                c.setRequestProperty("Accept", "application/vnd.github+json");
+                c.setRequestProperty("X-GitHub-Api-Version", "2022-11-28");
+                c.setRequestProperty("User-Agent",
+                        "AITranslator-Android/" + currentVersionName());
+                String etag = prefs.getString("updateEtag", "");
+                if (!etag.isEmpty())
+                    c.setRequestProperty("If-None-Match", etag);
+                int code = c.getResponseCode();
+                if (code == 304) {
+                    // 沒變：用上次解析的最新版資訊重新判定，不計配額
+                    latest = UpdateCore.releaseFromJson(
+                            prefs.getString("updateCachedLatest", ""));
+                    if (latest != null) success = true;
+                    else unknownReason = "快取失效";
+                } else if (code == 200) {
+                    StringBuilder body = new StringBuilder();
+                    try (InputStream in = c.getInputStream()) {
+                        byte[] buf = new byte[16384]; int n;
+                        while ((n = in.read(buf)) > 0)
+                            body.append(new String(buf, 0, n,
+                                    StandardCharsets.UTF_8));
+                    }
+                    latest = UpdateCore.pickLatestAndroid(
+                            new JSONArray(body.toString()));
+                    if (latest != null) {
+                        success = true;
+                        String newEtag = c.getHeaderField("ETag");
+                        prefs.edit()
+                                .putString("updateEtag",
+                                        newEtag == null ? "" : newEtag)
+                                .putString("updateCachedLatest",
+                                        UpdateCore.releaseToJson(latest))
+                                .apply();
+                    } else unknownReason = "列表中沒有 Android 版";
+                } else if (UpdateCore.isRateLimited(code)) {
+                    unknownReason = "GitHub 查詢配額暫時用完（HTTP " + code + "）";
+                } else {
+                    unknownReason = "GitHub 回應 HTTP " + code;
+                }
+            } catch (Exception e) {
+                unknownReason = "連線失敗或逾時";
+            } finally {
+                if (c != null) c.disconnect();
+            }
+            updateChecking = false;
+            if (success) {
+                prefs.edit().putLong("updateLastSuccessMs",
+                        System.currentTimeMillis()).apply();
+            }
+            final UpdateCore.ReleaseInfo found = latest;
+            final String reason = unknownReason;
+            final boolean ok = success;
+            ui.post(() -> {
+                if (updateCheckBtn != null) updateCheckBtn.setEnabled(true);
+                if (isFinishing() || isDestroyed()) return;
+                if (!ok || found == null) {
+                    String msg = "暫時查不到，稍後再試"
+                            + (reason == null ? "" : "（" + reason + "）")
+                            + "。這不代表已是最新版；上次成功檢查："
+                            + updateLastSuccessText() + "。";
+                    refreshUpdateInfo(msg);
+                    if (manual) toast(msg);
+                    return;
+                }
+                UpdateCore.Decision d = UpdateCore.decide(
+                        currentVersionName(), found);
+                if (d == UpdateCore.Decision.UPDATE_AVAILABLE) {
+                    refreshUpdateInfo("有新版 v" + found.version + " 可下載。");
+                    showUpdateDialog(found);
+                } else if (d == UpdateCore.Decision.UP_TO_DATE) {
+                    refreshUpdateInfo("已是最新版（GitHub 上 Android 最新為 v"
+                            + found.version + "）。");
+                    if (manual) toast("已是最新版 v" + currentVersionName());
+                } else {
+                    refreshUpdateInfo("暫時查不到，稍後再試（版號無法判定）。"
+                            + "上次成功檢查：" + updateLastSuccessText() + "。");
+                    if (manual) toast("暫時查不到，稍後再試");
+                }
+            });
+        }, "update-check").start();
+    }
+
+    private void showUpdateDialog(UpdateCore.ReleaseInfo latest) {
+        if (isFinishing() || isDestroyed()) return;
+        UpdateCore.Asset asset = UpdateCore.pickAssetForAbis(
+                latest, Build.SUPPORTED_ABIS);
+        String abi = Build.SUPPORTED_ABIS.length > 0
+                ? Build.SUPPORTED_ABIS[0] : "未知";
+        StringBuilder msg = new StringBuilder();
+        msg.append("目前 v").append(currentVersionName())
+                .append(" → 新版 v").append(latest.version).append("\n\n");
+        String summary = UpdateCore.summarize(latest.body, 700);
+        if (!summary.isEmpty()) msg.append(summary).append("\n\n");
+        if (asset != null) {
+            msg.append("你的裝置 ABI：").append(abi).append("\n安裝包：")
+                    .append(asset.name).append("（")
+                    .append(UpdateCore.formatBytes(asset.size))
+                    .append("，").append(asset.size).append(" bytes）\n\n");
+        } else {
+            msg.append("找不到對應你裝置 ABI（").append(abi)
+                    .append("）的安裝包，請到 Release 頁手動選對應 APK。\n\n");
+        }
+        msg.append("注意：debug 簽章期間更新須先解除安裝舊版，"
+                + "設定與已下載模型會重置、需重新下載模型；"
+                + "正式 keystore 後才能覆蓋保留。下載的 APK 會放在"
+                + "「下載/AITranslator」資料夾，解除安裝後點它即可安裝。");
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
+                .setTitle("有新版 v" + latest.version)
+                .setMessage(msg.toString())
+                .setNegativeButton("稍後", null);
+        if (asset != null) {
+            b.setPositiveButton("下載更新",
+                    (d, w) -> downloadUpdate(latest, asset));
+        } else if (!latest.htmlUrl.isEmpty()) {
+            b.setPositiveButton("開啟 Release 頁", (d, w) -> {
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW,
+                            Uri.parse(latest.htmlUrl)));
+                } catch (Exception e) { toast("無法開啟瀏覽器"); }
+            });
+        }
+        b.show();
+    }
+
+    private void downloadUpdate(UpdateCore.ReleaseInfo latest,
+                                UpdateCore.Asset asset) {
+        if (updateDownloading) { toast("更新下載進行中"); return; }
+        updateDownloading = true;
+        updateDownloadCancel = false;
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(16), dp(20), dp(8));
+        TextView progText = new TextView(this);
+        progText.setText("下載 " + asset.name + "（"
+                + UpdateCore.formatBytes(asset.size) + "）… 0%");
+        box.addView(progText);
+        ProgressBar bar = new ProgressBar(this, null,
+                android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(100);
+        box.addView(bar);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("下載更新 v" + latest.version)
+                .setView(box)
+                .setCancelable(false)
+                .setNegativeButton("取消下載",
+                        (d, w) -> updateDownloadCancel = true)
+                .create();
+        dialog.show();
+        new Thread(() -> {
+            long written = 0;
+            Uri savedUri = null;
+            File savedFile = null;
+            String error = null;
+            HttpURLConnection c = null;
+            try {
+                c = (HttpURLConnection) new URL(asset.downloadUrl)
+                        .openConnection();
+                c.setConnectTimeout(15000);
+                c.setReadTimeout(30000);
+                c.setRequestProperty("User-Agent",
+                        "AITranslator-Android/" + currentVersionName());
+                int code = c.getResponseCode();
+                if (code != 200) throw new Exception("HTTP " + code);
+                OutputStream out;
+                if (Build.VERSION.SDK_INT >= 29) {
+                    // 公開「下載」資料夾：解除安裝舊版後檔案還在，
+                    // 點它就能裝新版（App 專屬資料夾會隨解除安裝刪除）
+                    try {
+                        getContentResolver().delete(
+                                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                                MediaStore.Downloads.DISPLAY_NAME + "=? AND "
+                                        + MediaStore.Downloads.RELATIVE_PATH
+                                        + " LIKE ?",
+                                new String[]{asset.name,
+                                        "%Download/AITranslator%"});
+                    } catch (Exception ignored) {}
+                    ContentValues values = new ContentValues();
+                    values.put(MediaStore.Downloads.DISPLAY_NAME, asset.name);
+                    values.put(MediaStore.Downloads.MIME_TYPE,
+                            "application/vnd.android.package-archive");
+                    values.put(MediaStore.Downloads.RELATIVE_PATH,
+                            android.os.Environment.DIRECTORY_DOWNLOADS
+                                    + "/AITranslator");
+                    values.put(MediaStore.Downloads.IS_PENDING, 1);
+                    savedUri = getContentResolver().insert(
+                            MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                    if (savedUri == null)
+                        throw new Exception("無法建立下載檔案");
+                    out = getContentResolver().openOutputStream(savedUri);
+                    if (out == null) throw new Exception("無法寫入下載檔案");
+                } else {
+                    File dir = new File(getExternalFilesDir(null), "updates");
+                    if (!dir.exists()) dir.mkdirs();
+                    savedFile = new File(dir, asset.name);
+                    out = new FileOutputStream(savedFile);
+                }
+                try (InputStream in = c.getInputStream();
+                     OutputStream o = out) {
+                    byte[] buf = new byte[65536]; int n; int lastPct = -1;
+                    while ((n = in.read(buf)) > 0) {
+                        if (updateDownloadCancel)
+                            throw new Exception("__cancelled__");
+                        o.write(buf, 0, n);
+                        written += n;
+                        int pct = asset.size > 0
+                                ? (int) (written * 100 / asset.size) : 0;
+                        if (pct != lastPct) {
+                            lastPct = pct;
+                            final int p = pct;
+                            ui.post(() -> {
+                                bar.setProgress(p);
+                                progText.setText("下載 " + asset.name + "（"
+                                        + UpdateCore.formatBytes(asset.size)
+                                        + "）… " + p + "%");
+                            });
+                        }
+                    }
+                }
+                if (savedUri != null && Build.VERSION.SDK_INT >= 29) {
+                    ContentValues done = new ContentValues();
+                    done.put(MediaStore.Downloads.IS_PENDING, 0);
+                    getContentResolver().update(savedUri, done, null, null);
+                }
+                if (savedFile != null) {
+                    savedUri = FileProvider.getUriForFile(this,
+                            getPackageName() + ".fileprovider", savedFile);
+                }
+            } catch (Exception e) {
+                error = e.getMessage();
+                // 失敗/取消不留半成品
+                try {
+                    if (savedUri != null && Build.VERSION.SDK_INT >= 29)
+                        getContentResolver().delete(savedUri, null, null);
+                } catch (Exception ignored) {}
+                if (savedFile != null && savedFile.exists())
+                    savedFile.delete();
+                savedUri = null;
+            } finally {
+                if (c != null) c.disconnect();
+            }
+            updateDownloading = false;
+            final long finalWritten = written;
+            final Uri finalUri = savedUri;
+            final String finalError = error;
+            ui.post(() -> {
+                dialog.dismiss();
+                if (isFinishing() || isDestroyed()) return;
+                if (finalError != null) {
+                    if ("__cancelled__".equals(finalError)) {
+                        refreshUpdateInfo("已取消下載更新。");
+                        toast("已取消下載");
+                    } else {
+                        String msg = "下載失敗（" + finalError
+                                + "），請檢查網路後再試。";
+                        refreshUpdateInfo(msg);
+                        new AlertDialog.Builder(this)
+                                .setTitle("下載失敗").setMessage(msg)
+                                .setPositiveButton("重新下載",
+                                        (d, w) -> downloadUpdate(latest, asset))
+                                .setNegativeButton("取消", null).show();
+                    }
+                    return;
+                }
+                if (!UpdateCore.sizeMatches(asset.size, finalWritten)) {
+                    // 大小不一致停下、不進安裝，並刪掉不可信的檔案
+                    try {
+                        if (Build.VERSION.SDK_INT >= 29 && finalUri != null)
+                            getContentResolver().delete(finalUri, null, null);
+                    } catch (Exception ignored) {}
+                    String msg = "下載檔案大小與 Release 資產不一致，已停止安裝"
+                            + "並刪除該檔。預期 " + asset.size + " bytes，"
+                            + "實際 " + finalWritten + " bytes。"
+                            + "可能是下載中斷，請重新下載。";
+                    refreshUpdateInfo(msg);
+                    new AlertDialog.Builder(this)
+                            .setTitle("檔案大小不一致").setMessage(msg)
+                            .setPositiveButton("重新下載",
+                                    (d, w) -> downloadUpdate(latest, asset))
+                            .setNegativeButton("取消", null).show();
+                    return;
+                }
+                prefs.edit()
+                        .putString("updatePendingApkUri", finalUri.toString())
+                        .putString("updatePendingApkName", asset.name)
+                        .apply();
+                String where = Build.VERSION.SDK_INT >= 29
+                        ? "檔案在「下載/AITranslator/" + asset.name + "」。"
+                        : "檔案在 App 資料夾（此 Android 版本解除安裝舊版"
+                                + "會一併刪除，請先開啟安裝畫面；若系統因簽章"
+                                + "不符拒絕，需解除安裝後重新下載）。";
+                refreshUpdateInfo("新版 v" + latest.version
+                        + " 已下載並驗證大小一致（" + finalWritten
+                        + " bytes）。" + where);
+                new AlertDialog.Builder(this)
+                        .setTitle("下載完成 v" + latest.version)
+                        .setMessage("已驗證檔案大小與 Release 資產一致（"
+                                + finalWritten + " bytes）。" + where + "\n\n"
+                                + "debug 簽章期間須先解除安裝舊版才能裝新版，"
+                                + "設定與已下載模型會重置；正式 keystore 後"
+                                + "才能覆蓋保留。\n\n"
+                                + "可先按「開啟安裝畫面」試裝；若系統提示簽章"
+                                + "不符或無法覆蓋，請解除安裝舊版後，"
+                                + "到「下載/AITranslator」點該 APK 安裝。")
+                        .setPositiveButton("開啟安裝畫面",
+                                (d, w) -> installDownloadedApk(finalUri,
+                                        asset.name))
+                        .setNegativeButton("稍後", null).show();
+            });
+        }, "update-download").start();
+    }
+
+    private void installDownloadedApk(Uri uri, String name) {
+        if (uri == null) { toast("尚無已下載的更新"); return; }
+        if (Build.VERSION.SDK_INT >= 26
+                && !getPackageManager().canRequestPackageInstalls()) {
+            // 未授權「安裝未知來源」：白話引導去設定，授權後回來繼續
+            prefs.edit()
+                    .putString("updatePendingApkUri", uri.toString())
+                    .putString("updatePendingApkName", name == null ? "" : name)
+                    .apply();
+            new AlertDialog.Builder(this)
+                    .setTitle("需要授權安裝")
+                    .setMessage("Android 預設不讓 App 直接安裝下載的安裝包。"
+                            + "請到設定把「愛翻譯」允許「安裝未知應用程式」"
+                            + "（或「安裝未知來源」）打開，授權後回到本 App "
+                            + "會提示繼續安裝。\n\n這是系統的安全設定，"
+                            + "只影響愛翻譯安裝自己的更新包。")
+                    .setPositiveButton("前往設定授權", (d, w) -> {
+                        prefs.edit().putBoolean(
+                                "updateAwaitingInstallPerm", true).apply();
+                        try {
+                            Intent i = new Intent(
+                                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    Uri.parse("package:" + getPackageName()));
+                            startActivity(i);
+                        } catch (Exception e) {
+                            try {
+                                startActivity(new Intent(
+                                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES));
+                            } catch (Exception e2) {
+                                toast("無法開啟設定，請手動到系統設定搜尋"
+                                        + "「安裝未知應用程式」並允許愛翻譯");
+                            }
+                        }
+                    })
+                    .setNegativeButton("取消", null).show();
+            return;
+        }
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW);
+            i.setDataAndType(uri,
+                    "application/vnd.android.package-archive");
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    | Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        } catch (Exception e) {
+            toast("無法開啟安裝畫面：" + e.getMessage()
+                    + "。可到「下載/AITranslator」手動點 APK 安裝");
+        }
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        // 從「安裝未知來源」授權設定回來：已授權就提示繼續安裝
+        if (prefs != null
+                && prefs.getBoolean("updateAwaitingInstallPerm", false)) {
+            prefs.edit().putBoolean("updateAwaitingInstallPerm", false)
+                    .apply();
+            String uri = prefs.getString("updatePendingApkUri", "");
+            String name = prefs.getString("updatePendingApkName", "");
+            if (!uri.isEmpty() && (Build.VERSION.SDK_INT < 26
+                    || getPackageManager().canRequestPackageInstalls())) {
+                new AlertDialog.Builder(this)
+                        .setTitle("授權完成，繼續安裝？")
+                        .setMessage("已下載的更新包：" + name + "\n\n"
+                                + "debug 簽章期間須先解除安裝舊版，"
+                                + "設定與已下載模型會重置。")
+                        .setPositiveButton("開啟安裝畫面",
+                                (d, w) -> installDownloadedApk(
+                                        Uri.parse(uri), name))
+                        .setNegativeButton("稍後", null).show();
+            } else if (!uri.isEmpty()) {
+                refreshUpdateInfo("尚未授權「安裝未知應用程式」，"
+                        + "更新包已保留，可按「安裝已下載的更新」再試。");
+            }
+        }
+    }
+
     private void buildUi() {
         getWindow().setStatusBarColor(C_BG);
         getWindow().setNavigationBarColor(C_BG);
@@ -3376,6 +3836,29 @@ public class MainActivity extends Activity {
 
         // ---- 共用設定 ----
         sharedSection = section(root);
+        // v1.6.25 版本與更新（常駐顯示目前版號/上次成功檢查/手動檢查）
+        sharedSection.addView(label("版本與更新"));
+        updateInfo = infoText(); updateInfo.setTextColor(C_TEXT);
+        sharedSection.addView(updateInfo);
+        LinearLayout updateBtnRow = new LinearLayout(this);
+        updateCheckBtn = btn("檢查更新");
+        updateCheckBtn.setOnClickListener(v -> checkForUpdates(true));
+        updateInstallBtn = btn("安裝已下載的更新");
+        updateInstallBtn.setOnClickListener(v -> {
+            String uri = prefs.getString("updatePendingApkUri", "");
+            if (uri.isEmpty()) { toast("尚無已下載的更新"); return; }
+            installDownloadedApk(Uri.parse(uri),
+                    prefs.getString("updatePendingApkName", ""));
+        });
+        for (Button b : new Button[]{updateCheckBtn, updateInstallBtn}) {
+            b.setMinWidth(0); b.setSingleLine(true); b.setMinHeight(dp(52));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            lp.setMarginEnd(dp(8)); lp.topMargin = dp(8);
+            b.setLayoutParams(lp); updateBtnRow.addView(b);
+        }
+        sharedSection.addView(updateBtnRow);
+        refreshUpdateInfo("");
         sharedSection.addView(label("語言設定"));
         sharedSection.addView(label("來源語言（自動＝裝置預設／引擎自動偵測）"));
         sourceSpinner = spinner(SRC_NAMES);
