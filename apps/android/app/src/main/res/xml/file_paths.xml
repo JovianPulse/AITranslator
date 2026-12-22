@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v1.6.25 更新下載：FileProvider 分享下載的 APK 給系統安裝器
+     （Android 10+ 主要存公開「下載」資料夾走 MediaStore；
+     此處供舊版 Android 的 App 專屬資料夾路徑）。 -->
+<paths>
+    <external-files-path name="external_files" path="." />
+    <files-path name="files" path="." />
+    <cache-path name="cache" path="." />
+</paths>
