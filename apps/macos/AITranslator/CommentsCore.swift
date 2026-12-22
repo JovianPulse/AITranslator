@@ -586,17 +586,13 @@ public final class CommentsService {
         let (code, text) = try await get(url, referer: nil)
         if code == 429 || code == 403 {
             throw TranslationError.network(
-                "YouTube 暫時擋下留言請求（HTTP \(code)）。"
-                + "播放與字幕不受影響；稍後再按重新載入，"
-                + "或到官方頁面看留言。App 不登入、不讀 Cookie。")
+                "留言暫時被擋（HTTP \(code)），稍後重新載入。")
         }
         guard code == 200,
               let data = LiveChatCore.extractYtInitialData(text)
         else {
             throw TranslationError.network(
-                "讀不到 YouTube 影片頁的留言入口（HTTP \(code)）。"
-                + "播放與字幕不受影響；下一步：確認連結可公開"
-                + "觀看後重新載入，或到官方頁面看留言。")
+                "讀不到留言入口（HTTP \(code)），確認連結可公開觀看。")
         }
         let parsed = CommentsCore.parseYouTubeInitial(data)
         return YtSession(
@@ -612,8 +608,7 @@ public final class CommentsService {
         async throws -> [String: Any] {
         guard !yt.apiKey.isEmpty else {
             throw TranslationError.network(
-                "影片頁未回 Innertube 金鑰，留言暫時讀不到；"
-                + "播放與字幕不受影響，稍後重新載入。")
+                "留言暫時讀不到，稍後重新載入。")
         }
         let url = "https://www.youtube.com/youtubei/v1/next"
             + "?key=\(yt.apiKey)&prettyPrint=false"
@@ -640,14 +635,11 @@ public final class CommentsService {
         let code = (response as? HTTPURLResponse)?.statusCode ?? 0
         if code != 200 {
             throw TranslationError.network(
-                "YouTube 留言請求失敗（HTTP \(code)）。"
-                + "播放與字幕不受影響；稍後重新載入，"
-                + "或到官方頁面看留言。")
+                "留言請求失敗（HTTP \(code)），稍後重新載入。")
         }
         guard let json = LiveChatCore.parseJSON(data) else {
             throw TranslationError.network(
-                "YouTube 留言回應格式不符，暫時讀不到；"
-                + "播放與字幕不受影響。")
+                "留言暫時讀不到。")
         }
         return json
     }
@@ -691,16 +683,14 @@ public final class CommentsService {
             throw TranslationError.network(
                 "Bilibili 風控擋下留言請求（HTTP \(code)"
                 + (apiCode.map { "／code \($0)" } ?? "")
-                + "）。播放與字幕不受影響；App 不偽造指紋、"
-                + "不繞風控。下一步：稍等再重新載入留言，"
-                + "或按「在 Bilibili 開啟」到官方頁面看留言。")
+                + "），不繞風控；稍等再重新載入。")
         }
         if code != 200 {
             throw TranslationError.network(
                 BilibiliCore.classifyError(
                     httpCode: code, apiCode: apiCode,
                     message: message)
-                + "（留言讀取失敗不影響播放與字幕）")
+                )
         }
         if let apiCode, apiCode != 0 {
             // 12002 等留言區關閉類代碼：如實明示不假造
@@ -799,7 +789,7 @@ public final class CommentsViewModel: ObservableObject {
 
     public func startYouTube(videoId: String) {
         reset(platform: .youtube(videoId))
-        statusText = "留言載入中（YouTube，熱門）…播放不受影響。"
+        statusText = "留言載入中…"
         let g = gen
         loadTask = Task { [weak self] in
             guard let self else { return }
@@ -810,17 +800,13 @@ public final class CommentsViewModel: ObservableObject {
                 self.ytSession = yt
                 if yt.disabled {
                     self.statusText =
-                        "此影片留言功能已關閉（YouTube 明示），"
-                        + "沒有留言可讀；播放與字幕不受影響。"
+                        "此影片留言已關閉。"
                     self.loading = false
                     return
                 }
                 guard let token = yt.initialToken else {
                     self.statusText =
-                        "找不到留言入口：可能留言已關閉、直播"
-                        + "進行中或需登入才顯示。App 不登入、"
-                        + "不讀 Cookie；播放與字幕不受影響，"
-                        + "可到官方頁面確認。"
+                        "找不到留言入口（可能已關閉或需登入）。"
                     self.loading = false
                     return
                 }
@@ -836,7 +822,7 @@ public final class CommentsViewModel: ObservableObject {
 
     public func startBilibili(aid: Int64) {
         reset(platform: .bilibili(aid))
-        statusText = "留言載入中（Bilibili，熱門）…播放不受影響。"
+        statusText = "留言載入中…"
         let g = gen
         loadTask = Task { [weak self] in
             await self?.fetchBiliPage(gen: g, append: false)
@@ -998,10 +984,8 @@ public final class CommentsViewModel: ObservableObject {
             loading = false
             if comments.isEmpty {
                 statusText = page.disabled
-                    ? "此影片沒有留言或留言區已關閉"
-                        + "（Bilibili 公開介面回空）；"
-                        + "播放與字幕不受影響。"
-                    : "目前沒有留言；播放與字幕不受影響。"
+                    ? "沒有留言或留言區已關閉。"
+                    : "目前沒有留言。"
             } else {
                 updateStatusAfterLoad()
             }

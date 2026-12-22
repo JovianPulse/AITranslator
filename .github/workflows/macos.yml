@@ -121,13 +121,12 @@ jobs:
             愛翻譯（AI 翻譯）macOS ${{ github.ref_name }}（prerelease，ad-hoc 簽章、未公證）
 
             ## 本版變更
-            - 字幕疊加不擋點擊、底部留白避開播放器控制列，字幕浮動視窗預設位置上移避開 Dock。
-            - 聊天捲動跟隨：捲離底部暫停跟隨並計數新訊息、捲回底部自動恢復、「回最新」按鈕、重播 seek 重置跟隨。
-            - 新增「播放設定」面板：YouTube 速度／音量／靜音、翻譯字幕開關、官方 CC 引導、全螢幕／翻面／浮動視窗集中入口；Twitch／Bilibili 明示不支援 App 程式控制。
-            - 畫質提示：自動畫質依網速降檔、齒輪可手動選較高、程式無法鎖定畫質，讀不到目前畫質明示未回報、不假造。
-            - 介面減雜：首屏只留播放器＋字幕＋主要控制，長說明與診斷收合，功能不刪。
+            - 程式內說明精簡：首屏／設定／引擎／登入／聊天留言／播放設定／自我測試文案縮成一句白話，重複刪除。
+            - 「關於」長文移除，只留版號與必要邊界（右鍵打開、螢幕錄製／麥克風權限）。
+            - B站禁止轉載、畫質無法鎖定、登入需 Client ID／QR 等邊界各留一句。
+            - 功能與四入口順序不變。
 
             安裝：下載 DMG 後把「愛翻譯」拖進 Applications；首次開啟被 Gatekeeper 攔下時在 Finder 對 App 按右鍵→「打開」。
             簽章／影響：ad-hoc 簽章、未經 Apple 公證；更新後螢幕錄製／麥克風等權限可能需重新授權。
-            待實測：Mac 真機驗證字幕疊加、聊天跟隨、播放設定實際生效、畫質回報與 Gatekeeper 開啟流程（僅 CI 建置＋單元測試）。
+            待實測：Mac 真機逐頁確認文案與權限流程（僅 CI 建置＋單元測試，未確認有 Mac）。
             詳細：[功能矩陣](https://github.com/JovianPulse/AITranslator/blob/main/docs/FEATURES.md)・[已知問題與待辦](https://github.com/JovianPulse/AITranslator/blob/main/docs/ISSUES.md)

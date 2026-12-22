@@ -509,9 +509,9 @@ public enum BilibiliCore {
         let rights = dict(d["rights"])
         info.noReprint = int(rights?["no_reprint"]) == 1
         if int(rights?["pay"]) == 1 || int(rights?["arc_pay"]) == 1 {
-            info.payNote = "此影片為付費內容，官方播放器會如實顯示付費牆，App 不繞過。"
+            info.payNote = "付費內容，App 不繞過。"
         } else if int(rights?["ugc_pay"]) == 1 {
-            info.payNote = "此影片為充電／付費專屬內容，未購買時官方播放器只給試看或付費牆，App 不繞過。"
+            info.payNote = "充電／付費內容，App 不繞過。"
         }
         return info.bvid.isEmpty && info.aid == 0 ? nil : info
     }
@@ -547,57 +547,57 @@ public enum BilibiliCore {
             switch code {
             case -404, 62002:
                 return .init(kind: .blocked, message:
-                    "這支影片在 Bilibili 已不存在或不可見（code \(code)"
+                    "影片不存在或不可見（code \(code)"
                     + (message.isEmpty ? "" : "：\(message)")
-                    + "）：可能已被 UP 主刪除、下架或設為僅自己可見。"
-                    + "下一步：確認連結是否正確，或按「在 Bilibili 開啟」"
-                    + "到官方頁面確認；App 不會載入官方錯誤頁，"
-                    + "字幕辨識也不會啟動（避免無聲幻覺字幕）。")
+                    + "）。"
+                    + "請確認連結，或按「在 Bilibili 開啟」。"
+                    
+                    )
             case -400:
                 return .init(kind: .blocked, message:
-                    "這個 Bilibili 連結格式或編號不正確（code -400"
+                    "連結格式不正確（code -400"
                     + (message.isEmpty ? "" : "：\(message)")
-                    + "）。下一步：重新複製完整連結（BV／av／b23）再貼，"
-                    + "或按「在 Bilibili 開啟」確認。")
+                    + "），請重新複製完整連結。"
+                    )
             case -10403:
                 return .init(kind: .blocked, message:
-                    "這支影片有地區限制（code -10403），你所在地區"
-                    + "無法播放，App 不繞地區限制。下一步：按"
-                    + "「在 Bilibili 開啟」看官方說明，或換一支影片。")
+                    "地區限制（code -10403），App 不繞過；"
+                    + "可按"
+                    + "「在 Bilibili 開啟」確認。")
             case -101, -403:
                 return .init(kind: .blocked, message:
-                    "這支影片需要登入或權限（code \(code)"
+                    "需要登入或權限（code \(code)"
                     + (message.isEmpty ? "" : "：\(message)")
-                    + "），可能為會員／付費／私人內容。App 不實作主站"
-                    + " Cookie 登入、不要求貼 SESSDATA、不繞付費。"
-                    + "下一步：按「在 Bilibili 開啟」在官方 App／網頁"
-                    + "登入觀看。")
+                    + "），可能為會員／付費內容，不繞付費；"
+                    
+                    + "請按「在 Bilibili 開啟」觀看。"
+                    )
             case 62004:
                 return .init(kind: .blocked, message:
-                    "這支影片還在審核中（code 62004），目前無法播放。"
-                    + "下一步：稍後再試，或按「在 Bilibili 開啟」確認。")
+                    "審核中（code 62004），稍後再試。"
+                    )
             default:
                 return .init(kind: .unknown, message:
-                    "Bilibili 狀態查詢回應錯誤（code \(code)"
+                    "狀態查詢錯誤（code \(code)"
                     + (message.isEmpty ? "" : "：\(message)")
-                    + "），無法先確認可否播放。仍會載入官方播放器嘗試；"
-                    + "若顯示錯誤頁，請按「在 Bilibili 開啟」確認，"
-                    + "並停止系統音訊字幕避免無聲幻覺。")
+                    + "），仍會嘗試播放；"
+                    + "錯誤時按「在 Bilibili 開啟」。"
+                    )
             }
         }
         guard let info = info else {
             return .init(kind: .unknown, message:
-                "查不到這支影片的公開資訊（格式可能已變或被風控），"
-                + "無法先確認可否播放。仍會載入官方播放器嘗試；"
-                + "若顯示錯誤頁，請按「在 Bilibili 開啟」確認，"
-                + "並停止系統音訊字幕避免無聲幻覺。")
+                "查不到影片資訊，仍會嘗試播放；"
+                
+                + "錯誤時按「在 Bilibili 開啟」。"
+                )
         }
         if info.state < 0 {
             return .init(kind: .blocked, message:
-                "這支影片目前不可播放（狀態 state=\(info.state)，"
-                + "可能審核中、被鎖定或已進回收站）。"
-                + "下一步：稍後再試，或按「在 Bilibili 開啟」到官方"
-                + "頁面確認；App 不載入官方錯誤頁、字幕辨識不啟動。")
+                "目前不可播放（state=\(info.state)），"
+                + "稍後再試或按「在 Bilibili 開啟」。"
+                
+                )
         }
         if info.noReprint {
             // 複現案例 BV19AngzXEaF（2026-12-21 沙盒實測）：view
@@ -605,18 +605,18 @@ public enum BilibiliCore {
             // rights.no_reprint=1，官方外鏈播放器回「視頻連結
             // 失效…」錯誤頁。不是影片失效，是禁止外鏈嵌入。
             return .init(kind: .blocked, message:
-                "這支影片在 Bilibili 主站可正常播放，但 UP 主設定"
-                + "禁止轉載（no_reprint），UP 主禁止轉載，嵌入播放器無法播放，"
-                + "硬載只會顯示「視頻連結失效」錯誤頁，故不載入。"
-                + "下一步：按「在 Bilibili 開啟」在官方 App／網頁"
-                + "觀看；字幕辨識不啟動，避免無聲幻覺字幕。App 不繞"
-                + "禁止轉載設定。")
+                "UP 主設定禁止轉載，嵌入無法播放、不繞過；"
+                
+                
+                + "請按「在 Bilibili 開啟」觀看。"
+                
+                )
         }
         if info.pages.isEmpty {
             return .init(kind: .blocked, message:
-                "這支影片查不到可播放的分 P（cid），官方播放器多半"
-                + "會顯示錯誤頁，故不載入。下一步：按「在 Bilibili"
-                + " 開啟」到官方頁面確認是否需登入／地區／付費。")
+                "查不到可播放分 P，請按「在 Bilibili 開啟」確認。"
+                
+                )
         }
         var v = PlaybackVerdict(kind: .playable, message: "")
         let wanted = max(1, requestedPage)
@@ -661,10 +661,10 @@ public enum BilibiliCore {
         public var restrictionNote: String? {
             var notes: [String] = []
             if areaLimit {
-                notes.append("此番劇有地區限制，你所在地區可能無法播放，官方播放器會如實顯示，App 不繞地區。")
+                notes.append("此番劇有地區限制，App 不繞地區。")
             }
             if !canWatch || isPreview {
-                notes.append("此番劇目前只能預覽或需會員／付費，官方播放器會如實顯示，App 不繞會員或付費。")
+                notes.append("此番劇需會員／付費，App 不繞過。")
             }
             if !payTip.isEmpty { notes.append(payTip) }
             return notes.isEmpty ? nil : notes.joined(separator: " ")
@@ -881,25 +881,20 @@ public enum BilibiliCore {
         if httpCode == 412 || apiCode == -412 || apiCode == -352 {
             return "Bilibili 風控擋下請求（HTTP \(httpCode)"
                 + (apiCode.map { "／code \($0)" } ?? "")
-                + "）。這不代表沒有結果；App 不偽造指紋、不繞風控。"
-                + "下一步：稍等再試，或按「開平台搜尋」到官方搜尋頁找，"
-                + "複製連結貼回來播放。"
+                + "），不偽造指紋、不繞風控；稍等再試或按「開平台搜尋」。"
         }
         if httpCode == 429 || apiCode == -509 {
             return "Bilibili 要求放慢請求（HTTP \(httpCode)），稍等幾秒再試。"
         }
         switch apiCode {
         case -101:
-            return "此內容需登入 Bilibili 才取得（code -101）。"
-                + "App 不實作主站 Cookie 登入、不要求貼 SESSDATA；"
-                + "請在官方播放器／官方 App 觀看，或改用系統音訊字幕。"
+            return "需登入 Bilibili（code -101），不要求貼 SESSDATA；請用官方 App 觀看。"
         case -404, -400:
             return "Bilibili 回報找不到或參數錯誤（code \(apiCode ?? 0)"
                 + (message.isEmpty ? "" : "：\(message)")
                 + "）。請確認連結是否正確、影片是否已刪除。"
         case -10403:
-            return "此內容有地區限制（code -10403），你所在地區無法取得，"
-                + "App 不繞地區限制。"
+            return "地區限制（code -10403），App 不繞過。"
         case -403:
             return "Bilibili 拒絕存取（code -403"
                 + (message.isEmpty ? "" : "：\(message)")
@@ -1047,15 +1042,7 @@ public enum BilibiliCore {
         indexPrompt(purpose: .chat, targetLang: targetLang)
     }
     public static let indexTranslateNote =
-        "Bilibili Index-Translate（免費公開 API，文字會送 Bilibili）："
-        + "免金鑰、非 SLA（無官方限流／條款明示，可能限流／變慢／"
-        + "下線；評估單句約 1.3～2.2 秒、本沙盒實測約 7～8 秒，"
-        + "併發固定 1），"
-        + "要翻譯的文字／圖片會送到 Bilibili 伺服器，請勿送敏感內容；"
-        + "額度／限流／可用性無保證。"
-        + "它只能翻譯文字，不能取得站內 AI 字幕或影片音訊。"
-        + "失敗時自動退回你既有的 OpenAI 相容／Windows 本地後端"
-        + "（有設定時）；不設為預設，需自行在設定選用。"
+        "B站 AI：免金鑰、非 SLA，文字會送 Bilibili（勿送敏感內容）；只能翻譯文字，不能取得站內 AI 字幕，失敗退回既有引擎。"
 
     // ---------- 雙軌精修 ----------
     // 快速軌：既有引擎即時顯示。精修軌：Index-Translate 批次依
@@ -1204,14 +1191,7 @@ public enum BilibiliCore {
         #endif
     }
     public static var loginBoundaryNote: String {
-        "Bilibili 登入：QR 掃碼登入（passport 非官方文件"
-        + "端點，官方開放平台 OAuth 需合作審核；端點可能"
-        + "變動／風控，失敗如實明示）。不要求你貼 "
-        + "SESSDATA、不讀播放器 Cookie；session 只存 "
-        + "Keychain、只送 bilibili.com、登出清除。用途："
-        + "官方 CC／AI 字幕取得、留言／彈幕發言預覽確認、"
-        + "帳號顯示。會員／地區／付費只用帳號本身權限，"
-        + "不繞過；搜尋與公開資訊免登入。"
+        "QR 掃碼登入（非官方文件端點、非 OAuth，可能風控）；不要求你貼 SESSDATA，session 只存 Keychain。會員／地區／付費不繞過。"
     }
     // 播放器內若導向 Bilibili 登入頁（passport／login），App 攔下
     // 不在播放器裡開登入視窗（登入 session 也解鎖不了官方字幕軌，
@@ -1226,11 +1206,6 @@ public enum BilibiliCore {
         return path.contains("/login") || path.contains("signin")
     }
     public static var loginRedirectPrompt: String {
-        "播放器試圖開啟 Bilibili 登入頁，已攔下不在播放器內"
-        + "登入。下一步：到「設定 → Bilibili QR 掃碼登入」"
-        + "用手機 B站 App 掃碼（可用於官方 CC／AI 字幕），"
-        + "或按「在 Bilibili 開啟」到官方頁面確認會員／"
-        + "地區／付費狀態，或改用" + systemAudioName
-        + "翻譯播放聲音。"
+        "播放器試圖開啟 Bilibili 登入頁，已攔下不在播放器內登入；請到設定 QR 掃碼登入，或按「在 Bilibili 開啟」，或改用" + systemAudioName + "。"
     }
 }

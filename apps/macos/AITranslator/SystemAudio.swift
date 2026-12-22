@@ -105,11 +105,9 @@ public final class SystemAudioRecognizer: NSObject, ObservableObject {
                     self.segmentDiagnostic = self.segmenter.diagnostic
                 }
             }
-            statusText = "系統音訊字幕擷取中（ScreenCaptureKit → Apple Speech，本機辨識）"
+            statusText = "系統音訊字幕擷取中（本機辨識）"
         } catch {
-            statusText = "系統音訊擷取啟動失敗：\(error.localizedDescription)。"
-                + "多半是未授權「螢幕錄製」：請到「系統設定 → 隱私權與安全性 → 螢幕錄製」"
-                + "勾選愛翻譯，完全結束 App 後重開再試。"
+            statusText = "啟動失敗：請在系統設定允許「螢幕錄製」，重開 App 再試。"
         }
     }
 
@@ -241,7 +239,7 @@ extension SystemAudioRecognizer: SCStreamOutput {
             } else {
                 if self.silentSince == nil {
                     self.silentSince = Date()
-                    self.statusText = "系統音訊音量接近 0（已暫停送辨識，避免幻覺字幕）：可能播放器錯誤頁、靜音／暫停或 DRM 靜音（不繞過）；正常出聲後自動恢復。"
+                    self.statusText = "音量接近 0，已暫停辨識；正常出聲後自動恢復。"
                 }
             }
         }

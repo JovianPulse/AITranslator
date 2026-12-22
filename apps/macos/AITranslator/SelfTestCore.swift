@@ -29,10 +29,7 @@ public enum DisplayFlipMode: Int, CaseIterable {
         DisplayFlipMode(rawValue: (rawValue + 1) % 3) ?? .normal
     }
     public static let note =
-        "桌面版翻面為等效畫面方向切換（正常 → 180° 翻轉 → "
-        + "左右鏡像），供投影／鏡像情境；播放器與字幕疊加"
-        + "一起翻、不重載播放器。方向會記住，離開影片頁或"
-        + "關閉浮動視窗時畫面還原正常，下次回來自動套用。"
+        "翻面：正常 → 180° → 左右鏡像；方向會記住，離開影片頁還原。"
 }
 
 // ---------- 已知答案樣句與判定（純邏輯） ----------
@@ -193,16 +190,14 @@ public final class LocalModelSelfTest: ObservableObject {
         diagnostic = ""
         steps = [
             SelfTestStep(id: "ready", title: "① 引擎就緒檢查"),
-            SelfTestStep(id: "synth", title: "② 產生已知答案測試音（本機合成）"),
-            SelfTestStep(id: "ja", title: "③ 辨識日文樣句並對照預期"),
-            SelfTestStep(id: "zh", title: "④ 辨識中文樣句並對照預期"),
-            SelfTestStep(id: "translate", title: "⑤ 目前翻譯引擎翻繁體中文"),
+            SelfTestStep(id: "synth", title: "② 產生測試音"),
+            SelfTestStep(id: "ja", title: "③ 辨識日文樣句"),
+            SelfTestStep(id: "zh", title: "④ 辨識中文樣句"),
+            SelfTestStep(id: "translate", title: "⑤ 翻譯成繁體中文"),
         ]
         if RecognitionActivity.isActive {
             setStep("ready", .failed,
-                    detail: "已有辨識進行中（系統音訊字幕／"
-                        + "麥克風），為避免衝突不啟動測試。"
-                        + "下一步：先停止進行中的辨識再測。")
+                    detail: "辨識進行中，先停止再測。")
             verdict = .notReady("辨識進行中，先停止再測")
             return
         }
@@ -243,10 +238,7 @@ public final class LocalModelSelfTest: ObservableObject {
         if cancelled { return finishCancelled() }
         guard authStatus == .authorized else {
             setStep("ready", .failed,
-                    detail: "未取得語音辨識權限。下一步：到"
-                        + "「系統設定 → 隱私權與安全性 → "
-                        + "語音辨識」允許愛翻譯後再測。"
-                        + "（測試不需麥克風權限）",
+                    detail: "未取得語音辨識權限：到系統設定允許後再測（不需麥克風）。",
                     seconds: elapsed(t0))
             diagnostic = "SFSpeechRecognizer authorization="
                 + "\(authStatus.rawValue)"
@@ -260,10 +252,7 @@ public final class LocalModelSelfTest: ObservableObject {
                     detail: SelfTestCore.engineLabel(
                         locale: ja.locale, onDevice: false,
                         available: false)
-                        + "。下一步：確認網路，或到「系統設定"
-                        + " → 鍵盤 → 聽寫」下載日文語音辨識"
-                        + "資產（系統辨識資產、不是翻譯模型）"
-                        + "後再測；② 文字翻譯不受影響。",
+                        + "。請確認網路或下載日文語音辨識資產後再測。",
                     seconds: elapsed(t0))
             verdict = .notReady("Apple Speech 日文目前不可用")
             return
@@ -272,10 +261,7 @@ public final class LocalModelSelfTest: ObservableObject {
         guard AVSpeechSynthesisVoice(language: ja.locale) != nil
         else {
             setStep("ready", .failed,
-                    detail: "找不到日文系統合成語音，無法產生"
-                        + "測試音。下一步：到「系統設定 → "
-                        + "輔助使用 → 朗讀內容 → 系統語音」"
-                        + "下載日文語音後再測。",
+                    detail: "缺日文系統語音，請到系統設定下載後再測。",
                     seconds: elapsed(t0))
             verdict = .notReady("缺日文系統合成語音")
             return

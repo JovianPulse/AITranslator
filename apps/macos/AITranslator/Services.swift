@@ -126,35 +126,23 @@ public enum BackendType: String, CaseIterable {
 // 純文字不經語音辨識，不得被辨識資產提示擋住。
 public enum PipelineCopy {
     public static let recognitionStep =
-        "① 語音轉文字（辨識）：Apple Speech 系統服務（麥克風／系統音訊）。"
-        + "某語系不可用時，系統可能需先下載該語系的系統語音辨識資產"
-        + "——那是系統辨識資產，不是翻譯模型；不影響下方 ② 文字翻譯。"
+        "① 語音轉文字（辨識）：Apple Speech；缺語系時下載的是系統語音辨識資產，不是翻譯模型。"
     public static let ocrNote =
-        "圖片文字辨識：Apple Vision 本機 OCR，免下載、免模型；"
-        + "辨識出的文字再交 ② 文字翻譯。本頁不使用語音辨識。"
+        "圖片文字：Apple Vision 本機 OCR（免下載），不使用語音辨識。"
     public static let textOnlyPathsNote =
-        "官方字幕、聊天／彈幕、搜尋結果與純文字已有文字，直接走"
-        + "② 文字翻譯，不經 ① 語音辨識、不需下載任何模型或辨識資產。"
+        "官方字幕、聊天／彈幕、搜尋結果、純文字直接翻譯，不經 ① 語音辨識。"
     public static let speechUnavailable =
-        "① 語音轉文字（辨識）：此語系的 Apple Speech 目前不可用，"
-        + "可能需由系統下載該語系的系統語音辨識資產（不是翻譯模型），"
-        + "或此裝置不支援。② 文字翻譯不受影響：官方字幕、聊天／彈幕、"
-        + "搜尋結果與純文字仍可直接翻譯。"
+        "此語系 Apple Speech 不可用（可能需下載系統語音辨識資產，不是翻譯模型）；② 文字翻譯不受影響。"
     public static func translationDownloadNote(_ type: BackendType) -> String {
         switch type {
         case .none:
-            return "② 文字翻譯：尚未設定。設定雲端翻譯後只翻文字、"
-                + "不需下載模型（模型在雲端，裝置上不下載）。"
+            return "② 文字翻譯：未設定；雲端翻譯不需下載模型。"
         case .openAICompatible:
-            return "② 文字翻譯：雲端翻譯（OpenAI 相容端點），只翻文字、"
-                + "不需下載模型——「模型」欄位只是填雲端模型名稱，"
-                + "不會下載到裝置。"
+            return "② 文字翻譯：雲端（OpenAI 相容），不需下載模型。"
         case .indexTranslate:
-            return "② 文字翻譯：雲端翻譯（Index-Translate 範本），"
-                + "只翻文字、不需下載模型、不填金鑰；不改 ① 語音辨識。"
+            return "② 文字翻譯：B站 AI（雲端），不需下載模型、免金鑰。"
         case .windowsLocal:
-            return "② 文字翻譯：Windows 本地版區網端點；本裝置不需"
-                + "下載翻譯模型（辨識／翻譯在電腦端執行）。"
+            return "② 文字翻譯：Windows 本地版（區網）；本裝置不需下載翻譯模型。"
         }
     }
     public static func twoStepNote(_ type: BackendType) -> String {
@@ -720,7 +708,7 @@ public final class SettingsStore: ObservableObject {
     @Published public var apiKey: String {
         didSet {
             if !KeychainStore.save(apiKey, account: "apiKey") {
-                lastSaveError = "金鑰保存失敗（Keychain 寫入後讀回不一致），重啟後可能消失；請重新輸入或檢查鑰匙圈權限。"
+                lastSaveError = "金鑰保存失敗，請重新輸入。"
             } else if lastSaveError.hasPrefix("金鑰保存失敗") {
                 lastSaveError = ""
             }
@@ -729,7 +717,7 @@ public final class SettingsStore: ObservableObject {
     @Published public var lanToken: String {
         didSet {
             if !KeychainStore.save(lanToken, account: "lanToken") {
-                lastSaveError = "金鑰保存失敗（Keychain 寫入後讀回不一致），重啟後可能消失；請重新輸入或檢查鑰匙圈權限。"
+                lastSaveError = "金鑰保存失敗，請重新輸入。"
             } else if lastSaveError.hasPrefix("金鑰保存失敗") {
                 lastSaveError = ""
             }
@@ -746,7 +734,7 @@ public final class SettingsStore: ObservableObject {
     @Published public var ytApiKey: String {
         didSet {
             if !KeychainStore.save(ytApiKey, account: "ytApiKey") {
-                lastSaveError = "金鑰保存失敗（Keychain 寫入後讀回不一致），重啟後可能消失；請重新輸入或檢查鑰匙圈權限。"
+                lastSaveError = "金鑰保存失敗，請重新輸入。"
             } else if lastSaveError.hasPrefix("金鑰保存失敗") {
                 lastSaveError = ""
             }
@@ -931,19 +919,17 @@ public final class SettingsStore: ObservableObject {
     public var effectiveEngineSummary: String {
         switch backendType {
         case .none:
-            return "目前翻譯引擎：未設定（只顯示原文）"
+            return "引擎：未設定（只顯示原文）"
         case .indexTranslate:
-            return "目前翻譯引擎："
-                + BilibiliCore.indexTranslateTemplateName
-                + "（\(BilibiliCore.indexTranslateModel)，免金鑰，"
-                + "文字送 Bilibili）"
+            return "引擎：" + BilibiliCore.indexTranslateTemplateName
+                + "（免金鑰，文字送 Bilibili）"
         case .openAICompatible:
-            return "目前翻譯引擎：OpenAI 相容端點"
+            return "引擎：OpenAI 相容"
                 + "（\(endpoint.isEmpty ? "端點未填" : endpoint)"
                 + "／模型 \(model.isEmpty ? "未填" : model)"
                 + "／金鑰 \(maskedSecret(apiKey))）"
         case .windowsLocal:
-            return "目前翻譯引擎：Windows 本地版（區網）"
+            return "引擎：Windows 本地版（區網）"
                 + "（\(windowsURL.isEmpty ? "位址未填" : windowsURL)）"
         }
     }
@@ -964,17 +950,15 @@ public final class SettingsStore: ObservableObject {
     public var backendDescription: String {
         switch backendType {
         case .none:
-            return "尚未設定翻譯後端：目前只顯示原文。請到「設定」填 OpenAI 相容端點／模型／金鑰，或 Windows 本地版區網位址。macOS 版不能直接連 Muse。"
+            return "未設定翻譯引擎，只顯示原文（到設定填端點／模型／金鑰）。"
         case .openAICompatible:
-            return hasBackend ? "翻譯後端：OpenAI 相容端點（雲端模型 \(model)，不需下載模型）"
-                : "OpenAI 相容端點尚未填完整（需要端點＋模型）：目前只顯示原文。"
+            return hasBackend ? "翻譯：OpenAI 相容（模型 \(model)）"
+                : "端點／模型未填完整，只顯示原文。"
         case .windowsLocal:
-            return hasBackend ? "翻譯後端：Windows 本地版區網端點（本裝置不需下載翻譯模型）"
-                : "Windows 本地版位址未填：目前只顯示原文。"
+            return hasBackend ? "翻譯：Windows 本地版（區網）"
+                : "Windows 本地版位址未填，只顯示原文。"
         case .indexTranslate:
-            return "翻譯後端：Bilibili Index-Translate 免費公開 API"
-                + "（\(BilibiliCore.indexTranslateModel)，免金鑰、非 SLA、"
-                + "文字會送 Bilibili，失敗退回既有後端；雲端翻譯不需下載模型）。"
+            return "翻譯：B站 AI（免金鑰，文字送 Bilibili）。"
         }
     }
 }
@@ -990,7 +974,7 @@ public enum TranslationError: LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .noBackend:
-            return "尚未設定翻譯後端，只顯示原文。請到「設定」填端點／模型／金鑰，或 Windows 本地版區網位址。"
+            return "未設定翻譯引擎，只顯示原文（到設定填寫）。"
         case .badURL:
             return "後端位址格式不正確，請檢查設定。"
         case .http(let code, let body):
@@ -1833,7 +1817,7 @@ public final class ChatConnection {
                               completion: .contentProcessed { _ in })
                     self.twitchReceive(conn)
                 case .failed(let error):
-                    self.onStatus?("Twitch 聊天連線失敗：\(error.localizedDescription)。下一步：確認頻道正在直播、網路正常後按「重新連線」；會員／私人聊天匿名讀不到，不繞限制。")
+                    self.onStatus?("Twitch 聊天連線失敗，確認直播中後按「重新連線」。")
                 default:
                     break
                 }
@@ -1877,7 +1861,7 @@ public final class ChatConnection {
                 }
                 if isComplete || error != nil {
                     if !self.stopped {
-                        self.onStatus?("Twitch 聊天已中斷。頻道可能未直播或聊天已關閉；會員／私人聊天匿名讀不到，不繞限制。下一步：確認直播中後按「重新連線」。")
+                        self.onStatus?("Twitch 聊天已中斷，確認直播中後按「重新連線」。")
                     }
                     return
                 }
@@ -1959,17 +1943,17 @@ public final class ChatConnection {
             replayLastPlayerMs = -1
             replayPlayerKnown = false
             for m in info.initialActions { replayAppend(m) }
-            onStatus?("聊天重播模式：這是已結束直播／首播存檔，訊息依播放進度同步顯示；也可切「全部載入瀏覽」。載入聊天重播中…")
+            onStatus?("聊天重播載入中（跟隨播放進度）…")
             replayFetchPages(gen: g, maxPages: replayFollowMode ? 2 : 8,
                              targetOffsetMs: -1)
             return nil
         case .none:
             if info.hasRenderer && info.isReplay {
-                onStatus?("此影片沒有聊天室：這是直播存檔，但聊天重播未開放或已被關閉，無法載入。下一步：換一支有聊天重播的存檔或進行中的直播；播放與字幕不受影響。")
+                onStatus?("沒有聊天室：聊天重播未開放。")
             } else if info.hasRenderer {
-                onStatus?("此影片沒有聊天室：聊天已關閉、尚未開播、會員限定或私人直播，本 App 不繞過登入／會員限制。下一步：確認聊天公開後按「重新連線」。")
+                onStatus?("沒有聊天室：聊天關閉／未開播／會員限定，不繞過。")
             } else {
-                onStatus?("此影片沒有聊天室：這是一般影片（不是直播，也沒有直播聊天重播）。下一步：貼上進行中的直播，或已結束直播／首播存檔連結看聊天重播；播放與字幕不受影響。")
+                onStatus?("沒有聊天室：這是一般影片。")
             }
             return nil
         default:
@@ -2027,7 +2011,7 @@ public final class ChatConnection {
                 if g != gen { return }
                 failures += 1
                 if failures > 3 {
-                    onStatus?("YouTube 聊天連線已結束（直播可能剛結束或聊天關閉）。下一步：按「重新連線」，若已結束且有聊天重播會自動切聊天重播模式，不需換連結。")
+                    onStatus?("聊天連線已結束，按「重新連線」。")
                     return
                 }
                 onStatus?("聊天連線中斷，自動重新取得入口（第 \(failures) 次）…")
@@ -2040,7 +2024,7 @@ public final class ChatConnection {
                 let msg = (error as? LocalizedError)?.errorDescription
                     ?? error.localizedDescription
                 if failures > 4 {
-                    onStatus?("YouTube 聊天連線失敗：\(msg)。下一步：確認網路後按「重新連線」；會員限定／私人內容讀不到，不繞過限制。")
+                    onStatus?("聊天連線失敗：\(msg)，按「重新連線」。")
                     return
                 }
                 onStatus?("YouTube 聊天連線失敗（\(msg)），\(3 * failures) 秒後自動重試（第 \(failures)/4 次）…")

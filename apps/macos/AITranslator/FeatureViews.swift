@@ -55,21 +55,14 @@ struct CommentsView: View {
                         }
                         .disabled(vm.loadingMore)
                     } else if !vm.comments.isEmpty {
-                        Text("已載入全部可讀留言"
-                             + "（或官方未再回下一頁）")
+                        Text("已載入全部留言")
                             .font(.caption)
                             .foregroundColor(.secondary)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            BoundaryNote(text: "留言唯讀：YouTube 自寫 Innertube "
-                + "解析、Bilibili 公開評論介面，不登入、不讀 "
-                + "Cookie；Twitch／直播不適用影片留言（聊天在"
-                + "「聊天／彈幕」分頁）。譯文走目前翻譯引擎"
-                + "（\(settings.effectiveEngineSummary)），"
-                + "繁中不重翻、簡體轉繁；留言載入失敗不影響"
-                + "播放與字幕。")
+            BoundaryNote(text: "留言唯讀、不登入；Twitch 不適用。")
         }
     }
 }
@@ -132,8 +125,7 @@ struct CommentRow: View {
                         if comment.replies.isEmpty
                             && !vm.replyLoading
                                 .contains(comment.id) {
-                            Text("回覆讀不到（官方未回或需登入），"
-                                 + "可到官方頁面展開；不假造。")
+                            Text("回覆讀不到，可到官方頁面看。")
                                 .font(.caption2)
                                 .foregroundColor(.secondary)
                         }
@@ -180,11 +172,7 @@ struct SelfTestView: View {
             if test.running {
                 Button("取消測試") { test.cancel() }
             }
-            BoundaryNote(text: "用已知答案測試音（日文＋中文，"
-                + "系統語音本機合成）走完整管線：引擎就緒 → "
-                + "辨識對照預期 → 目前翻譯引擎翻繁中。不需"
-                + "麥克風、不改設定、可取消；辨識進行中會"
-                + "拒絕啟動避免衝突。")
+            BoundaryNote(text: "用測試音驗證辨識＋翻譯，不需麥克風、不改設定。")
             ForEach(test.steps) { step in
                 HStack(alignment: .top, spacing: 6) {
                     Text(step.status.icon)
@@ -256,11 +244,7 @@ struct LoginSectionView: View {
                     .cornerRadius(8)
             }
             BoundaryNote(text: ChatAuthCore.googleClientTypeNote
-                + "macOS 以 iOS 類型用戶端＋系統授權頁登入"
-                + "尚未真機驗證；若 Google 拒絕授權，錯誤會"
-                + "如實顯示，免登入複製貼上發言仍可用。登入"
-                + "只用於發言與 Twitch 官方搜尋；配額與身分"
-                + "記在你自己的專案／帳號，token 存 Keychain。")
+                + "登入只用於發言（Twitch 另含官方搜尋），token 存 Keychain。")
         }
         .sheet(item: Binding(
             get: { wizardPlatform.map { WizardPlatform(id: $0) } },
@@ -579,10 +563,7 @@ struct BiliQRLoginView: View {
                      : "未登入")
                     .font(.caption).foregroundColor(.secondary)
             }
-            Text("步驟：1. 按「QR 掃碼登入」產生 QR 碼；"
-                 + "2. 用手機 B站 App 掃描這台 Mac 顯示的 "
-                 + "QR 碼；3. 在手機按確認登入。QR 碼 180 "
-                 + "秒過期，可重新產生。")
+            Text("用手機 B站 App 掃碼登入（QR 180 秒過期）。")
                 .font(.footnote).foregroundColor(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if !qr.qrURL.isEmpty,
@@ -617,9 +598,7 @@ struct BiliQRLoginView: View {
                 }
             }
             if qr.isLoggedIn {
-                Text("發言預覽確認：將以「\(qr.accountLabel)」"
-                     + "身分預覽留言／彈幕草稿；實際送出前"
-                     + "仍需你確認，App 不自動送出。")
+                Text("以「\(qr.accountLabel)」預覽發言，App 不自動送出。")
                     .font(.footnote)
                     .foregroundColor(.secondary)
                     .fixedSize(horizontal: false,

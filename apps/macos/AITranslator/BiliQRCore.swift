@@ -42,9 +42,7 @@ public enum BiliQRState: Equatable {
             return "QR 碼已過期（180 秒）。下一步：按"
                 + "「重新產生 QR 碼」再掃一次。"
         case .success(let label):
-            return "Bilibili 已登入（\(label)）。可用於"
-                + "官方 CC／AI 字幕取得與發言預覽確認；"
-                + "登出會清除本機 session。"
+            return "Bilibili 已登入（\(label)）。"
         case .failed(let why):
             return "Bilibili 登入失敗：\(why)"
         case .cancelled:
@@ -337,10 +335,7 @@ public final class BiliQRLogin: ObservableObject {
               let key = data["qrcode_key"] as? String,
               !key.isEmpty else {
             throw TranslationError.network(
-                "產生 QR 碼失敗（code \(code)）。"
-                + "passport 為非官方文件端點，可能風控／"
-                + "變動；下一步：稍後重試，或按「在 "
-                + "Bilibili 開啟」用官方頁面。")
+                "產生 QR 碼失敗（code \(code)），稍後重試。")
         }
         return (url, key)
     }
@@ -392,9 +387,7 @@ public final class BiliQRLogin: ObservableObject {
             // session 可能已過期：引導重登、不假裝有效
             if isLoggedIn {
                 state = .failed(
-                    "保存的 Bilibili session 可能已過期"
-                    + "（帳號查詢未確認登入）。下一步："
-                    + "登出後重新 QR 掃碼登入。")
+                    "登入可能已過期，請重新 QR 掃碼登入。")
             }
             return
         }
@@ -418,9 +411,7 @@ public final class BiliQRLogin: ObservableObject {
                 .statusCode ?? 0
             if code == 412 {
                 throw TranslationError.network(
-                    "Bilibili 風控擋下 QR 登入請求"
-                    + "（HTTP 412）。App 不偽造指紋；"
-                    + "下一步：稍等再試，或用官方頁面。")
+                    "風控擋下 QR 登入（HTTP 412），稍等再試。")
             }
             if code != 200 {
                 throw TranslationError.network(

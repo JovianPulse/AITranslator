@@ -25,7 +25,7 @@ import UniformTypeIdentifiers
 // 不用捲到「關於」才看得到。
  var appVersionText: String {
     let v = Bundle.main.infoDictionary?[
-        "CFBundleShortVersionString"] as? String ?? "0.1.7"
+        "CFBundleShortVersionString"] as? String ?? "0.1.8"
     return "愛翻譯 macOS v\(v)（ad-hoc 簽章、未公證）"
 }
 
@@ -570,11 +570,11 @@ struct VideoView: View {
                             overlayPanel.hide()
                         }
                     }
-                    .help("永遠置頂的小視窗顯示翻譯字幕；播放器全螢幕時也看得到")
+                    .help("置頂小視窗顯示字幕")
                     Button("視窗全螢幕") {
                         NSApp.keyWindow?.toggleFullScreen(nil)
                     }
-                    .help("App 視窗全螢幕（字幕疊加保留）；播放器自己的全螢幕由系統接管，請改用字幕浮動視窗")
+                    .help("視窗全螢幕（保留字幕）")
                     Button("翻面：\(effectiveFlip.label)") {
                         settings.cycleFlipMode()
                         flipApplied = true
@@ -615,13 +615,7 @@ struct VideoView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("🔒 這支內容可能需要 Bilibili 登入／會員，或禁止轉載")
                             .font(.subheadline).bold()
-                        Text("不要求貼 SESSDATA；播放器若跳登入頁會被"
-                             + "攔下並顯示這裡。下一步：到「設定 → "
-                             + "Bilibili QR 掃碼登入」用手機 B站 App "
-                             + "掃碼（官方 CC／AI 字幕可用帳號權限"
-                             + "取得），或按「在 Bilibili 開啟」到"
-                             + "官方頁面確認，或改用系統音訊字幕"
-                             + "（ScreenCaptureKit）翻譯播放聲音。")
+                        Text("禁止轉載／會員內容嵌入播不了、不繞過；可到設定 QR 掃碼登入，或按「在 Bilibili 開啟」。")
                             .font(.footnote)
                     }
                     .padding(8)
@@ -706,8 +700,8 @@ struct VideoView: View {
                 // 字幕＋主要控制，說明需要時展開。
                 DisclosureGroup("播放與字幕說明") {
                     VStack(alignment: .leading, spacing: 6) {
-                        BoundaryNote(text: PipelineCopy.twoStepNote(settings.backendType) + PipelineCopy.textOnlyPathsNote + "影片沒有官方字幕時，雲端翻譯無法辨識語音：下一步是啟動系統音訊字幕（ScreenCaptureKit 擷取播放聲音 → ① Apple Speech 辨識 → ② 翻譯；需螢幕錄製權限），或改看官方字幕／聊天翻譯。")
-                        BoundaryNote(text: "字幕來源：系統音訊擷取（ScreenCaptureKit，需螢幕錄製權限）＋Apple Speech 本機辨識、播放器內官方字幕（CC）、聊天／彈幕翻譯。Bilibili 官方字幕軌匿名多半需主站登入才回傳，App 如實明示、不要求貼 Cookie。會員／地區／付費限制不繞過；播放器全螢幕由系統接管時請用字幕浮動視窗或視窗全螢幕保留疊加。macOS 版不能直接連 Muse。")
+                        BoundaryNote(text: "無官方字幕時，啟動系統音訊字幕（需螢幕錄製權限）辨識播放聲音再翻譯。")
+                        BoundaryNote(text: "會員／地區／付費／禁止轉載不繞過；播放器全螢幕看不到疊加字幕，請用字幕浮動視窗。")
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -831,7 +825,7 @@ struct VideoView: View {
                     }
                 }
                 Divider()
-                Text("發言草稿（先翻譯預覽，不自動送出）").font(.headline)
+                Text("發言草稿（不自動送出）").font(.headline)
                 HStack {
                     Picker("語氣", selection: $draftToneIdx) {
                         Text("禮貌").tag(0)
@@ -1011,7 +1005,7 @@ struct VideoView: View {
                 Section("字幕") {
                     Toggle("我方翻譯字幕（字幕：開/關）",
                            isOn: $settings.subtitleVisible)
-                    BoundaryNote(text: "官方字幕（CC）App 無法代切：請點播放器畫面，在播放器自己的控制列按 CC 開關；Bilibili 官方字幕軌多半需主站登入，App 如實明示。")
+                    BoundaryNote(text: "官方 CC 請在播放器控制列開關，App 無法代切。")
                     if let url = officialPlaybackURL {
                         Button("開啟官方頁面（調 CC／畫質）") {
                             NSWorkspace.shared.open(url)
@@ -1028,7 +1022,7 @@ struct VideoView: View {
                                     "setPlaybackRate",
                                     argsJS: String(rate))
                                 playbackPanelStatus =
-                                    "已送出速度指令；直播或播放器不支援時可能不生效，以播放器顯示為準。"
+                                    "已送出；不支援時可能不生效。"
                             })) {
                             ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0],
                                     id: \.self) { rate in
@@ -1063,19 +1057,19 @@ struct VideoView: View {
                             BoundaryNote(text: playbackPanelStatus)
                         }
                     } else if embed != nil {
-                        BoundaryNote(text: "目前平台（Twitch／Bilibili）嵌入播放器不支援 App 程式控制速度／音量，請點播放器畫面用它自己的控制列調整；App 不假裝能調。")
+                        BoundaryNote(text: "此平台請用播放器自己的控制列調速度／音量。")
                     } else {
-                        BoundaryNote(text: "先載入影片／直播，速度與音量控制才會依平台顯示。")
+                        BoundaryNote(text: "先載入影片。")
                     }
                 }
                 Section("畫質") {
                     if !playbackQualityText.isEmpty {
                         Text("目前畫質（播放器回報）：\(playbackQualityText)")
                     } else {
-                        Text("目前畫質：嵌入播放器未回報，無法顯示（不假造）。")
+                        Text("目前畫質：播放器未回報。")
                             .foregroundColor(.secondary)
                     }
-                    BoundaryNote(text: "播放到一半畫質突然變差，多半是自動畫質依即時網速降檔（網路變慢先降畫質保播放不中斷），不是影片壞掉。可點播放器畫面的齒輪手動選較高畫質，但嵌入播放器的選項有限；程式無法強制鎖定畫質（指定畫質 API 已棄用）。要穩定高畫質，請開官方 App／官方頁面觀看，並確認網路速度。")
+                    BoundaryNote(text: "畫質變差多半是自動依網速降檔；程式無法鎖定畫質，可點齒輪手動選或開官方頁面。")
                     if let url = officialPlaybackURL {
                         Button("開啟官方頁面調畫質") {
                             NSWorkspace.shared.open(url)
@@ -1110,7 +1104,7 @@ struct VideoView: View {
                             }
                         }
                     }
-                    BoundaryNote(text: "視窗全螢幕保留字幕疊加；播放器自己的全螢幕由系統接管、App 疊不了字幕，請改用字幕浮動視窗（預設位置已上移避開控制列，可拖動）。")
+                    BoundaryNote(text: "播放器全螢幕疊不了字幕，請用字幕浮動視窗。")
                 }
             }
             .formStyle(.grouped)
@@ -1168,15 +1162,11 @@ struct VideoView: View {
         if biliBlocked {
             embed = nil
             if systemAudio.isRunning { systemAudio.stop() }
-            statusText = "此集查不到可嵌入的影片編號（bvid／aid），"
-                + "官方播放器會顯示錯誤頁，故不載入。下一步：按"
-                + "「在 Bilibili 開啟」到官方頁面觀看（地區／會員／"
-                + "付費以官方為準，App 不繞過），字幕辨識不啟動。"
+            statusText = "此集無法嵌入，請按「在 Bilibili 開啟」觀看（不繞過）。"
             return
         }
         refreshBiliEmbed()
-        statusText = "已載入番劇 \(ep.title)（官方外鏈播放器；"
-            + "地區／會員限制由官方如實顯示）。"
+        statusText = "已載入番劇 \(ep.title)。"
     }
 
     private func speechLocale(_ code: String) -> String {
@@ -1206,13 +1196,9 @@ struct VideoView: View {
                 clientId: settings.twitchClientId,
                 loggedIn: auth.isLoggedIn("twitch")).nextStep
         case "Bilibili":
-            return "Bilibili 可在設定 QR 掃碼登入（發言"
-                + "預覽確認身分）；實際發言請用「複製並開啟"
-                + "官方頁面」貼上送出，App 不自動送出。"
+            return "Bilibili 發言請複製到官方頁面送出，App 不自動送出。"
         default:
-            return "載入 YouTube／Twitch 直播後可登入發言；"
-                + "未設定 Client ID 時按「設定登入發言」"
-                + "逐步引導，或免登入複製貼上。"
+            return "載入直播後可登入發言，或免登入複製貼上。"
         }
     }
     private func sendDraft() {
@@ -1258,9 +1244,7 @@ struct VideoView: View {
                     channel: channel, text: text)
             }
         case "Bilibili":
-            sendResult = "Bilibili 發言需你確認送出：已複製"
-                + "譯文，請到官方頁面貼上發言（QR 登入在"
-                + "設定，預覽確認身分）。"
+            sendResult = "已複製譯文，請到官方頁面貼上發言。"
             copyAndOpenOfficial()
         default:
             sendResult = "先載入 YouTube／Twitch 直播，"
@@ -1302,7 +1286,7 @@ struct VideoView: View {
                     draftText, tone: tone,
                     targetLang: settings.chatSendLang)
             } catch {
-                draftResult = "翻譯失敗：\(error.localizedDescription)（請先在設定啟用翻譯後端或 Index-Translate 範本）"
+                draftResult = "翻譯失敗：\(error.localizedDescription)"
             }
         }
     }
@@ -1331,9 +1315,7 @@ struct VideoView: View {
             loadedYtId = nil
             loadedTwitchChannel = channel
             comments.startNotApplicable(
-                "Twitch 不適用影片留言：直播聊天在「聊天／"
-                + "彈幕」分頁；VOD 留言官方未提供公開讀取，"
-                + "App 不假造。")
+                "Twitch 不適用影片留言。")
             biliBlocked = false; biliPages = []; biliEpisodes = []
             biliTitle = ""
             embed = embedHTML(youtubeId: nil, twitchChannel: channel)
@@ -1357,9 +1339,7 @@ struct VideoView: View {
         switch link {
         case .live(let roomId):
             comments.startNotApplicable(
-                "Bilibili 直播不適用影片留言：彈幕在「聊天／"
-                + "彈幕」分頁與播放器內；影片留言載入一般"
-                + "影片後顯示。")
+                "Bilibili 直播不適用影片留言。")
             embed = embedHTML(youtubeId: nil, twitchChannel: nil,
                               biliSrc: BilibiliCore.liveEmbedURL(roomId: roomId))
             statusText = "已載入 Bilibili 官方直播嵌入；彈幕唯讀連接中…"
@@ -1428,10 +1408,7 @@ struct VideoView: View {
                             danmaku: settings.biliDanmaku))
                     statusText = "影片狀態檢查未完成："
                         + "\(error.localizedDescription)"
-                        + "無法先確認可否播放，仍載入官方播放器嘗試；"
-                        + "若顯示「視頻連結失效」等錯誤頁，請按"
-                        + "「在 Bilibili 開啟」確認，並停止系統音訊"
-                        + "字幕避免無聲幻覺。"
+                        + "仍嘗試播放；錯誤時按「在 Bilibili 開啟」。"
                 }
             }
         case .episode, .season:
@@ -1463,10 +1440,7 @@ struct VideoView: View {
                             biliTitle = "\(info.title)・\(ep.title)"
                         }
                         if !biliBlocked {
-                            statusText = "已載入番劇《\(info.title)》"
-                                + "\(ep.title)（官方外鏈播放器；地區／"
-                                + "會員限制由官方如實顯示；可用上方選集"
-                                + "選單換集）。"
+                            statusText = "已載入番劇《\(info.title)》\(ep.title)。"
                                 + (info.restrictionNote.map { " " + $0 }
                                    ?? "")
                         }
@@ -1474,10 +1448,7 @@ struct VideoView: View {
                         embed = nil
                         biliBlocked = true
                         if systemAudio.isRunning { systemAudio.stop() }
-                        statusText = "番劇解析不到可嵌入的集數（可能"
-                            + "地區限制、需會員或禁止外鏈），不繞過。"
-                            + "下一步：按「在 Bilibili 開啟」到官方"
-                            + "頁面觀看；字幕辨識不啟動。"
+                        statusText = "番劇無法嵌入（不繞過），請按「在 Bilibili 開啟」。"
                     }
                 } catch {
                     guard token == biliLoadToken else { return }
@@ -1855,7 +1826,7 @@ struct ConversationView: View {
                 Text("紀錄").font(.headline)
                 List(history, id: \.self) { Text($0) }
             }
-            BoundaryNote(text: PipelineCopy.twoStepNote(settings.backendType) + "未設定 ② 翻譯後端時只顯示原文。")
+            BoundaryNote(text: "麥克風辨識後翻譯；未設定翻譯引擎只顯示原文。")
             Spacer()
         }
         .padding(18)
@@ -1921,7 +1892,7 @@ struct VoiceView: View {
             Divider()
             Text(translated.isEmpty ? "（譯文）" : translated)
                 .font(.title2.bold()).textSelection(.enabled)
-            BoundaryNote(text: PipelineCopy.twoStepNote(settings.backendType) + "影片翻譯請用影片頁的系統音訊字幕，不要用麥克風收喇叭聲。")
+            BoundaryNote(text: "影片請用影片頁的系統音訊字幕，不要用麥克風收喇叭聲。")
             Spacer()
         }
         .padding(18)
@@ -1951,7 +1922,7 @@ struct TextImageView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 Text("畫面・截圖・文字翻譯").font(.title2.bold())
-                BoundaryNote(text: PipelineCopy.textOnlyPathsNote + PipelineCopy.ocrNote + PipelineCopy.translationDownloadNote(settings.backendType))
+                BoundaryNote(text: PipelineCopy.ocrNote)
                 HStack {
                     Button("選擇圖片…") { pickImage() }
                     Button("擷取全螢幕截圖") { captureScreen() }
@@ -2011,7 +1982,7 @@ struct TextImageView: View {
     private func captureScreen() {
         // 全螢幕擷取需「螢幕錄製」權限；被拒時回傳 nil，如實引導。
         guard let cg = CGDisplayCreateImage(CGMainDisplayID()) else {
-            statusText = "截圖失敗：請到「系統設定 → 隱私權與安全性 → 螢幕錄製」允許愛翻譯，完全結束 App 後重開再試。"
+            statusText = "截圖失敗：請在系統設定允許螢幕錄製，重開 App 再試。"
             return
         }
         image = NSImage(cgImage: cg,
@@ -2035,7 +2006,7 @@ struct TextImageView: View {
                     .compactMap { $0.topCandidates(1).first?.string }
                 let text = lines.joined(separator: "\n")
                 if text.isEmpty {
-                    statusText = "OCR 沒有辨識到文字（不產生假文字），可換更清晰的截圖。"
+                    statusText = "沒有辨識到文字，換張清晰的圖再試。"
                     return
                 }
                 inputText = text
@@ -2084,7 +2055,7 @@ struct TextImageView: View {
                 statusText = "翻譯完成（\(settings.backendDescription)）"
             } else {
                 resultText = trimmed
-                statusText = "未設定翻譯後端，只顯示原文。請到設定啟用後端或 Index-Translate 範本。"
+                statusText = "未設定翻譯引擎，只顯示原文（到設定啟用）。"
             }
         }
     }
@@ -2104,8 +2075,6 @@ struct SettingsView: View {
             Section("① 語音轉文字（辨識）") {
                 BoundaryNote(text: PipelineCopy.recognitionStep)
                 SelfTestView()
-                BoundaryNote(text: PipelineCopy.ocrNote)
-                BoundaryNote(text: PipelineCopy.textOnlyPathsNote)
             }
             Section("② 文字翻譯（翻譯後端）") {
                 Text(appVersionText).font(.footnote)
@@ -2124,7 +2093,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(BilibiliCore.indexTranslateTemplateName)
                         .font(.headline)
-                    Text("免申請、免金鑰、不需下載模型；要翻譯的文字／圖片會送到 Bilibili 伺服器，請勿送敏感內容。非 SLA，可能限流／變慢／下線；失敗自動退回既有後端。不是預設，需你主動啟用；不改 ① 語音辨識。")
+                    Text("免金鑰；文字／圖片會送 Bilibili，勿送敏感內容，失敗退回既有引擎。")
                         .font(.footnote).foregroundColor(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     HStack {
@@ -2143,7 +2112,7 @@ struct SettingsView: View {
                             Button("啟用 B站 AI 翻譯") {
                                 let ok = settings.applyIndexTemplate()
                                 testResult = ok
-                                    ? "已啟用並保存：" + settings.effectiveEngineSummary + "。文字／圖片會送 Bilibili，失敗退回既有後端。"
+                                    ? "已啟用：" + settings.effectiveEngineSummary
                                     : "啟用失敗：" + settings.lastSaveError + "目前仍是舊引擎。"
                             }
                         }
@@ -2165,13 +2134,13 @@ struct SettingsView: View {
                     }
                 }
                 // 供應商範本：套用後讀回驗證，失敗明示
-                Menu("套用雲端供應商範本（預填端點）") {
+                Menu("套用雲端供應商範本") {
                     ForEach(CloudProviderPreset.all) { preset in
                         Button("\(preset.name) — \(preset.note)") {
                             let ok = settings.applyProviderPreset(preset)
                             advancedExpanded = true
                             testResult = ok
-                                ? "已套用 \(preset.name) 範本並保存：端點 \(preset.endpoint)。\(preset.note)；請再填模型名稱（可用下方模型清單）。"
+                                ? "已套用 \(preset.name)；請再填模型名稱。"
                                 : "範本套用失敗：" + settings.lastSaveError
                         }
                     }
@@ -2180,13 +2149,13 @@ struct SettingsView: View {
                 DisclosureGroup("進階設定（自訂端點／模型／金鑰）",
                                 isExpanded: $advancedExpanded) {
                     TextField("端點（OpenAI 相容）", text: $settings.endpoint)
-                    TextField("雲端模型名稱（只填名稱、不需下載模型）", text: $settings.model)
-                    SecureField("API 金鑰（存 Keychain，遮罩顯示、不匯出）",
+                    TextField("雲端模型名稱", text: $settings.model)
+                    SecureField("API 金鑰（存 Keychain）",
                                 text: $settings.apiKey)
                     Text("金鑰狀態：" + maskedSecret(settings.apiKey))
                         .font(.footnote)
                     TextField("Windows 本地版區網位址", text: $settings.windowsURL)
-                    SecureField("區網 token（存 Keychain，遮罩）",
+                    SecureField("區網 token（存 Keychain）",
                                 text: $settings.lanToken)
                     Text("區網 token 狀態：" + maskedSecret(settings.lanToken))
                         .font(.footnote)
@@ -2236,14 +2205,14 @@ struct SettingsView: View {
                           text: $settings.translationGlossary, axis: .vertical)
                     .lineLimit(3...6)
             }
-            Section("搜尋與登入發言（自建 Client ID，不內建共用）") {
+            Section("搜尋與登入發言") {
                 SecureField("YouTube Data API 金鑰（選填，Keychain）",
                             text: $settings.ytApiKey)
                 LoginSectionView()
             }
             Section("關於") {
-                Text("愛翻譯（AI 翻譯）macOS v0.1.7（播放器整理：字幕疊加不擋點擊＋底部留白約 48、字幕浮動視窗預設上移、聊天捲動跟隨鏡像 iOS（暫停／回最新／捲回底部恢復／重播 seek 重置）、新增「播放設定」面板（YouTube 速度／音量／靜音指令、Twitch／Bilibili 明示不支援程式控制、我方字幕開關、官方 CC 引導、畫質自動依網速降檔白話說明與官方頁面入口、讀不到目前畫質不假造、全螢幕／翻面／浮動視窗集中）、首屏減雜（長說明與診斷收合、控制列分兩列）。沿用 v0.1.6：一鍵本地模型自我測試：已知答案日文＋中文測試音本機合成、Apple Speech 實際引擎明示、辨識對照預期、目前翻譯引擎翻繁中、逐步狀態耗時與明確判定、未設定翻譯不誤判、可取消不需麥克風；全螢幕翻面：播放器與字幕浮動視窗翻面按鈕、內容區 180°／左右鏡像等效切換、字幕跟著翻不重載、記住方向退出還原；影片留言：YouTube／Bilibili 留言讀取＋翻譯、作者時間按讚置頂、原文譯文切換、熱門最新、載入更多、回覆串展開、批次快取去重、無後端只顯示原文、Twitch 明示不適用；登入入口盤點修正：逐步引導精靈入口、未填 Client ID 按登入白話說明並開引導、登入狀態與登出、取消與忙碌狀態、聊天登入發言送出與複製開啟官方頁面、Bilibili QR 掃碼登入（Keychain、只送 bilibili.com、非官方文件端點、真帳號待實測）。沿用 v0.1.5 雲端翻譯設定一致性修正：B站 AI 翻譯卡片啟用/停用＋目前引擎顯示、範本套用讀回驗證失敗明示、瀏覽器身分標頭與 412 白話退回、全中文 prompt＋簡體/粵語把關與台灣用語後處理、供應商範本、模型清單與連線分項測試、影片頁引擎列與切換、版號可見。沿用 v0.1.4 問題盤點修正：聊天重播跟隨接上播放進度＋模式切換、番劇選集／分 P 選單、字幕浮動視窗全螢幕疊加、Bilibili 登入導向攔截＋提示卡、Google 用戶端類型說明與登入錯誤／Twitch 代碼顯示、翻譯延遲診斷與譯文快取、系統音訊狀態恢復與辨識分段重啟。沿用 v0.1.3 修正 Bilibili 播放錯誤與幻覺字幕：播放前查狀態、禁止轉載／刪除等明示＋「在 Bilibili 開啟」備援、不載錯誤頁；無聲不送辨識、低信心幻覺丟棄。沿用 v0.1.2 修正雲端翻譯下載提示）")
-                BoundaryNote(text: "macOS 版不能直接連 Muse。系統音訊字幕需螢幕錄製權限；ad-hoc 簽章未公證，更新後權限可能需重新授權。金鑰只存 Keychain、遮罩顯示、不進匯出。")
+                Text(appVersionText + "：程式內說明精簡，功能不變。")
+                BoundaryNote(text: "首次開啟請右鍵「打開」（ad-hoc 未公證）；系統音訊需螢幕錄製、語音需麥克風權限，更新後可能要重新授權。")
             }
         }
         .formStyle(.grouped)
