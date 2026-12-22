@@ -4,7 +4,7 @@
 貼上連結或搜尋，播放同時辨識語音、翻譯、字幕疊加顯示；另有對話翻譯、
 語音翻譯、畫面／截圖／文字翻譯四個入口（順序固定：影片→對話→語音→圖文）。
 
-> 狀態（2026-12-21）：六版皆為 prerelease／preview／unsigned／未公證／
+> 狀態（2026-12-22）：六版皆為 prerelease／preview／unsigned／未公證／
 > XPI 未簽章，**非正式版**。功能矩陣見 [docs/FEATURES.md](docs/FEATURES.md)，
 > 已知問題與待實測見 [docs/ISSUES.md](docs/ISSUES.md)。
 > 「已完成」多為建置／沙盒驗證，待真機／真帳號實測者會明示，不等於已確認可用。
@@ -13,15 +13,15 @@
 
 | 版本 | 目錄 | 目前已發佈 | 本版重點 |
 |---|---|---|---|
-| Android App | `apps/android/` | [v1.6.24 prerelease](https://github.com/JovianPulse/AITranslator/releases/tag/android-v1.6.24)（debug 簽章、arm64-v8a 29,858,381 bytes；解除安裝重裝、設定／模型重置） | 疊加按鈕移出播放器四角、直播聊天可捲動看歷史、播放設定面板、介面減雜（已修待真機複測） |
-| Windows 本地版 | `apps/windows/` | [v1.6.18 preview](https://github.com/JovianPulse/AITranslator/releases/tag/windows-v1.6.18)（ZIP 703,765 bytes） | 疊加按鈕移出播放器四角、直播聊天可捲動看歷史、播放設定面板、介面減雜（已修待真機複測） |
+| Android App | `apps/android/` | [v1.6.25 prerelease](https://github.com/JovianPulse/AITranslator/releases/tag/android-v1.6.25)（debug 簽章、arm64-v8a 29,991,855 bytes，四 ABI；解除安裝重裝、設定／模型重置） | 更新檢查＋確認下載對應 ABI APK（已實作待真機複測）；含前版四件修復 |
+| Windows 本地版 | `apps/windows/` | [v1.6.19 prerelease](https://github.com/JovianPulse/AITranslator/releases/tag/windows-v1.6.19)（ZIP 717,780 bytes） | 更新檢查＋確認下載覆蓋更新保留 `data/`（已實作待真機複測）；含前版四件修復 |
 | 瀏覽器插件 | `apps/extension/` | [v0.7.7](https://github.com/JovianPulse/AITranslator/releases/tag/extension-v0.7.7)（ZIP／XPI 各 155,611 bytes，XPI 未簽章） | 疊加按鈕移出播放器四角、直播聊天可捲動看歷史、播放設定面板、介面減雜（已修待真機複測） |
 | iOS 原型 | `apps/ios/` | [v0.4.6 unsigned](https://github.com/JovianPulse/AITranslator/releases/tag/ios-v0.4.6)（IPA 874,569 bytes，不能裝真 iPhone；無真機、僅 CI） | 疊加按鈕移出播放器四角、直播聊天可捲動看歷史、播放設定面板、介面減雜（已修待真機複測） |
 | macOS 版 | `apps/macos/` | [v0.1.7 universal 未公證](https://github.com/JovianPulse/AITranslator/releases/tag/macos-v0.1.7)（DMG 2,019,228 bytes；無真機、僅 CI） | 疊加按鈕移出播放器四角、直播聊天可捲動看歷史、播放設定面板、介面減雜（已修待真機複測） |
 | Muse 空間版 | 原始碼不在 repo | space-2026.12.21.21 | 疊加按鈕移出播放器四角、直播聊天可捲動看歷史、播放設定面板、介面減雜（已修待真機複測） |
 
 repo 已於 2026-12-21 改公開（切換前全歷史敏感資料掃描乾淨），
-GitHub Actions 標準 runner 不限量；本輪四件修復六版已發，已修待真機複測（iOS／macOS 無真機、僅 CI）。
+GitHub Actions 標準 runner 不限量；本輪 Android v1.6.25＋Windows v1.6.19 更新檢查＋下載已發 prerelease（已實作待真機複測），其餘四版維持空間 space-2026.12.21.21、插件 v0.7.7、iOS v0.4.6、macOS v0.1.7；前輪四件修復六版已發，已修待真機複測（iOS／macOS 無真機、僅 CI）。
 
 ## 功能總覽
 
@@ -41,15 +41,17 @@ GitHub Actions 標準 runner 不限量；本輪四件修復六版已發，已修
 - 本輪四件（六版已發、已修待真機複測）：1) 我方疊加按鈕移出播放器四角：全螢幕／翻面／字幕開關集中播放器下方控制列或側邊中段，齒輪／CC／標題不再被壓；2) 直播聊天可捲動看歷史，捲離底部不強制跳底＋「回到底部」新訊息提示、回底部恢復跟隨，重播相容；3) 新增播放設定面板：速度／音量／靜音依能力、翻譯字幕開關、官方 CC 引導、畫質白話（自動畫質依網速降檔／齒輪手動選／程式鎖定 API 已棄用／穩定高畫質開官方 App，目前畫質讀得到才顯示）；4) 介面減雜：首屏播放器＋字幕＋主要控制、引擎一行摘要、聊天統計收合，功能不刪只收合。
 - 設定：①語音轉文字與②文字翻譯分開，雲端翻譯不需下載模型；金鑰遮罩保存、
   不進匯出；一鍵本地模型自我測試（已知答案測試音逐步判定）。
+- 更新檢查＋下載（Android v1.6.25／Windows v1.6.19 已實作待真機複測）：查 GitHub releases 列表（per_page=30）依平台 tag 前綴（`android-v`／`windows-v`）＋更新頻道過濾、版號數字比較、ETag 快取，查不到明示「暫時查不到」；不用 `/releases/latest`，因六版共用同一 repo 分平台 tag 且目前全 prerelease，該端點只回正式版會查不到。啟動背景檢查＋設定手動檢查（顯示目前版號／上次檢查時間）；更新頻道可選正式版／測試版、預設測試版（目前全 prerelease，選正式版查不到直到有正式版，介面白話明示），切換立即重查。確認後才下載：Android 下載對應 ABI APK（四 ABI）、驗大小、跳系統安裝、未知來源授權引導，debug 簽章期間須先解除安裝舊版、設定／模型重置；Windows 下載 ZIP 驗大小、備份使用者檔、更新腳本於程式結束後覆蓋並保留 `data/` 設定／金鑰／登入、失敗還原、成功重啟新版（瀏覽器需重新整理、區網 token 換新），頻道設定存 `config.json` 覆蓋保留。其餘四版未做更新檢查：空間版本來自動最新不需；插件／macOS／iOS 待補（只能提示＋手動安裝），判定邏輯共用上述規格。
 
 ## 安裝／使用
 
 - **Android**：debug 簽章 prerelease，安裝新版前需先解除安裝舊版，
-  設定與已下載模型會重置。正式 keystore 待 v1.6.24 真機複測通過後才產生，
+  設定與已下載模型會重置。正式 keystore 待 v1.6.25 真機複測通過後才產生，
   之後同簽章可覆蓋安裝。
 - **Windows**：需 Python 3.10+，解壓 zip 後雙擊 `start.bat`，瀏覽器開啟
-  `http://127.0.0.1:8772`；覆蓋舊資料夾保留設定。yt-dlp／ffmpeg（LGPL 建置）
-  不內建，於元件頁確認後下載。
+  `http://127.0.0.1:8772`；覆蓋舊資料夾保留設定。v1.6.19 起可於設定檢查更新、
+  確認後下載覆蓋更新並保留 `data/`（已實作待真機複測，見功能總覽）。
+  yt-dlp／ffmpeg（LGPL 建置）不內建，於元件頁確認後下載。
 - **插件**：XPI 未簽章，Firefox Android 不能直接安裝；需 Windows 本地版
   當後端（不能直接連 Muse）。
 - **iOS**：unsigned IPA 不能裝真 iPhone，需 Apple Developer 簽章／TestFlight；
@@ -425,3 +427,5 @@ tag 以前綴分版（如 `android-v1.5.9`）。
 - 空間版 space-2026.12.21.20（2026-12-21）：雲端翻譯前端修復（成功通知不再誤報錯誤、引擎競態、cloud 快取、佇列背壓、繁體把關、最近一次雲端呼叫診斷）、放大翻面、一鍵本地模型自我測試、YouTube/Bilibili 影片留言讀取＋翻譯、登入入口盤點、Bilibili QR 掃碼登入（憑證只存瀏覽器、伺服器不持久化）。真機待使用者確認。
 
 - 本輪四件修復六版已發（2026-12-21）：空間 space-2026.12.21.21、Android v1.6.24 prerelease（debug 簽章、arm64-v8a 29,858,381 bytes，解除安裝重裝、設定／模型重置）、Windows v1.6.18（ZIP 703,765 bytes）、插件 v0.7.7（ZIP／XPI 各 155,611 bytes，XPI 未簽章）、iOS v0.4.6 unsigned（IPA 874,569 bytes）、macOS v0.1.7 未公證（DMG 2,019,228 bytes）。1) 我方疊加按鈕移出播放器四角：全螢幕／翻面／字幕開關集中播放器下方控制列或側邊中段，齒輪／CC／標題不再被壓；2) 直播聊天可捲動看歷史，捲離底部不強制跳底＋「回到底部」新訊息提示、回底部恢復跟隨，重播相容；3) 新增播放設定面板：速度／音量／靜音依能力、翻譯字幕開關、官方 CC 引導、畫質白話（自動畫質依網速降檔／齒輪手動選／程式鎖定 API 已棄用／穩定高畫質開官方 App，目前畫質讀得到才顯示）；4) 介面減雜：首屏播放器＋字幕＋主要控制、引擎一行摘要、聊天統計收合，功能不刪只收合。已修待真機複測：Android 截圖情境、空間／Windows／插件真機；iOS／macOS 無真機、僅 CI。
+
+- 本輪更新檢查＋下載（2026-12-22）：Android v1.6.25 prerelease（debug 簽章、arm64-v8a 29,991,855 bytes，四 ABI，https://github.com/JovianPulse/AITranslator/releases/tag/android-v1.6.25 ）＋Windows v1.6.19 prerelease（ZIP 717,780 bytes，https://github.com/JovianPulse/AITranslator/releases/tag/windows-v1.6.19 ）已實作待真機複測（判定／頻道／下載細節見功能總覽）；其餘四版維持空間 space-2026.12.21.21、插件 v0.7.7、iOS v0.4.6、macOS v0.1.7，未做更新檢查（空間自動最新不需，插件／macOS／iOS 待補提示＋手動安裝）。
