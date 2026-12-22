@@ -349,7 +349,9 @@ public class MainActivity extends Activity {
     // v1.6.25 更新檢查＋下載（GitHub Releases，免帳號免金鑰）
     private TextView updateInfo;
     private Button updateCheckBtn, updateInstallBtn;
+    private Spinner updateChannelSpinner;
     private volatile boolean updateChecking = false;
+    private volatile boolean updateRecheckPending = false;
     private volatile boolean updateDownloading = false;
     private volatile boolean updateDownloadCancel = false;
     private Button[] featureBtns;
@@ -2861,6 +2863,11 @@ public class MainActivity extends Activity {
         } catch (Exception e) { return ""; }
     }
 
+    private boolean updateChannelIsFormal() {
+        return "release".equals(prefs.getString("updateChannel",
+                "prerelease"));
+    }
+
     private String updateLastSuccessText() {
         long t = prefs.getLong("updateLastSuccessMs", 0);
         if (t <= 0) return "尚無成功檢查紀錄";
@@ -2872,6 +2879,11 @@ public class MainActivity extends Activity {
         if (updateInfo == null) return;
         StringBuilder sb = new StringBuilder();
         sb.append("目前版本：v").append(currentVersionName());
+        sb.append("\n更新頻道：").append(updateChannelIsFormal()
+                ? "正式版（只認正式 Release）"
+                : "測試版（正式版＋測試版都認，取最高）");
+        sb.append("\n目前發布的全部是測試版；選正式版會查不到新版，"
+                + "直到有正式版發布為止。");
         sb.append("\n上次成功檢查：").append(updateLastSuccessText());
         String pending = prefs.getString("updatePendingApkName", "");
         if (!pending.isEmpty())
@@ -2888,7 +2900,8 @@ public class MainActivity extends Activity {
 
     private void checkForUpdates(boolean manual) {
         if (updateChecking) {
-            if (manual) toast("更新檢查進行中，請稍候");
+            // 切換頻道時若正在查，排隊在本次完成後立即重查新頻道
+            if (manual) updateRecheckPending = true;
             return;
         }
         updateChecking = true;
@@ -2900,6 +2913,8 @@ public class MainActivity extends Activity {
             String unknownReason = null;
             UpdateCore.ReleaseInfo latest = null;
             boolean success = false;
+            boolean noFormal = false;
+            final boolean formalChannel = updateChannelIsFormal();
             HttpURLConnection c = null;
             try {
                 c = (HttpURLConnection) new URL(UpdateCore.RELEASES_URL)
@@ -2911,7 +2926,12 @@ public class MainActivity extends Activity {
                 c.setRequestProperty("User-Agent",
                         "AITranslator-Android/" + currentVersionName());
                 String etag = prefs.getString("updateEtag", "");
-                if (!etag.isEmpty())
+                // 快取的最新版是依當時頻道判定的；頻道不同不能用 304
+                // 快取，改送完整查詢重新判定
+                boolean cacheChannelMatches = (formalChannel ? "release"
+                        : "prerelease").equals(prefs.getString(
+                        "updateCachedChannel", ""));
+                if (!etag.isEmpty() && cacheChannelMatches)
                     c.setRequestProperty("If-None-Match", etag);
                 int code = c.getResponseCode();
                 if (code == 304) {
@@ -2929,7 +2949,7 @@ public class MainActivity extends Activity {
                                     StandardCharsets.UTF_8));
                     }
                     latest = UpdateCore.pickLatestAndroid(
-                            new JSONArray(body.toString()));
+                            new JSONArray(body.toString()), !formalChannel);
                     if (latest != null) {
                         success = true;
                         String newEtag = c.getHeaderField("ETag");
@@ -2938,7 +2958,18 @@ public class MainActivity extends Activity {
                                         newEtag == null ? "" : newEtag)
                                 .putString("updateCachedLatest",
                                         UpdateCore.releaseToJson(latest))
+                                .putString("updateCachedChannel",
+                                        formalChannel ? "release"
+                                                : "prerelease")
                                 .apply();
+                    } else if (formalChannel) {
+                        // 查得到列表、但沒有正式版：這是確定結果，
+                        // 不是暫時查不到，也不是已是最新
+                        noFormal = true;
+                        success = true;
+                        prefs.edit().remove("updateEtag")
+                                .remove("updateCachedLatest")
+                                .remove("updateCachedChannel").apply();
                     } else unknownReason = "列表中沒有 Android 版";
                 } else if (UpdateCore.isRateLimited(code)) {
                     unknownReason = "GitHub 查詢配額暫時用完（HTTP " + code + "）";
@@ -2951,6 +2982,10 @@ public class MainActivity extends Activity {
                 if (c != null) c.disconnect();
             }
             updateChecking = false;
+            if (updateRecheckPending) {
+                updateRecheckPending = false;
+                ui.post(() -> checkForUpdates(true));
+            }
             if (success) {
                 prefs.edit().putLong("updateLastSuccessMs",
                         System.currentTimeMillis()).apply();
@@ -2958,9 +2993,18 @@ public class MainActivity extends Activity {
             final UpdateCore.ReleaseInfo found = latest;
             final String reason = unknownReason;
             final boolean ok = success;
+            final boolean noFormalFound = noFormal;
             ui.post(() -> {
                 if (updateCheckBtn != null) updateCheckBtn.setEnabled(true);
                 if (isFinishing() || isDestroyed()) return;
+                if (noFormalFound) {
+                    String msg = "正式版頻道：目前沒有正式版可更新"
+                            + "（發布的全部是測試版），選正式版會查不到新版，"
+                            + "直到有正式版發布為止。想收到新版請切回測試版頻道。";
+                    refreshUpdateInfo(msg);
+                    if (manual) toast(msg);
+                    return;
+                }
                 if (!ok || found == null) {
                     String msg = "暫時查不到，稍後再試"
                             + (reason == null ? "" : "（" + reason + "）")
@@ -2976,7 +3020,8 @@ public class MainActivity extends Activity {
                     refreshUpdateInfo("有新版 v" + found.version + " 可下載。");
                     showUpdateDialog(found);
                 } else if (d == UpdateCore.Decision.UP_TO_DATE) {
-                    refreshUpdateInfo("已是最新版（GitHub 上 Android 最新為 v"
+                    refreshUpdateInfo("已是最新版（" + (formalChannel
+                            ? "正式版" : "測試版") + "頻道最新為 v"
                             + found.version + "）。");
                     if (manual) toast("已是最新版 v" + currentVersionName());
                 } else {
@@ -2996,7 +3041,9 @@ public class MainActivity extends Activity {
                 ? Build.SUPPORTED_ABIS[0] : "未知";
         StringBuilder msg = new StringBuilder();
         msg.append("目前 v").append(currentVersionName())
-                .append(" → 新版 v").append(latest.version).append("\n\n");
+                .append(" → 新版 v").append(latest.version)
+                .append(latest.prerelease ? "（測試版）" : "（正式版）")
+                .append("\n\n");
         String summary = UpdateCore.summarize(latest.body, 700);
         if (!summary.isEmpty()) msg.append(summary).append("\n\n");
         if (asset != null) {
@@ -3840,6 +3887,29 @@ public class MainActivity extends Activity {
         sharedSection.addView(label("版本與更新"));
         updateInfo = infoText(); updateInfo.setTextColor(C_TEXT);
         sharedSection.addView(updateInfo);
+        // 更新頻道：預設測試版（目前全是測試版）；選正式版只認
+        // prerelease=false，查不到新版直到有正式版發布。切換立即重查。
+        sharedSection.addView(label("更新頻道"));
+        updateChannelSpinner = spinner(new String[]{
+                "測試版（prerelease，預設）", "正式版（Release）"});
+        updateChannelSpinner.setSelection(
+                "release".equals(prefs.getString("updateChannel",
+                        "prerelease")) ? 1 : 0);
+        updateChannelSpinner.setOnItemSelectedListener(
+                new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> p, View v,
+                                                 int pos, long id) {
+                if (!uiReady) return;
+                String ch = pos == 1 ? "release" : "prerelease";
+                if (ch.equals(prefs.getString("updateChannel",
+                        "prerelease"))) return;
+                prefs.edit().putString("updateChannel", ch).apply();
+                refreshUpdateInfo("");
+                checkForUpdates(true);
+            }
+            @Override public void onNothingSelected(AdapterView<?> p) {}
+        });
+        sharedSection.addView(updateChannelSpinner);
         LinearLayout updateBtnRow = new LinearLayout(this);
         updateCheckBtn = btn("檢查更新");
         updateCheckBtn.setOnClickListener(v -> checkForUpdates(true));
