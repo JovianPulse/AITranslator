@@ -50,7 +50,7 @@ import UIKit
 // （v0.4.6，與 macOS 鏡像）；設定頁頂部與關於區都顯示。
 var appVersionText: String {
     let version = Bundle.main.infoDictionary?[
-        "CFBundleShortVersionString"] as? String ?? "0.4.6"
+        "CFBundleShortVersionString"] as? String ?? "0.4.7"
     let build = Bundle.main.infoDictionary?[
         "CFBundleVersion"] as? String ?? ""
     return "愛翻譯（AI 翻譯）iOS v\(version)"
@@ -941,7 +941,7 @@ struct VideoView: View {
     @State private var searchKeyword: String = ""
     @State private var searchResults: [SearchResultItem] = []
     @State private var searchStatus: String =
-        "免金鑰搜尋：輸入關鍵字按搜尋，點結果直接播放並連聊天。只看直播預設開。"
+        "免金鑰搜尋：點結果直接播放並連聊天。"
     @State private var searchContinuation: String?
     @State private var searchState: (key: String, version: String,
                                      usingDataApi: Bool) =
@@ -1058,8 +1058,8 @@ struct VideoView: View {
                 }
                 DisclosureGroup("播放與字幕說明") {
                     VStack(alignment: .leading, spacing: 6) {
-                        BoundaryNote(text: PipelineCopy.twoStepNote(settings.backendType) + PipelineCopy.textOnlyPathsNote + "影片沒有官方字幕時，雲端翻譯無法辨識語音：下一步是用系統音訊字幕（ReplayKit 骨架擷取播放聲音 → ① Apple Speech 辨識 → ② 翻譯；需簽章真機、未驗證），或改看官方字幕／聊天翻譯。")
-                        BoundaryNote(text: "影片字幕來源：系統音訊（ReplayKit，需簽章真 iPhone，未驗證）、播放器內官方字幕（CC）、Bilibili 官方字幕軌（匿名可取得時）、聊天翻譯、麥克風語音翻譯，或 Windows 本地版。下方控制列「字幕：開/關」控制 App 翻譯字幕疊加與系統音訊譯文，隱藏時聊天不受影響；官方字幕 App 無法代切，請在播放器內按 CC。會員限定／私人聊天讀不到，不繞 DRM、會員、付費或地區限制。WKWebView 系統全螢幕由 iOS 接管、無法疊加翻譯字幕，請用 App 內全螢幕。")
+                        BoundaryNote(text: PipelineCopy.twoStepNote(settings.backendType) + PipelineCopy.textOnlyPathsNote + "無官方字幕時請用系統音訊字幕（需簽章真機、未驗證）或聊天翻譯。")
+                        BoundaryNote(text: "字幕來源：系統音訊（ReplayKit，需簽章真機）、官方 CC、Bilibili 字幕軌、聊天／麥克風翻譯或 Windows 本地版。官方字幕請在播放器內按 CC；系統全螢幕無法疊加字幕，請用 App 內全螢幕。不繞 DRM／會員／付費／地區限制。")
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -1159,7 +1159,7 @@ struct VideoView: View {
                 playerArea
                 playerControls
                 engineRow
-                BoundaryNote(text: "橫向 App 內畫面可切字幕開關；聊天疊加在播放器左側、僅最近 8 則，捲動聊天請用右側面板。按播放器全螢幕（WKWebView 系統全螢幕）由 iOS 接管，App 無法疊加或切換，請退出全螢幕再切。")
+                BoundaryNote(text: "聊天疊加在左側（最近 8 則），捲動請用右側面板；系統全螢幕無法疊加，請退出後再切字幕開關。")
             }
             .frame(width: geo.size.width * 0.58)
             VStack(spacing: 6) {
@@ -1264,7 +1264,7 @@ struct VideoView: View {
                     .aspectRatio(16.0 / 9.0, contentMode: .fit)
                     .background(Color.black)
             } else {
-                BoundaryNote(text: "貼上公開直播／影片連結後按「載入」，或用下方搜尋：YouTube／Twitch 以官方嵌入播放器播放並自動連公開聊天室翻譯；Bilibili（BV／av／b23 短連結／多 P／番劇 ep・ss／直播房間，分享文字也可）以官方外鏈播放器播放、彈幕可開關、官方字幕軌匿名可取得時翻譯同步。免登入、免金鑰。")
+                BoundaryNote(text: "貼直播／影片連結按「載入」，或下方搜尋；皆官方播放器並自動連聊天／彈幕翻譯，免登入、免金鑰。")
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .frame(minHeight: 120)
             }
@@ -1404,7 +1404,7 @@ struct VideoView: View {
                            isOn: $settings.subtitleVisible)
                     Toggle("聊天疊加（播放器左側）",
                            isOn: $settings.overlayEnabled)
-                    BoundaryNote(text: "官方字幕（CC）App 無法代切：請點播放器畫面，在播放器自己的控制列按 CC 開關；Bilibili 官方字幕軌在影片頁下方區塊選軌。")
+                    BoundaryNote(text: "官方字幕請在播放器控制列按 CC；Bilibili 字幕軌在影片頁下方選軌。")
                     if let url = officialPlaybackURL {
                         Button("開啟官方頁面（調 CC／畫質）") {
                             UIApplication.shared.open(url)
@@ -1456,7 +1456,7 @@ struct VideoView: View {
                             BoundaryNote(text: playbackPanelStatus)
                         }
                     } else if embed != nil {
-                        BoundaryNote(text: "目前平台（Twitch／Bilibili）嵌入播放器不支援 App 程式控制速度／音量，請點播放器畫面用它自己的控制列調整；App 不假裝能調。")
+                        BoundaryNote(text: "Twitch／Bilibili 不支援 App 控制速度／音量，請用播放器自己的控制列。")
                     } else {
                         BoundaryNote(text: "先載入影片／直播，速度與音量控制才會依平台顯示。")
                     }
@@ -1468,7 +1468,7 @@ struct VideoView: View {
                         Text("目前畫質：嵌入播放器未回報，無法顯示（不假造）。")
                             .foregroundColor(.secondary)
                     }
-                    BoundaryNote(text: "播放到一半畫質突然變差，多半是自動畫質依即時網速降檔（網路變慢先降畫質保播放不中斷），不是影片壞掉。可點播放器畫面的齒輪手動選較高畫質，但嵌入播放器的選項有限；程式無法強制鎖定畫質（指定畫質 API 已棄用）。要穩定高畫質，請開官方 App／官方頁面觀看，並確認網路速度。")
+                    BoundaryNote(text: "畫質變差多半是自動畫質依網速降檔。可點播放器齒輪手動選高畫質，但程式無法鎖定畫質；要穩定高畫質請開官方 App 並確認網路。")
                     if let url = officialPlaybackURL {
                         Button("開啟官方頁面調畫質") {
                             UIApplication.shared.open(url)
@@ -1491,7 +1491,7 @@ struct VideoView: View {
                                 requestOrientation(landscape: true)
                             }
                         }
-                        BoundaryNote(text: "App 內全螢幕保留翻譯字幕與聊天疊加（左側、僅最近 8 則，捲動聊天請退出全螢幕）；播放器自己的系統全螢幕由 iOS 接管，App 無法疊加。")
+                        BoundaryNote(text: "App 內全螢幕保留字幕與聊天疊加（最近 8 則）；系統全螢幕由 iOS 接管、無法疊加。")
                     } else {
                         BoundaryNote(text: "載入影片後這裡會有全螢幕與翻面入口。")
                     }
@@ -1627,7 +1627,7 @@ struct VideoView: View {
             Toggle("雙軌精修（Index 精修軌）",
                    isOn: $settings.refineEnabled)
                 .font(.caption)
-            BoundaryNote(text: "雙軌精修：快速軌即時顯示，Index-Translate 精修軌批次依前後文／角色名／術語表回來後只替換對應句；只有已啟用 Index 範本才送出，限流／逾時自動降載保留快速譯文。聊天／彈幕同樣適用。")
+            BoundaryNote(text: "快速軌即時顯示；啟用 Index 範本時精修軌批次替換對應句，限流／逾時保留快速譯文。")
             if biliSubs.cueCount > 0 {
                 HStack(spacing: 8) {
                     Button(biliSubs.clockStarted
@@ -1673,7 +1673,7 @@ struct VideoView: View {
                         .frame(minHeight: 44)
                     }
                 }
-                BoundaryNote(text: "同步方式：官方外鏈播放器不回報可靠播放進度（查證無 postMessage 進度協定），所以用可校正計時——按播放器播放的同時按「開始同步」，快慢了用 ±1／±5 秒校正，暫停影片時按「暫停計時」。譯文疊加在播放器底部（「字幕：開/關」控制）；WKWebView 系統全螢幕由 iOS 接管、無法疊加，請用橫向 App 內畫面。")
+                BoundaryNote(text: "同步：播放器不回報進度，按播放同時按「開始同步」，用 ±1／±5 秒校正，暫停時按「暫停計時」。系統全螢幕無法疊加譯文，請用 App 內畫面。")
             }
             BoundaryNote(text: BilibiliCore.loginBoundaryNote)
         }
@@ -2062,7 +2062,7 @@ struct VideoView: View {
                            ? "Bilibili 已登入：帳號／登出"
                            : "B站 QR 掃碼登入") {
                         showBiliQrLogin = true
-                        searchStatus = "開啟 B站 QR 掃碼登入（搜尋免登入可用；登入用於官方字幕軌與留言／彈幕發言）。"
+                        searchStatus = "開啟 B站 QR 登入（用於官方字幕軌與發言；搜尋免登入）。"
                     }
                     .buttonStyle(.bordered)
                     .frame(maxWidth: .infinity, minHeight: 44)
@@ -2102,7 +2102,7 @@ struct VideoView: View {
                         .frame(maxWidth: .infinity)
                         .disabled(searching)
                 }
-                BoundaryNote(text: "YouTube 免金鑰自寫 Innertube 解析。Twitch 兩層：未登入走免金鑰公開目錄（非全站搜尋）；官方登入後走 Helix 完整搜尋。Bilibili 免登入自寫 WBI 簽名搜尋影片／直播／番劇（排序僅影片支援播放／最新，直播／番劇用預設；結果快取 5 分鐘、請求限流）；被風控（412）時如實顯示並可用「開平台搜尋」備援，不假造結果。官方 API 金鑰備援在「設定」選填。")
+                BoundaryNote(text: "YouTube／Bilibili 免金鑰搜尋；Twitch 未登入為公開目錄（非全站），登入後完整搜尋。被風控（412）會明示，可用「開平台搜尋」備援。")
             }
         }
         .padding(10)
@@ -2378,7 +2378,7 @@ struct VideoView: View {
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .disabled(comments.loading)
             }
-            BoundaryNote(text: "留言只讀公開內容（YouTube 自寫最小 Innertube、Bilibili 公開評論介面），不讀 Cookie、不登入；留言關閉／無留言如實明示。翻譯走目前引擎批次快取去重，繁中不重翻、簡體本地轉繁，無後端只顯示原文。")
+            BoundaryNote(text: "留言只讀公開內容，不讀 Cookie、不登入；無留言會明示。無翻譯後端只顯示原文。")
         }
         .padding(10)
         .background(Color.secondary.opacity(0.06))
@@ -2633,13 +2633,13 @@ struct VideoView: View {
         case .none:
             return "此影片沒有聊天室（原因與下一步見上方狀態列）。播放與官方字幕不受影響；想看聊天翻譯，貼進行中的直播或已結束直播存檔連結。"
         case .replay:
-            return "聊天重播載入中…若一直空白，按「重新連線」；也可切「全部載入瀏覽」先看已載入訊息。"
+            return "聊天重播載入中…一直空白請按「重新連線」。"
         case .live, .twitch:
             return "已連線，等待聊天訊息（暫無新訊息或聊天室很安靜；持續接收中）。"
         case .bilibili:
-            return "Bilibili 彈幕在上方官方播放器內顯示（彈幕開關在播放器下方）；App 不另連聊天室、不實作彈幕發送（需登入）。翻譯字幕見播放器下方 Bilibili 區塊與系統音訊字幕。"
+            return "彈幕在官方播放器內顯示（開關在播放器下方）；App 不另連聊天室、不能代發彈幕。"
         case .unknown:
-            return "尚未連線：貼直播連結按「載入」，或用上方搜尋找直播，聊天會自動連上翻譯。"
+            return "尚未連線：貼直播連結載入或搜尋，聊天會自動連上。"
         }
     }
 
@@ -2772,7 +2772,7 @@ struct VideoView: View {
                         if biliAuth.isLoggedIn {
                             biliSendPreview = true
                         } else {
-                            composeStatus = "尚未 B站 QR 掃碼登入：先掃碼登入才能在 App 內送出，或複製草稿到官方頁面。"
+                            composeStatus = "尚未 B站登入：掃碼登入後才能在 App 內送出，或複製草稿到官方頁面。"
                             showBiliQrLogin = true
                         }
                     }
@@ -2794,7 +2794,7 @@ struct VideoView: View {
                     Text(composeStatus).font(.footnote)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                BoundaryNote(text: "發言邊界：Bilibili 留言／彈幕發送需 B站 QR 掃碼登入（passport 非官方文件端點），送出前一定預覽確認、不自動送出；不要求貼 SESSDATA、不讀播放器 Cookie。未登入可複製草稿到官方頁面。語氣提示在 Index 範本保證套用，其他後端為一般翻譯。")
+                BoundaryNote(text: "Bilibili 發言需 QR 掃碼登入，送出前預覽確認、不自動送出；未登入可複製草稿到官方頁面。")
                 HStack(spacing: 8) {
                     Button(biliAuth.isLoggedIn
                            ? "Bilibili 已登入：帳號／登出"
@@ -2910,18 +2910,18 @@ struct VideoView: View {
                     Text(composeStatus).font(.footnote)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                BoundaryNote(text: "發言有三條路：①免登入複製貼上（上方「複製譯文／複製並開啟官方 App」，不用設定，未設定時這是主要方式）②自建 Client ID 登入直接發言（進階，逐步引導，App 不內建共用 ID）③在官方 App／瀏覽器插件頁面直接發言。讀聊天不用登入。")
+                BoundaryNote(text: "發言三條路：①免登入複製貼上（預設）②自建 Client ID 登入直接發言（進階引導）③官方 App／插件頁面發言。讀聊天不用登入。")
             }
         }
     }
 
     private var composeHint: String {
         guard let platform = sendPlatform else {
-            return "發言：貼上 YouTube／Twitch 直播連結後，免登入複製貼上即可發言；登入直接發言是進階選項（讀聊天不用設定）。"
+            return "發言：貼直播連結後免登入複製貼上即可；直接發言需進階登入設定。"
         }
         let appName = platform == "google" ? "YouTube" : "Twitch"
         if !auth.isConfigured(platform) {
-            return "發言（免登入）：輸入中文→按「複製並開啟官方 App」→在 \(appName) App 聊天室貼上送出，不用設定。想在 App 內直接送出，再做進階登入設定（免費，約 \(platform == "google" ? "5～10" : "3") 分鐘）。"
+            return "發言（免登入）：輸入中文→「複製並開啟官方 App」→在 \(appName) 聊天室貼上送出。App 內直接送出需進階登入設定（免費，約 \(platform == "google" ? "5～10" : "3") 分鐘）。"
         }
         if !auth.isLoggedIn(platform) {
             return "發言：\(appName) 已設定，尚未登入。按下方登入後即可發言；免登入複製貼上也可用。"
@@ -3177,7 +3177,7 @@ struct VideoView: View {
             loadedYtId = nil
             loadedTwitchChannel = nil
             comments.setSource(.none)
-            errorText = "看不懂這個連結：目前支援 YouTube（watch／live／shorts／youtu.be，含分享格式）、Twitch 頻道，以及 Bilibili（BV／av／b23 短連結／多 P／番劇 ep・ss／直播房間，含分享文字）。"
+            errorText = "看不懂這個連結：支援 YouTube、Twitch 頻道與 Bilibili（BV／直播／番劇等，含分享文字）。"
         }
     }
 
@@ -3741,9 +3741,9 @@ struct TextImageView: View {
                             translateImage()
                         }
                         .disabled(pickedImageData == nil || busy)
-                        BoundaryNote(text: "用途：OCR／圖文視覺翻譯同步套用 Index-Translate 範本，圖片會送到 Bilibili 伺服器（額度／限流／可用性無保證）；失敗自動退回本機 Apple Vision OCR＋文字翻譯。不改語音辨識（STT）。")
+                        BoundaryNote(text: "圖片會送 Bilibili 翻譯（可用性無保證），失敗退回本機 OCR＋文字翻譯；不改語音辨識。")
                     }
-                    BoundaryNote(text: "原型用相簿選圖做 OCR，不做 ReplayKit 螢幕擷取；即時畫面翻譯請用 Windows 本地版。")
+                    BoundaryNote(text: "相簿選圖 OCR；即時畫面翻譯請用 Windows 本地版。")
                 }
                 if !translated.isEmpty {
                     Section("譯文（\(languageName(settings.targetLang))）") {
@@ -3941,7 +3941,7 @@ struct SettingsView: View {
                         Text("自我測試判定：\(verdict.label)")
                             .font(.subheadline).bold()
                     }
-                    BoundaryNote(text: "自我測試用系統語音合成日文／中文已知答案句（不內建音檔、不需麥克風、不錄音），走 Apple Speech 辨識後再用目前翻譯引擎翻繁中；未就緒／未授權會明示引導，翻譯未設定只判定辨識、不算失敗。")
+                    BoundaryNote(text: "自我測試：合成已知答案句走辨識＋翻譯判定（不錄音）；翻譯未設定只判定辨識、不算失敗。")
                     BoundaryNote(text: PipelineCopy.ocrNote)
                     BoundaryNote(text: PipelineCopy.textOnlyPathsNote)
                 }
@@ -3961,7 +3961,7 @@ struct SettingsView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(BilibiliCore.indexTranslateTemplateName)
                             .font(.headline)
-                        Text("免申請、免金鑰、不需下載模型；要翻譯的文字／圖片會送到 Bilibili 伺服器，請勿送敏感內容。非 SLA，可能限流／變慢／下線（412 白話退回）；失敗自動退回既有後端。不是預設，需你主動啟用；不改 ① 語音辨識。")
+                        Text("免金鑰、不需下載模型；文字／圖片會送 Bilibili，請勿送敏感內容。非預設，需主動啟用；失敗退回既有後端。")
                             .font(.footnote).foregroundColor(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                         HStack(spacing: 8) {
@@ -3997,7 +3997,7 @@ struct SettingsView: View {
                         }
                         if settings.backendType == .indexTranslate {
                             BoundaryNote(text: BilibiliCore.indexTranslateNote)
-                            BoundaryNote(text: "退回用的既有後端就是下方進階設定裡的 OpenAI 相容端點／模型或 Windows 本地版位址（有填才退回，啟用不會覆寫它們）。")
+                            BoundaryNote(text: "退回後端即下方進階設定的端點／本地版位址（有填才退回，不會被覆寫）。")
                         }
                     }
                     .padding(10)
@@ -4064,7 +4064,7 @@ struct SettingsView: View {
                                 }
                             }
                         }
-                        BoundaryNote(text: "雲端翻譯只翻文字、不需下載模型；雲端服務會收到要翻譯的文字，可能依用量收費。Windows 本地版需電腦以 --lan 啟動、手機與電腦同一個 Wi-Fi。")
+                        BoundaryNote(text: "雲端翻譯只翻文字、不需下載模型，可能依用量收費；Windows 本地版需電腦 --lan 啟動且同一 Wi-Fi。")
                     }
                     // 連線分項測試：文字／模型清單／圖文分開測，
                     // 非 Index 後端也測；未設定明示不誤判。
@@ -4097,7 +4097,7 @@ struct SettingsView: View {
                                    alignment: .leading)
                     }
                     BoundaryNote(text: settings.backendDescription)
-                    BoundaryNote(text: "iOS 版不能直接連 Muse：Muse 沒有給 App 用的公開 API，翻譯必須用上面的後端。")
+                    BoundaryNote(text: "iOS 版不能直接連 Muse，翻譯請用上方後端。")
                 }
                 Section("語言與聊天翻譯") {
                     LanguagePicker(title: "目標語言", code: $settings.targetLang)
@@ -4124,10 +4124,10 @@ struct SettingsView: View {
                                 }))
                         }
                     }
-                    BoundaryNote(text: "推薦預設：已是目標語言只顯示原文、其他語系才翻（簡體自動轉繁體）；純表情／連結／數字／刷屏不送翻譯並合併 ×N；熱門台抽樣並顯示丟棄數；Super Chat／會員／置頂／版主優先永遠翻譯。")
+                    BoundaryNote(text: "預設：已是目標語言只顯示原文；純表情／連結／刷屏不翻並合併計數；Super Chat／會員／置頂優先翻譯。")
                 }
                 Section("發言三條路與登入") {
-                    BoundaryNote(text: "發言有三條路：①免登入複製貼上（影片頁發言框「複製譯文／複製並開啟官方 App」，不用設定，未設定時這是主要方式）②自建 Client ID 登入直接發言（進階，逐步引導，App 不內建共用 ID，token 存 Keychain）③在官方 App／瀏覽器插件頁面直接發言。讀聊天不用登入。")
+                    BoundaryNote(text: "發言三條路：①免登入複製貼上（預設）②自建 Client ID 登入直接發言（進階引導，token 存 Keychain）③官方 App／插件頁面發言。讀聊天不用登入。")
                     // 登入入口盤點（v0.4.5）：狀態＋登入／登出／
                     // 測試都在這裡；未設定按登入開引導並白話說明，
                     // 不留死按鈕。
@@ -4179,7 +4179,7 @@ struct SettingsView: View {
                         Text(loginStatus).font(.footnote)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    BoundaryNote(text: "Bilibili 登入：QR 掃碼登入（passport 非官方文件端點，隨時可能失效）。session 只存 Keychain、只送 bilibili.com；不要求貼 SESSDATA。搜尋與公開留言免登入。")
+                    BoundaryNote(text: "B站 QR 掃碼登入（非官方端點，可能失效）；session 只存 Keychain。搜尋與公開留言免登入。")
                     Button(biliAuth.isLoggedIn
                            ? "Bilibili 已登入：帳號／登出"
                            : "B站 QR 掃碼登入") {
@@ -4192,15 +4192,15 @@ struct SettingsView: View {
                 Section("搜尋進階設定（官方 API 金鑰備援）") {
                     SecureField("YouTube Data API 金鑰（\(maskedSecret(settings.ytApiKey))）",
                                 text: $settings.ytApiKey)
-                    BoundaryNote(text: "免金鑰搜尋失效時的備援（選填）：填了會在免金鑰失敗時自動改用官方 Data API 搜尋。金鑰只存 Keychain、遮罩顯示。Twitch 搜尋備援走登入後的官方 Helix（見發言設定）。")
+                    BoundaryNote(text: "選填備援：免金鑰搜尋失敗時改用官方 Data API；金鑰只存 Keychain。Twitch 完整搜尋需登入。")
                 }
                 Section("聊天顯示與疊加") {
                     Toggle("翻譯字幕顯示（字幕：開/關）",
                            isOn: $settings.subtitleVisible)
-                    BoundaryNote(text: "與影片頁下方控制列及「播放設定」面板的「字幕：開/關」同步，偏好記住；隱藏只藏 App 翻譯字幕疊加，聊天不受影響。官方字幕在播放器內 CC 控制，App 無法代切；WKWebView 系統全螢幕無法疊加或切換，請用 App 內全螢幕。")
+                    BoundaryNote(text: "「字幕：開/關」三處同步並記住偏好；隱藏不影響聊天。官方字幕請在播放器內按 CC；系統全螢幕無法疊加，請用 App 內全螢幕。")
                     Toggle("聊天疊加（半透明，不擋播放器控制）",
                            isOn: $settings.overlayEnabled)
-                    BoundaryNote(text: "聊天疊加在播放器左側垂直置中（僅最近 8 則、不擋觸控），透明度與字體在影片頁聊天面板「疊加」選單調整；捲動聊天請用聊天面板（全螢幕時先退出）。WKWebView 系統全螢幕（播放器全螢幕按鈕）由 iOS 接管畫面，App 無法在上面疊加介面；要看疊加請用 App 內全螢幕，不要按播放器全螢幕。")
+                    BoundaryNote(text: "聊天疊加在播放器左側（最近 8 則、不擋觸控），透明度／字體在聊天面板「疊加」選單調整；系統全螢幕無法疊加，請用 App 內全螢幕。")
                 }
                 Section("Bilibili") {
                     // QR 掃碼登入入口（v0.4.5）：按下即時回饋，
@@ -4241,14 +4241,14 @@ struct SettingsView: View {
                            isOn: $settings.biliDanmaku)
                     Toggle("雙軌精修字幕／聊天（Index 精修軌）",
                            isOn: $settings.refineEnabled)
-                    BoundaryNote(text: "快速軌既有引擎即時顯示；精修軌只有已啟用 Index 範本才送出，批次依前後文／角色名／術語表精修並只替換對應句，原文與快速譯文保留可查；限流／逾時自動降載。適用 YouTube／Twitch 聊天與 Bilibili 字幕／彈幕。")
-                    BoundaryNote(text: "貼 BV／av／b23 短連結／多 P／番劇 ep・ss／直播房間連結（含分享文字）以官方外鏈播放器播放；搜尋影片／直播／番劇免登入（WBI 簽名，412 明示＋搜尋頁備援）。官方 CC／AI 字幕軌匿名可取得時翻譯同步（可校正計時），需登入時明示並改用系統音訊字幕。")
+                    BoundaryNote(text: "精修軌僅在啟用 Index 範本時送出，依前後文精修後只替換對應句；限流／逾時自動降載。")
+                    BoundaryNote(text: "貼 Bilibili 連結以官方播放器播放；搜尋免登入，官方字幕軌取得時翻譯同步，需登入時改用系統音訊字幕。")
                     BoundaryNote(text: BilibiliCore.loginBoundaryNote)
                 }
                 Section("邊界與版本") {
-                    BoundaryNote(text: appVersionText + "（v0.4.6：播放器整理——移除左上重複「字幕：開/關」疊加鈕（下方控制列／播放設定／設定頁同步）、聊天疊加改左側垂直置中不擋觸控、聊天捲動門檻降低且捲回底部自動恢復跟隨、全螢幕明示僅最近 8 則；新增「播放設定」面板（YouTube 速度／音量／靜音指令、Twitch／Bilibili 明示不支援程式控制、我方字幕與聊天疊加開關、官方 CC 引導、畫質自動依網速降檔白話說明與官方頁面入口、讀不到目前畫質不假造、全螢幕／翻面集中）；首屏減雜（系統音訊與長說明收合、聊天統計一行、顯示控制進選單）。沿用 v0.4.5：雲端翻譯設定一致性修正（B站 AI 翻譯卡片常駐啟用／停用＋讀回驗證、瀏覽器身分標頭與 412 白話退回、全中文 prompt＋簡體／粵語把關、供應商範本／模型清單／連線分項測試、影片頁引擎切換、版號讀 bundle）、一鍵本地模型自我測試、全螢幕翻面、影片留言讀取＋翻譯（YouTube／Bilibili）、登入入口全面盤點（未設定開引導、登入／登出／測試可見回饋、B站登入未實作明示＋官方開啟）。沿用 v0.4.4 問題盤點修正：App 內全螢幕保留翻譯字幕／聊天疊加、旋轉與展開不重載播放器、Bilibili 登入導向攔截＋登入提示卡、翻譯延遲診斷、舊譯文不覆蓋新句。沿用 v0.4.3 修正 Bilibili 播放錯誤與幻覺字幕：播放前以公開 view API 查狀態，已刪除／編號錯誤／地區／登入限制白話明示＋下一步＋「在 Bilibili 開啟」備援，不載官方錯誤頁；嵌入帶 aid＋bvid＋該分 P cid＋page；無聲／音量過低不送辨識、低信心重複幻覺丟棄。沿用 v0.4.2 修正雲端翻譯下載提示：分清 ① 語音轉文字（Apple Speech，系統語音辨識資產不是翻譯模型）與 ② 文字翻譯（雲端翻譯不需下載模型）；Vision OCR 免下載；官方字幕／聊天／彈幕／搜尋／純文字不被辨識提示擋住。沿用 v0.4.1 雙軌精修／搜尋翻譯／彈幕草稿、v0.4.0 Bilibili／Index-Translate 範本（新增 Bilibili 影片／直播／番劇搜尋與官方播放器、彈幕開關、官方字幕軌翻譯同步、可選 Index-Translate 免費公開翻譯範本（非預設）。沿用 v0.3.0 ReplayKit 系統音訊骨架（真機廣播需簽章＋iPhone，未驗證）、v0.2.2 Twitch 搜尋兩層、v0.2.1 字幕開關／頁面順序、v0.2.0 聊天重播三狀態、發言三條路、免金鑰搜尋、聊天疊加）。未簽章版無法直接裝真 iPhone。")
+                    BoundaryNote(text: appVersionText + "（v0.4.7：程式內說明精簡，功能不變；詳細見 docs/FEATURES.md。）未簽章版無法直接裝真 iPhone。")
                     BoundaryNote(text: "會員限定／私人聊天讀不到，不繞 DRM、會員或地區限制。")
-                    BoundaryNote(text: "未簽章 IPA 無法直接裝真 iPhone，需 Apple Developer 簽章／TestFlight；本原型未真機實測（開發者沒有 iPhone），僅模擬器建置與單元測試。")
+                    BoundaryNote(text: "未簽章 IPA 無法裝真 iPhone，需 Apple Developer 簽章／TestFlight；僅模擬器與單元測試，未真機實測。")
                 }
             }
             .navigationTitle("設定")
@@ -4455,7 +4455,7 @@ struct BiliQrLoginView: View {
                             .frame(minHeight: 44)
                     }
                     BoundaryNote(text: BiliAuthCore.riskNote)
-                    BoundaryNote(text: "用途：官方 CC／AI 字幕軌嘗試取得、留言／彈幕發言（送出前預覽確認）、帳號顯示／登出。登入過期會明示並引導重新掃碼。")
+                    BoundaryNote(text: "用途：官方字幕軌、留言／彈幕發言（預覽確認）、帳號顯示／登出。")
                 }
                 .padding()
             }
@@ -4503,7 +4503,7 @@ struct BiliQrLoginView: View {
                 }) { ok, _ in
                     Task { @MainActor in
                         saveStatus = ok
-                            ? "QR 圖已存到相簿：開啟 Bilibili App → 掃一掃 → 掃相簿裡的 QR 圖 → 確認登入，再回到本 App（QR 180 秒內有效）。"
+                            ? "QR 圖已存相簿：用 Bilibili App 掃相簿 QR 確認登入後回本 App（180 秒內有效）。"
                             : "QR 圖儲存失敗，請改用③另一裝置掃，或重新產生再試。"
                     }
                 }

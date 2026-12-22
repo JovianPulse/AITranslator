@@ -115,34 +115,34 @@ public enum BackendType: String, CaseIterable {
 public enum PipelineCopy {
     public static let recognitionStep =
         "① 語音轉文字（辨識）：Apple Speech 系統服務（麥克風／系統音訊）。"
-        + "某語系不可用時，系統可能需先下載該語系的系統語音辨識資產"
-        + "——那是系統辨識資產，不是翻譯模型；不影響下方 ② 文字翻譯。"
+        + "缺語系時系統可能需下載系統語音辨識資產"
+        + "（不是翻譯模型），不影響 ② 文字翻譯。"
     public static let ocrNote =
         "圖片文字辨識：Apple Vision 本機 OCR，免下載、免模型；"
-        + "辨識出的文字再交 ② 文字翻譯。本頁不使用語音辨識。"
+        + "文字再交 ② 翻譯，不使用語音辨識。"
     public static let textOnlyPathsNote =
-        "官方字幕、聊天／彈幕、搜尋結果與純文字已有文字，直接走"
-        + "② 文字翻譯，不經 ① 語音辨識、不需下載任何模型或辨識資產。"
+        "官方字幕、聊天／彈幕、搜尋結果、純文字直接走"
+        + "② 文字翻譯，不經 ① 語音辨識、免下載。"
     public static let speechUnavailable =
-        "① 語音轉文字（辨識）：此語系的 Apple Speech 目前不可用，"
-        + "可能需由系統下載該語系的系統語音辨識資產（不是翻譯模型），"
-        + "或此裝置不支援。② 文字翻譯不受影響：官方字幕、聊天／彈幕、"
-        + "搜尋結果與純文字仍可直接翻譯。"
+        "① 語音轉文字（辨識）：此語系 Apple Speech 不可用，"
+        + "可能需下載系統語音辨識資產（不是翻譯模型），"
+        + "② 文字翻譯不受影響：官方字幕、聊天／彈幕、"
+        + "搜尋結果、純文字仍可翻譯。"
     public static func translationDownloadNote(_ type: BackendType) -> String {
         switch type {
         case .none:
-            return "② 文字翻譯：尚未設定。設定雲端翻譯後只翻文字、"
-                + "不需下載模型（模型在雲端，裝置上不下載）。"
+            return "② 文字翻譯：尚未設定；雲端翻譯只翻文字、"
+                + "不需下載模型。"
         case .openAICompatible:
-            return "② 文字翻譯：雲端翻譯（OpenAI 相容端點），只翻文字、"
-                + "不需下載模型——「模型」欄位只是填雲端模型名稱，"
-                + "不會下載到裝置。"
+            return "② 文字翻譯：雲端翻譯只翻文字、"
+                + "不需下載模型（「模型」只是雲端模型名稱）。"
+                + ""
         case .indexTranslate:
-            return "② 文字翻譯：雲端翻譯（Index-Translate 範本），"
+            return "② 文字翻譯：Index-Translate 範本，"
                 + "只翻文字、不需下載模型、不填金鑰；不改 ① 語音辨識。"
         case .windowsLocal:
-            return "② 文字翻譯：Windows 本地版區網端點；本裝置不需"
-                + "下載翻譯模型（辨識／翻譯在電腦端執行）。"
+            return "② 文字翻譯：Windows 本地版；本裝置不需"
+                + "下載翻譯模型。"
         }
     }
     public static func twoStepNote(_ type: BackendType) -> String {
@@ -671,7 +671,7 @@ public final class SettingsStore: ObservableObject {
     @Published public var apiKey: String {
         didSet {
             if !KeychainStore.save(apiKey, account: "apiKey") {
-                lastSaveError = "金鑰保存失敗（Keychain 寫入後讀回不一致），重啟後可能消失；請重新輸入或檢查鑰匙圈權限。"
+                lastSaveError = "金鑰保存失敗（Keychain 讀回不一致），請重新輸入。"
             } else if lastSaveError.hasPrefix("金鑰保存失敗") {
                 lastSaveError = ""
             }
@@ -680,7 +680,7 @@ public final class SettingsStore: ObservableObject {
     @Published public var lanToken: String {
         didSet {
             if !KeychainStore.save(lanToken, account: "lanToken") {
-                lastSaveError = "金鑰保存失敗（Keychain 寫入後讀回不一致），重啟後可能消失；請重新輸入或檢查鑰匙圈權限。"
+                lastSaveError = "金鑰保存失敗（Keychain 讀回不一致），請重新輸入。"
             } else if lastSaveError.hasPrefix("金鑰保存失敗") {
                 lastSaveError = ""
             }
@@ -697,7 +697,7 @@ public final class SettingsStore: ObservableObject {
     @Published public var ytApiKey: String {
         didSet {
             if !KeychainStore.save(ytApiKey, account: "ytApiKey") {
-                lastSaveError = "金鑰保存失敗（Keychain 寫入後讀回不一致），重啟後可能消失；請重新輸入或檢查鑰匙圈權限。"
+                lastSaveError = "金鑰保存失敗（Keychain 讀回不一致），請重新輸入。"
             } else if lastSaveError.hasPrefix("金鑰保存失敗") {
                 lastSaveError = ""
             }
@@ -911,7 +911,7 @@ public final class SettingsStore: ObservableObject {
     public var backendDescription: String {
         switch backendType {
         case .none:
-            return "尚未設定翻譯後端：目前只顯示原文。請到「設定」填 OpenAI 相容端點／模型／金鑰，或 Windows 本地版區網位址。iOS 版不能直接連 Muse。"
+            return "尚未設定翻譯後端，只顯示原文；請到「設定」填端點／模型／金鑰或本地版位址。iOS 版不能直接連 Muse。"
         case .openAICompatible:
             return hasBackend ? "翻譯後端：OpenAI 相容端點（雲端模型 \(model)，不需下載模型）"
                 : "OpenAI 相容端點尚未填完整（需要端點＋模型）：目前只顯示原文。"
@@ -1761,7 +1761,7 @@ public final class ChatConnection {
                               completion: .contentProcessed { _ in })
                     self.twitchReceive(conn)
                 case .failed(let error):
-                    self.onStatus?("Twitch 聊天連線失敗：\(error.localizedDescription)。下一步：確認頻道正在直播、網路正常後按「重新連線」；會員／私人聊天匿名讀不到，不繞限制。")
+                    self.onStatus?("Twitch 聊天連線失敗：\(error.localizedDescription)。確認直播中與網路後按「重新連線」。")
                 default:
                     break
                 }
@@ -1805,7 +1805,7 @@ public final class ChatConnection {
                 }
                 if isComplete || error != nil {
                     if !self.stopped {
-                        self.onStatus?("Twitch 聊天已中斷。頻道可能未直播或聊天已關閉；會員／私人聊天匿名讀不到，不繞限制。下一步：確認直播中後按「重新連線」。")
+                        self.onStatus?("Twitch 聊天已中斷（可能未直播或聊天關閉）。確認直播中後按「重新連線」。")
                     }
                     return
                 }
@@ -1893,11 +1893,11 @@ public final class ChatConnection {
             return nil
         case .none:
             if info.hasRenderer && info.isReplay {
-                onStatus?("此影片沒有聊天室：這是直播存檔，但聊天重播未開放或已被關閉，無法載入。下一步：換一支有聊天重播的存檔或進行中的直播；播放與字幕不受影響。")
+                onStatus?("此影片聊天重播未開放。換有重播的存檔或直播；播放與字幕不受影響。")
             } else if info.hasRenderer {
-                onStatus?("此影片沒有聊天室：聊天已關閉、尚未開播、會員限定或私人直播，本 App 不繞過登入／會員限制。下一步：確認聊天公開後按「重新連線」。")
+                onStatus?("此影片沒有公開聊天室（關閉／未開播／會員限定），不繞限制；確認公開後按「重新連線」。")
             } else {
-                onStatus?("此影片沒有聊天室：這是一般影片（不是直播，也沒有直播聊天重播）。下一步：貼上進行中的直播，或已結束直播／首播存檔連結看聊天重播；播放與字幕不受影響。")
+                onStatus?("此影片沒有聊天室（一般影片）。貼直播或直播存檔連結可看聊天；播放與字幕不受影響。")
             }
             return nil
         default:
@@ -1955,7 +1955,7 @@ public final class ChatConnection {
                 if g != gen { return }
                 failures += 1
                 if failures > 3 {
-                    onStatus?("YouTube 聊天連線已結束（直播可能剛結束或聊天關閉）。下一步：按「重新連線」，若已結束且有聊天重播會自動切聊天重播模式，不需換連結。")
+                    onStatus?("YouTube 聊天連線已結束。按「重新連線」，有重播會自動切重播模式。")
                     return
                 }
                 onStatus?("聊天連線中斷，自動重新取得入口（第 \(failures) 次）…")
@@ -1968,7 +1968,7 @@ public final class ChatConnection {
                 let msg = (error as? LocalizedError)?.errorDescription
                     ?? error.localizedDescription
                 if failures > 4 {
-                    onStatus?("YouTube 聊天連線失敗：\(msg)。下一步：確認網路後按「重新連線」；會員限定／私人內容讀不到，不繞過限制。")
+                    onStatus?("YouTube 聊天連線失敗：\(msg)。確認網路後按「重新連線」。")
                     return
                 }
                 onStatus?("YouTube 聊天連線失敗（\(msg)），\(3 * failures) 秒後自動重試（第 \(failures)/4 次）…")
@@ -2557,11 +2557,11 @@ public final class ChatAuthService: ObservableObject {
             .trimmingCharacters(in: .whitespaces)
         if clientId.isEmpty {
             throw TranslationError.network(
-                "尚未設定 Google Client ID，無法開啟授權。下一步：照逐步引導建立「iOS」類型用戶端並貼回 Client ID，或改用免登入複製貼上發言。")
+                "尚未設定 Google Client ID：照引導建立「iOS」類型用戶端並貼回，或用免登入複製貼上。")
         }
         guard let scheme = ChatAuthCore.reversedClientScheme(clientId) else {
             throw TranslationError.network(
-                "Google Client ID 格式不對：iOS 類型用戶端的 ID 以 .apps.googleusercontent.com 結尾。下一步：照逐步引導建立「iOS」類型用戶端（Bundle ID 填 \(ChatAuthCore.bundleId)）後再登入。")
+                "Google Client ID 格式不對（應以 .apps.googleusercontent.com 結尾）：照引導建「iOS」類型用戶端（Bundle ID 填 \(ChatAuthCore.bundleId)）。")
         }
         let verifier = Self.randomBase64URL(bytes: 48)
         let state = Self.randomBase64URL(bytes: 16)
@@ -2587,7 +2587,7 @@ public final class ChatAuthService: ObservableObject {
                 } else if let authError = error as? ASWebAuthenticationSessionError,
                           authError.code == .canceledLogin {
                     resumeOnce(.failure(TranslationError.network(
-                        "你取消了 Google 授權，尚未登入。下一步：想登入再按一次「登入 Google／YouTube」；不想設定可用免登入複製貼上發言。")))
+                        "已取消 Google 授權，尚未登入；可再按登入，或用免登入複製貼上。")))
                 } else {
                     resumeOnce(.failure(TranslationError.network(
                         "授權失敗（\(error?.localizedDescription ?? "無回應")）。下一步：確認 Client ID 類型為「iOS」、同意畫面已加測試使用者，再重新登入。")))
@@ -2621,7 +2621,7 @@ public final class ChatAuthService: ObservableObject {
         }
         guard saveToken("google", json, oldRefresh: nil) else {
             throw TranslationError.network(
-                "授權成功但登入 token 保存失敗（Keychain 寫入後讀回不一致），重啟後會消失。下一步：重新登入一次；若仍失敗請檢查鑰匙圈權限。")
+                "登入 token 保存失敗（Keychain 讀回不一致），請重新登入。")
         }
         statusText = "Google／YouTube 登入成功。"
     }
@@ -2651,7 +2651,7 @@ public final class ChatAuthService: ObservableObject {
         let clientId = settings.twitchClientId
             .trimmingCharacters(in: .whitespaces)
         if clientId.isEmpty {
-            throw TranslationError.network("尚未設定 Twitch Client ID，無法開啟裝置代碼登入。下一步：照逐步引導註冊應用程式並貼回 Client ID，或改用免登入複製貼上發言。")
+            throw TranslationError.network("尚未設定 Twitch Client ID：照引導註冊並貼回，或用免登入複製貼上。")
         }
         let r = try await ChatHTTP.request(
             "https://id.twitch.tv/oauth2/device", method: "POST",
@@ -2683,7 +2683,7 @@ public final class ChatAuthService: ObservableObject {
                let json = LiveChatCore.parseJSON(Data(tr.text.utf8)) {
                 guard saveToken("twitch", json, oldRefresh: nil) else {
                     throw TranslationError.network(
-                        "授權成功但登入 token 保存失敗（Keychain 寫入後讀回不一致）。下一步：重新登入一次。")
+                        "登入 token 保存失敗（Keychain 讀回不一致），請重新登入。")
                 }
                 statusText = "Twitch 登入成功。"
                 return

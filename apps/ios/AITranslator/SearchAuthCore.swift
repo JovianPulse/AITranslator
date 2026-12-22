@@ -578,7 +578,7 @@ public enum ChatAuthCore {
             return "找不到進行中的聊天室（直播可能已結束）。下一步：確認直播進行中後重送。"
         }
         if low.contains("forbidden") || httpCode == 403 {
-            return "被拒絕（HTTP 403）：可能會員限定聊天、慢速模式、需訂閱／追隨一段時間、或帳號被禁言。下一步：確認聊天室發言資格後再送。"
+            return "被拒絕（HTTP 403）：可能慢速模式／會員限定／禁言。確認發言資格後再送。"
         }
         if low.contains("slow") || low.contains("follower")
             || low.contains("subscriber") {
@@ -672,9 +672,9 @@ public enum ChatAuthCore {
     // 回呼（無 secret）；桌面類型＋loopback 是 Windows／Android 版
     // 的路，填到本版會登入失敗。macOS 不是選「桌面應用程式」。
     public static var googleClientTypeNote: String {
-        "Google 用戶端要選「iOS」類型並填 Bundle ID \(bundleId)"
-        + "（無 Client Secret、不用填 redirect URI）；不要選"
-        + "「桌面應用程式」（那是電腦桌面版 loopback 登入用的，"
+        "Google 用戶端選「iOS」類型，Bundle ID 填 \(bundleId)"
+        + "（無 Secret、不用 redirect URI）；不要選"
+        + "「桌面應用程式」，"
         + "填到本版會登入失敗）。"
     }
 
@@ -683,70 +683,70 @@ public enum ChatAuthCore {
             return [
                 WizardStep(
                     title: "先講清楚：為什麼要自己設定？",
-                    body: "讀聊天不用登入；想在 App 裡直接發言，Google 要求每個 App 用自己的「用戶端 ID」（Client ID）證明身分。\n\n這是免費的，不用付費、不用信用卡，只需做一次，約 5～10 分鐘。App 不能內建共用 ID（會被濫用、配額共用、可能被 Google 封鎖），所以要你用自己的 Google 帳號建一個。\n\n不想設定也沒關係：發言框的「複製譯文／複製並開啟官方 App」免登入就能用（複製貼上到官方 App 聊天室）。\n\n準備好就按下一步，中途可關閉，下次會接著上次進度。",
+                    body: "讀聊天不用登入；App 內直接發言需自建 Client ID（免費，約 5～10 分鐘，App 不能內建共用 ID）。不想設定可用免登入「複製並開啟官方 App」。中途可關閉，下次接續進度。",
                     openLabel: "開啟 Google Cloud Console",
                     openURL: "https://console.cloud.google.com/"),
                 WizardStep(
                     title: "建立一個專案",
-                    body: "1. 按下方按鈕開啟「建立專案」頁（要用你自己的 Google 帳號登入）。\n2. 專案名稱貼上下面複製的值（或自己取也行）。\n3. 按「建立」，等幾秒專案建好。\n4. 確認畫面上方選的是這個新專案。",
+                    body: "1. 開啟「建立專案」頁（用自己的 Google 帳號）。\n2. 名稱貼下方複製值。\n3. 按「建立」。\n4. 確認上方選的是新專案。",
                     openLabel: "開啟建立專案頁",
                     openURL: "https://console.cloud.google.com/projectcreate",
                     copies: [("專案名稱", "AITranslator Chat")]),
                 WizardStep(
                     title: "啟用 YouTube Data API v3",
-                    body: "1. 按下方按鈕開啟 YouTube Data API v3 頁面。\n2. 確認上方專案是剛建的那個。\n3. 按「啟用」（Enable）。\n\n這是讓 App 能用官方方式送聊天訊息的開關，免費額度一般發言用不完。",
+                    body: "1. 開啟 YouTube Data API v3 頁。\n2. 確認專案正確。\n3. 按「啟用」。",
                     openLabel: "開啟 YouTube Data API v3 頁",
                     openURL: "https://console.cloud.google.com/apis/library/youtube.googleapis.com"),
                 WizardStep(
                     title: "設定 OAuth 同意畫面＋加入自己為測試使用者",
-                    body: "1. 按下方按鈕開啟同意畫面設定。\n2. User Type 選「外部」（External），按建立。\n3. 應用程式名稱貼下面複製的值；支援電子郵件與開發人員聯絡資訊填你自己的信箱。\n4. 範圍（Scopes）可跳過不加（App 登入時會自己要求下面這個權限，只用於送聊天訊息）。\n5. 最重要：到「測試使用者」把你自己的 Google 帳號加進去，否則登入會被擋。\n6. 儲存完成。",
+                    body: "1. 開啟同意畫面設定。\n2. User Type 選「外部」，按建立。\n3. 名稱貼複製值，信箱填自己的。\n4. Scopes 跳過。\n5. 最重要：「測試使用者」加入自己的 Google 帳號，否則登入被擋。\n6. 儲存。",
                     openLabel: "開啟 OAuth 同意畫面設定",
                     openURL: "https://console.cloud.google.com/apis/credentials/consent",
                     copies: [("應用程式名稱", "愛翻譯聊天發言"),
                              ("權限 scope（核對用）", googleScope)]),
                 WizardStep(
                     title: "建立 OAuth 用戶端 ID（iOS 類型）",
-                    body: "1. 按下方按鈕開啟「憑證」頁。\n2. 按「建立憑證」→「OAuth 用戶端 ID」。\n3. 應用程式類型選「iOS」，這一步選錯會登入失敗（不要選桌面應用程式；macOS 版也一樣選「iOS」類型＋本 App 的 Bundle ID）。\n4. 名稱貼下面複製的值。\n5. Bundle ID 欄位貼下面複製的值（本 App 的識別碼，必須一字不差）。\n6. 按建立，畫面會顯示 Client ID，下一步貼回 App。\n\niOS 類型沒有 Client Secret，不用填 redirect URI，App 登入後會自動跳回來。",
+                    body: "1. 開啟「憑證」頁。\n2.「建立憑證」→「OAuth 用戶端 ID」。\n3. 類型選「iOS」（選錯登入失敗；macOS 版也選 iOS）。\n4. 名稱貼複製值。\n5. Bundle ID 貼複製值（一字不差）。\n6. 建立後下一步貼回 Client ID。\n\n無 Client Secret、不用 redirect URI。",
                     openLabel: "開啟憑證頁",
                     openURL: "https://console.cloud.google.com/apis/credentials",
                     copies: [("用戶端名稱", "愛翻譯聊天發言"),
                              ("Bundle ID", bundleId)]),
                 WizardStep(
                     title: "把 Client ID 貼回來",
-                    body: "把上一步畫面顯示的 Client ID 貼到下面欄位，按「儲存」。\n\nClient ID 通常以 .apps.googleusercontent.com 結尾。只存在\(deviceNoun)裡，不會上傳，也不要貼給任何人。",
+                    body: "貼上 Client ID 按「儲存」（通常以 .apps.googleusercontent.com 結尾）。只存在\(deviceNoun)，不要貼給任何人。",
                     input: 1),
                 WizardStep(
                     title: "登入＋測試連線",
-                    body: "1. 按「登入 Google／YouTube」，會開啟系統授權頁用你的帳號授權（只要求送聊天訊息的權限）。\n2. 授權後自動回到 App。\n3. 按「測試連線」確認登入有效。\n\n完成後就能在聊天面板直接送出訊息；免登入複製貼上也還是可以用。",
+                    body: "1. 按「登入 Google／YouTube」授權（只要求送聊天權限）。\n2. 自動回 App。\n3. 按「測試連線」確認。",
                     input: 3),
             ]
         }
         return [
             WizardStep(
                 title: "先講清楚：為什麼要自己設定？",
-                body: "讀聊天不用登入；想在 App 裡直接發言、或用官方完整搜尋（Twitch 全站搜尋），Twitch 要求每個 App 用自己的「用戶端 ID」（Client ID）證明身分。\n\n免費、不用信用卡、不用 secret，只需做一次，約 3 分鐘。App 不能內建共用 ID（會被濫用、可能被 Twitch 封鎖），所以要你用自己的 Twitch 帳號建一個。登入後發言與搜尋共用同一個登入，只要求送聊天訊息的權限（搜尋不需額外權限）。\n\n不想設定也沒關係：發言框的「複製譯文／複製並開啟官方 App」免登入就能用；搜尋未登入時走免金鑰公開目錄（非全站搜尋，介面會明講）。",
+                body: "讀聊天不用登入；App 內發言／官方完整搜尋需自建 Client ID（免費，約 3 分鐘，App 不能內建共用 ID）。不想設定可用免登入複製貼上，搜尋走公開目錄（非全站）。",
                 openLabel: "開啟 Twitch 開發者主控台",
                 openURL: "https://dev.twitch.tv/console/apps"),
             WizardStep(
                 title: "註冊一個應用程式",
-                body: "1. 按下方按鈕開啟註冊頁（用你的 Twitch 帳號登入，需先完成信箱驗證）。\n2. 名稱貼下面複製的值（若說名稱已被使用，後面加幾個數字）。\n3. OAuth 重新導向 URL 貼下面複製的值（表格必填；本 App 用裝置代碼登入，實際不會用到它）。\n4. 類別選 Chat Bot 或 Application Integration。\n5. 通過驗證後按「建立」。",
+                body: "1. 開啟註冊頁（Twitch 帳號需先驗證信箱）。\n2. 名稱貼複製值（被占用就加數字）。\n3. OAuth 重新導向 URL 貼複製值（必填，實際不用）。\n4. 類別選 Chat Bot。\n5. 按「建立」。",
                 openLabel: "開啟註冊應用程式頁",
                 openURL: "https://dev.twitch.tv/console/apps/register",
                 copies: [("應用程式名稱", "愛翻譯聊天發言"),
                          ("OAuth 重新導向 URL", "http://localhost")]),
             WizardStep(
                 title: "複製 Client ID",
-                body: "1. 回到應用程式清單，點剛建的那個「管理」。\n2. 複製「用戶端 ID」（Client ID）那串英數字。\n3. 不需要 Client Secret，不要按產生 secret。\n\n登入時 App 只要求下面這個權限（送聊天訊息）。",
+                body: "1. 應用程式清單點剛建的「管理」。\n2. 複製 Client ID。\n3. 不需要 Client Secret。",
                 openLabel: "開啟應用程式清單",
                 openURL: "https://dev.twitch.tv/console/apps",
                 copies: [("權限 scope（核對用）", twitchScope)]),
             WizardStep(
                 title: "把 Client ID 貼回來",
-                body: "把 Client ID 貼到下面欄位，按「儲存」。\n\n只存在\(deviceNoun)裡，不會上傳。",
+                body: "貼上 Client ID 按「儲存」。只存在\(deviceNoun)，不會上傳。",
                 input: 2),
             WizardStep(
                 title: "登入＋測試連線",
-                body: "1. 按「登入 Twitch」，App 會顯示代碼並開啟 twitch.tv/activate。\n2. 輸入代碼授權（只要求送聊天訊息的權限，搜尋共用這個登入、不需額外權限）。\n3. 回到 App 按「測試連線」確認登入有效。\n\n完成後就能在聊天面板直接送出訊息，搜尋也會改走官方完整搜尋（可分頁）；免登入複製貼上也還是可以用。登出會清除\(deviceNoun)裡保存的登入 token。",
+                body: "1. 按「登入 Twitch」，在 twitch.tv/activate 輸入代碼授權。\n2. 回 App 按「測試連線」。\n\n完成後可直接發言，搜尋也會改走官方完整搜尋。登出清除\(deviceNoun)保存的 token。",
                 input: 3),
         ]
     }

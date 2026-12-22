@@ -568,7 +568,7 @@ public enum BilibiliCore {
                     + (message.isEmpty ? "" : "：\(message)")
                     + "），可能為會員／付費／私人內容。App 不實作主站"
                     + " Cookie 登入、不要求貼 SESSDATA、不繞付費。"
-                    + "下一步：按「在 Bilibili 開啟」在官方 App／網頁"
+                    + "下一步：按「在 Bilibili 開啟」到官方 App／網頁"
                     + "登入觀看。")
             case 62004:
                 return .init(kind: .blocked, message:
@@ -603,11 +603,11 @@ public enum BilibiliCore {
             // rights.no_reprint=1，官方外鏈播放器回「視頻連結
             // 失效…」錯誤頁。不是影片失效，是禁止外鏈嵌入。
             return .init(kind: .blocked, message:
-                "這支影片在 Bilibili 主站可正常播放，但 UP 主設定"
-                + "禁止轉載（no_reprint），UP 主禁止轉載，嵌入播放器無法播放，"
-                + "硬載只會顯示「視頻連結失效」錯誤頁，故不載入。"
-                + "下一步：按「在 Bilibili 開啟」在官方 App／網頁"
-                + "觀看；字幕辨識不啟動，避免無聲幻覺字幕。App 不繞"
+                "UP 主設定"
+                + "禁止轉載，嵌入播放器無法播放，"
+                + "故不載入。"
+                + "下一步：按「在 Bilibili 開啟」到官方 App／網頁"
+                + "觀看；字幕辨識不啟動。App 不繞"
                 + "禁止轉載設定。")
         }
         if info.pages.isEmpty {
@@ -1047,14 +1047,14 @@ public enum BilibiliCore {
     }
     public static let indexTranslateNote =
         "B站 AI 翻譯（Index-Translate，免費公開 API，文字會送 Bilibili）："
-        + "免金鑰、非 SLA（無官方限流／條款明示，可能限流／變慢／"
-        + "下線；評估單句約 1.3～2.2 秒、本沙盒實測約 7～8 秒，"
-        + "併發固定 1），"
-        + "要翻譯的文字／圖片會送到 Bilibili 伺服器，請勿送敏感內容；"
-        + "額度／限流／可用性無保證。"
+        + "免金鑰、非 SLA，可能限流／下線；"
+        + ""
+        + ""
+        + "文字／圖片會送 Bilibili，請勿送敏感內容；"
+        + "可用性無保證。"
         + "它只能翻譯文字，不能取得站內 AI 字幕或影片音訊。"
-        + "失敗時自動退回你既有的 OpenAI 相容／Windows 本地後端"
-        + "（有設定時）；不設為預設，需自行在設定選用。"
+        + "失敗退回既有後端"
+        + "（有設定時）；非預設，需自行選用。"
 
     // ---------- 雙軌精修 ----------
     // 快速軌：既有引擎即時顯示。精修軌：Index-Translate 批次依
@@ -1203,14 +1203,14 @@ public enum BilibiliCore {
         #endif
     }
     public static var loginBoundaryNote: String {
-        "Bilibili 登入邊界：官方開放平台 OAuth 需合作審核，"
-        + "沒有給一般第三方 App 的公開登入；本 App 提供 QR 掃碼"
-        + "登入（passport 非官方文件端點，隨時可能失效，見設定"
-        + "「Bilibili」區），不要求你貼 SESSDATA、不讀播放器 "
+        "B站登入：QR 掃碼（passport 非官方端點，可能失效；官方 OAuth 沒有給一般第三方 App 的公開登入），"
+        + ""
+        + "見設定"
+        + "「Bilibili」區；不要求你貼 SESSDATA、不讀 "
         + "Cookie，session 只存 Keychain、只送 bilibili.com。"
-        + "搜尋與公開資訊免登入；會員／付費／地區內容只用帳號"
-        + "本身權限，不繞過。官方 CC／AI 字幕軌登入後嘗試取得，"
-        + "仍取得不到時請用" + systemAudioName + "。"
+        + "搜尋／公開資訊免登入，不繞會員／付費／地區；"
+        + "字幕軌取得不到請用"
+        + "" + systemAudioName + "。"
     }
     // 播放器內若導向 Bilibili 登入頁（passport／login），App 攔下
     // 不在播放器裡開登入視窗（登入 session 也解鎖不了官方字幕軌，
@@ -1225,10 +1225,10 @@ public enum BilibiliCore {
         return path.contains("/login") || path.contains("signin")
     }
     public static var loginRedirectPrompt: String {
-        "播放器試圖開啟 Bilibili 登入頁，已攔下不在播放器裡登入。"
-        + "下一步：到「設定 → Bilibili」用 QR 掃碼登入後重新載入"
-        + "（官方字幕軌會帶登入嘗試取得），或按「在 Bilibili 開啟」"
-        + "到官方頁面確認會員／地區／付費狀態，或改用"
+        "已攔下不在播放器裡登入。"
+        + "到「設定 → Bilibili」QR 登入後重新載入"
+        + "，或按「在 Bilibili 開啟」"
+        + "，或改用"
         + systemAudioName + "翻譯播放聲音。"
     }
 }

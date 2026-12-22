@@ -109,7 +109,7 @@ public final class SystemAudioService: ObservableObject {
         }
         if result.samples.isEmpty {
             if Date().timeIntervalSince(lastSeqChange) > 5 {
-                statusText = "接收中但 5 秒無音訊樣本：可能尚未啟動廣播、播放已暫停，或內容為 DRM／通話被 iOS 靜音（不繞過）。"
+                statusText = "5 秒無音訊：確認已啟動廣播且影片播放中（DRM／通話被靜音不繞過）。"
                 level = 0
             }
             return
@@ -122,7 +122,7 @@ public final class SystemAudioService: ObservableObject {
             appendToRecognition(result.samples)
         } else {
             // 錯誤頁／暫停／DRM 靜音：不送辨識，避免日文亂碼幻覺。
-            statusText = "擷取中但音量接近 0（已暫停送辨識，避免幻覺字幕）：可能播放器顯示錯誤頁、播放靜音／暫停，或 DRM／通話內容被 iOS 靜音（不繞過）。確認影片正常播放出聲後會自動恢復。"
+            statusText = "音量接近 0，已暫停辨識（避免幻覺字幕）：確認影片正常出聲後自動恢復；DRM／通話被靜音不繞過。"
         }
     }
 
@@ -305,7 +305,7 @@ struct SystemAudioSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("🎙 系統音訊字幕（ReplayKit）").font(.headline)
-            BoundaryNote(text: "iOS 取得播放聲音的官方路徑：按右邊系統廣播按鈕，在系統面板選「愛翻譯系統音訊」手動啟動（系統會顯示錄製指示，App 無法自動啟動或背景偷錄），再按「開始接收」。擷取的是裝置正在播放的乾淨數位音訊，戴耳機也行；預設不錄麥克風、不存檔，停止即清緩衝。DRM／付費影片與通話音訊會被 iOS 靜音，不繞過。需簽章安裝的真 iPhone 才能用，未簽章／模擬器無法驗證廣播流程。")
+            BoundaryNote(text: "按系統廣播按鈕選「愛翻譯系統音訊」手動啟動（系統顯示錄製指示，App 不能自動啟動或偷錄），再按「開始接收」。不錄麥克風、不存檔；DRM／通話音訊被 iOS 靜音，不繞過。需簽章真 iPhone，未簽章／模擬器無法驗證。")
             HStack(spacing: 12) {
                 LanguagePicker(title: "直播語言", code: $sourceLang)
                     .frame(maxWidth: 180)

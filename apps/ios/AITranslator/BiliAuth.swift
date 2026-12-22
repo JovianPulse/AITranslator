@@ -180,12 +180,12 @@ public enum BiliAuthCore {
     }
 
     public static let riskNote =
-        "B站 QR 掃碼登入用的是 passport 非官方文件端點"
-        + "（官方開放平台 OAuth 需合作審核、沒有給一般第三方 App "
-        + "的公開登入），隨時可能失效；失效時免登入搜尋／播放／"
-        + "公開留言不受影響。session 只存裝置 Keychain、只送往 "
-        + "bilibili.com，不進匯出／log，登出即清除。"
-        + "會員／地區／付費內容只用你帳號本身權限，不繞過。"
+        "B站 QR 登入用 passport 非官方文件端點，可能失效；"
+        + ""
+        + "失效不影響免登入搜尋／播放／"
+        + "公開留言。session 只存裝置 Keychain、只送往 "
+        + "bilibili.com，登出即清除。"
+        + "不繞會員／地區／付費。"
 }
 
 @MainActor
