@@ -88,6 +88,36 @@ public class V1625Test {
         assertFalse(UpdateCore.isRateLimited(304));
     }
 
+    @Test public void channelFilterFormalVsPrerelease() throws Exception {
+        // 混合：正式版 1.6.20、測試版 1.6.25/1.6.24
+        JSONArray arr = releases("android-v1.6.25", "android-v1.6.20",
+                "android-v1.6.24");
+        arr.getJSONObject(1).put("prerelease", false);
+        // 測試版頻道：兩者都認，取最高 1.6.25
+        UpdateCore.ReleaseInfo testCh =
+                UpdateCore.pickLatestAndroid(arr, true);
+        assertNotNull(testCh);
+        assertEquals("1.6.25", testCh.version);
+        assertTrue(testCh.prerelease);
+        // 正式版頻道：忽略 prerelease，只認正式版 1.6.20
+        UpdateCore.ReleaseInfo formalCh =
+                UpdateCore.pickLatestAndroid(arr, false);
+        assertNotNull(formalCh);
+        assertEquals("1.6.20", formalCh.version);
+        assertFalse(formalCh.prerelease);
+        // 目前全是測試版時，正式版頻道查不到（null，不假裝已是最新）
+        assertNull(UpdateCore.pickLatestAndroid(
+                releases("android-v1.6.25"), false));
+        // 正式版比測試版新時，測試版頻道也取正式版
+        JSONArray arr2 = releases("android-v1.6.25", "android-v1.7.0");
+        arr2.getJSONObject(1).put("prerelease", false);
+        UpdateCore.ReleaseInfo latest2 =
+                UpdateCore.pickLatestAndroid(arr2, true);
+        assertNotNull(latest2);
+        assertEquals("1.7.0", latest2.version);
+        assertFalse(latest2.prerelease);
+    }
+
     @Test public void draftReleasesSkipped() throws Exception {
         JSONArray arr = releases("android-v1.6.24", "android-v9.9.9");
         arr.getJSONObject(1).put("draft", true);
