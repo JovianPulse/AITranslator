@@ -81,7 +81,7 @@
       try {
         let done = false;
         const fin = (r) => { if (!done) { done = true; resolve(r || { ok: false, error: "插件背景無回應" }); } };
-        const timer = setTimeout(() => fin({ ok: false, error: "插件逾時無回應，請重新整理頁面。" }), 65000);
+        const timer = setTimeout(() => fin({ ok: false, error: "插件背景逾時無回應，請重新整理頁面。" }), 65000);
         const wrap = (r) => { clearTimeout(timer); fin(r); };
         const p = api.runtime.sendMessage(msg, wrap);
         if (p && p.then) p.then(wrap, (e) => wrap({ ok: false, error: String(e) }));
