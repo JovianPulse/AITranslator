@@ -12,6 +12,7 @@ XPI 未簽章，非正式版；正式版門檻見文末。嚴重度：高＝擋�
 | Actions 額度阻塞（已解除） | 私人 repo 免費額度用盡曾使 job 拿不到 runner；全歷史敏感掃描乾淨（commit 作者 email 公開經使用者同意），repo 已改公開、標準 runner 不限量 | 無；CI 正常運作 |
 | 本輪四件修復六版已發 | 空間 space-2026.12.21.21、Android v1.6.24 prerelease（debug 簽章、arm64-v8a 29,858,381 bytes，解除安裝重裝、設定／模型重置）、Windows v1.6.18（ZIP 703,765 bytes）、插件 v0.7.7（ZIP／XPI 各 155,611 bytes，XPI 未簽章）、iOS v0.4.6 unsigned（IPA 874,569 bytes）、macOS v0.1.7 未公證（DMG 2,019,228 bytes）；四件：疊加按鈕移出播放器四角、直播聊天可捲動看歷史、播放設定面板、介面減雜，皆已修待真機複測（見下方專節） | Android 截圖情境複測；空間／Windows／插件真機複測；iOS／macOS 無真機、僅 CI |
 | 更新檢查＋下載（Android／Windows） | Android v1.6.25 prerelease（debug 簽章、arm64-v8a 29,991,855 bytes，四 ABI）＋Windows v1.6.19 prerelease（ZIP 717,780 bytes）已實作待真機複測（見下方專節）；其餘四版維持空間 space-2026.12.21.21、插件 v0.7.7、iOS v0.4.6、macOS v0.1.7，未做更新檢查 | 真機複測檢查／下載／安裝與覆蓋更新；插件／macOS／iOS 待補提示＋手動安裝，空間不需 |
+| iOS v0.4.7 說明精簡 | 程式內文案逐頁精簡已發 unsigned prerelease（IPA 870,458 bytes，不能裝真 iPhone）；功能/四入口不變，僅 CI 模擬器＋單元測試 | 無 iPhone，真機文案體感與 ReplayKit 廣播未證明；macOS 共用文案另行同步 |
 | 空間版雲端翻譯 | .20 根因：伺服器 Index 本身可用（累計成功 58 次），前端把成功通知寫進錯誤欄、引擎競態、cloud 未走快取、佇列積壓；已修＋「最近一次雲端呼叫」診斷 | 真機複測各入口，異常附診斷截圖 |
 | 空間版閃退 | .19 記憶體防護（單例、尖峰約 720MB→239MB、背壓、診斷橫幅）；使用者回報暫未再出現，未宣稱已修好 | 原情境長時間複測 |
 | 登入死按鈕 | Android：失敗只寫隱藏狀態；插件：Firefox sendMessage promise/callback 不合；macOS：函式存在無入口；空間/Windows/iOS 逐一盤點。皆已修（程式面） | 真帳號登入實測（Google/Twitch 自建 Client ID） |
