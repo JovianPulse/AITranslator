@@ -43,7 +43,7 @@
       "run_at": "document_idle"
     }
   ],
-  "description": "愛翻譯：影片字幕、聊天／彈幕、影片留言讀取＋翻譯、搜尋、文字／圖片、語音翻譯。需自備雲端或 Windows 本地後端，插件不含模型、不能連 Muse；B站 QR 為非官方文件端點。",
+  "description": "愛翻譯：影片字幕、聊天／彈幕、影片留言讀取＋翻譯、搜尋、文字／圖片、語音翻譯。需自備雲端或 Windows 本地後端，插件不含模型、不能連 Muse；B站 QR 為非官方文件端點（passport.bilibili.com）。",
   "host_permissions": [
     "*://*.youtube.com/*",
     "*://*.twitch.tv/*",
