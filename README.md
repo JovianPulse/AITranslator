@@ -21,7 +21,7 @@
 | Muse 空間版 | 原始碼不在 repo | space-2026.12.21.21 | 疊加按鈕移出播放器四角、直播聊天可捲動看歷史、播放設定面板、介面減雜（已修待真機複測） |
 
 repo 已於 2026-12-21 改公開（切換前全歷史敏感資料掃描乾淨），
-GitHub Actions 標準 runner 不限量；Android v1.6.26 說明精簡已發 prerelease（待真機確認）；v1.6.25 更新檢查＋Windows v1.6.19 已實作待真機複測，插件 v0.7.8 說明精簡已發 prerelease（待真瀏覽器確認）；macOS v0.1.8 說明精簡已發 prerelease（待真機確認）；其餘兩版維持空間 space-2026.12.21.21、iOS v0.4.6；前輪四件修復六版已發，已修待真機複測（iOS／macOS 無真機、僅 CI）。
+GitHub Actions 標準 runner 不限量；Android v1.6.26 說明精簡已發 prerelease（待真機確認）；v1.6.25 更新檢查＋Windows v1.6.19 已實作待真機複測，插件 v0.7.8 說明精簡已發 prerelease（待真瀏覽器確認）；macOS v0.1.8 說明精簡已發 prerelease（待真機確認）；空間維持 space-2026.12.21.21；iOS v0.4.7 說明精簡已發 unsigned prerelease（待真機確認）；前輪四件修復六版已發，已修待真機複測（iOS／macOS 無真機、僅 CI）。
 
 ## 功能總覽
 
