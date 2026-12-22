@@ -352,7 +352,7 @@
     return Number(speechFrames || 0) >= MIN_SPEECH_FRAMES;
   }
 
-  const LOGIN_BOUNDARY = "插件不讀 Cookie；" +
+  const LOGIN_BOUNDARY = "插件不讀取/外傳 SESSDATA Cookie；" +
     "只用頁面顯示內容。" +
     "登入提示可關閉提示繼續匿名觀看；" +
     "插件不代登入，要登入請在官方頁自行登入。" +

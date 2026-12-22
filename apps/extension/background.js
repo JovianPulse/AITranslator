@@ -87,7 +87,7 @@ const PROVIDER_PRESETS = {
     endpoint: "https://index-translate.bilibili.com/v1", sttModel: null,
     translateModel: "Index-Translate-35B-A3B", visionModel: "Index-Translate-35B-A3B",
     needsKey: false, viaLocalProxy: true,
-    note: "免費免金鑰；文字／圖片送 Bilibili，無可用性保證，須經 Windows 本地版代理（直連被擋 412）。" },
+    note: "免費免金鑰、非預設；文字／圖片送到 Bilibili，無可用性保證，須經 Windows 本地版代理（直連被擋 412）。" },
 };
 const INDEX_TRANSLATE = { endpoint: "https://index-translate.bilibili.com/v1",
   host: "index-translate.bilibili.com", model: "Index-Translate-35B-A3B",
