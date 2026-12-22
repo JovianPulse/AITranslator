@@ -50,8 +50,8 @@ jobs:
       - name: Surface build errors
         if: failure()
         run: |
-          grep -E "error:|XCTAssert|Test Case .* failed|BUILD FAILED|TEST FAILED" build-test.log | head -80 || true
-          tail -40 build-test.log || true
+          grep -E "error:|XCTAssert|Test Case .* failed|BUILD FAILED|TEST FAILED" build-test.log | head -40 | while IFS= read -r line; do echo "::error::$line"; done || true
+          tail -20 build-test.log | while IFS= read -r line; do echo "::error::TAIL $line"; done || true
       - name: Archive universal app (ad-hoc signed)
         run: |
           set -o pipefail
