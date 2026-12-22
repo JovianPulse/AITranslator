@@ -60,40 +60,31 @@ jobs:
             exit $RC
           fi
           VER=$(grep -o 'versionName "[^"]*"' app/build.gradle | cut -d'"' -f2)
+          # Release 說明精簡格式（勿累積舊版長文）：本版變更 3-5 點＋安裝一句＋
+          # 簽章/影響一句＋待實測一句＋docs 連結；發版前換成本版變更，
+          # 詳細先寫入 docs/FEATURES.md、docs/ISSUES.md。
           if [ "$HAS_KEYSTORE" = "1" ]; then
-            echo "簽章：正式 release keystore，可覆蓋更新。" > release-signing-note.md
+            echo "愛翻譯（AI 翻譯）Android v${VER}" > release-signing-note.md
+            INSTALL_NOTE="安裝：一般手機下載 arm64-v8a APK（舊 32 位元 armeabi-v7a、模擬器 x86_64／x86）直接覆蓋安裝。"
+            SIGN_NOTE="簽章／影響：正式 release keystore，可覆蓋更新、保留設定與已下載模型。"
           else
-            echo "簽章：debug 簽章測試版（非正式版），安裝前請先解除安裝舊版，設定與已下載模型會重設。" > release-signing-note.md
+            echo "愛翻譯（AI 翻譯）Android v${VER}（prerelease，debug 簽章測試版）" > release-signing-note.md
+            INSTALL_NOTE="安裝：一般手機下載 arm64-v8a APK（舊 32 位元 armeabi-v7a、模擬器 x86_64／x86），解除安裝舊版後點 APK 安裝。"
+            SIGN_NOTE="簽章／影響：debug 簽章測試版（非正式版），更新須先解除安裝舊版，設定與已下載模型會重置、需重新下載。"
             echo "::warning::DEBUG-SIGNED TEST BUILD v${VER} (not formal release)"
           fi
           {
             echo ""
-            echo "## 下載哪一個？（v1.6.11 起分 ABI 打包，取代 v1.6.10 通用單包 98,551,358 bytes）"
+            echo "## 本版變更"
             echo ""
-            echo "- 一般手機（近幾年 Android 裝置）：**arm64-v8a**"
-            echo "- 舊 32 位元手機：**armeabi-v7a**"
-            echo "- 電腦模擬器：**x86_64**（舊模擬器 x86）"
+            echo "- 新增自動更新檢查：啟動背景查一次、有新版才提示；設定「版本與更新」可手動檢查並顯示目前版號與上次檢查時間，查不到明示「暫時查不到」。"
+            echo "- 更新頻道可選正式版／測試版（預設測試版；目前全為測試版，選正式版暫查不到新版），切換立即重查。"
+            echo "- 有新版顯示版號、說明摘要與對應 ABI 的 APK 大小，確認才下載到「下載/AITranslator」、驗大小後跳系統安裝，未授權未知來源會引導授權。"
             echo ""
-            echo "各包 versionCode：arm64-v8a 451、armeabi-v7a 452、x86_64 453、x86 454。"
-            echo ""
-            echo "## v1.6.25 更新（更新檢查＋下載）"
-            echo ""
-            echo "- 新增自動更新檢查：啟動時背景查一次（不擋首屏、只有有新版才提示），設定區「版本與更新」常駐顯示目前版號、上次成功檢查時間與手動檢查按鈕。查公開 GitHub Releases 列表並依 android-v 前綴過濾、版號數字逐段比較（不用 /releases/latest，全 prerelease 查不到且不分平台）；免帳號免金鑰，ETag 快取降低配額用量；查不到/逾時/配額用完會明示「暫時查不到，稍後再試」與上次成功檢查時間，不假裝已是最新。"
-            echo "- 更新頻道可選正式版（Release）或測試版（prerelease），預設測試版；目前發布的全部是測試版，選正式版會查不到新版直到有正式版發布，切換後立即重新檢查。正式版頻道只認 prerelease=false，測試版頻道兩者都認取版號最高。"
-            echo "- 有新版時提示新版號、Release 說明摘要與對應你裝置 ABI 的 APK 大小，確認才下載（不背景偷下載）。下載到「下載/AITranslator」資料夾並驗證檔案大小與 Release 資產一致才進安裝，不一致會停下並白話報錯；安裝跳系統安裝畫面，未授權「安裝未知來源」時白話引導去設定授權，授權後回 App 可繼續安裝。"
-            echo "- 安裝影響：debug 簽章測試版（非正式版），更新須先解除安裝舊版，設定與已下載模型會重置、需重新下載模型；正式 keystore 後才能覆蓋保留。下載的 APK 放在「下載」資料夾，解除安裝舊版後點它即可安裝。"
-            echo ""
-            echo "## 待真機實測"
-            echo ""
-            echo "- [ ] 啟動檢查：已是最新不彈窗；有新版才提示（版號/說明/ABI 大小正確）"
-            echo "- [ ] 更新頻道切換正式版/測試版立即重查；正式版頻道顯示目前沒有正式版（不假裝已是最新）"
-            echo "- [ ] 設定區手動檢查、目前版號與上次成功檢查時間顯示；斷網/查不到顯示「暫時查不到」不假裝最新"
-            echo "- [ ] 確認後下載對應 ABI APK、進度與取消、大小驗證通過後跳系統安裝畫面"
-            echo "- [ ] 未授權「安裝未知來源」引導去設定，授權後回 App 繼續安裝"
-            echo "- [ ] 解除安裝舊版後從「下載/AITranslator」點 APK 安裝新版"
-            echo ""
-            echo "## 資產大小與 ABI 驗證（CI 解包檢查：每包只含對應 ABI .so）"
-            echo ""
+            echo "$INSTALL_NOTE"
+            echo "$SIGN_NOTE"
+            echo "待實測：真機複測啟動／手動檢查、頻道切換、查不到明示、下載驗大小、未知來源引導與系統安裝。"
+            echo "詳細：[功能矩陣](https://github.com/JovianPulse/AITranslator/blob/main/docs/FEATURES.md)・[已知問題與待辦](https://github.com/JovianPulse/AITranslator/blob/main/docs/ISSUES.md)"
           } >> release-signing-note.md
           for abi in arm64-v8a armeabi-v7a x86_64 x86; do
             SRC=$(find app/build/outputs/apk -name "*-${abi}-*.apk" | head -1)
@@ -109,8 +100,7 @@ jobs:
             done
             SIZE=$(stat -c%s "$OUT")
             ORT=$(unzip -l "$OUT" "lib/${abi}/libonnxruntime.so" | awk '/libonnxruntime.so/{print $1}')
-            echo "- \`$OUT\`：${SIZE} bytes（只含 lib/${abi}/；libonnxruntime.so ${ORT} bytes）" >> release-signing-note.md
-            echo "$OUT $SIZE bytes"
+            echo "$OUT $SIZE bytes (only lib/${abi}/; libonnxruntime.so ${ORT} bytes)"
           done
           cat release-signing-note.md >> "$GITHUB_STEP_SUMMARY"
       - name: Verify APK signature
