@@ -31,18 +31,45 @@ jobs:
         run: |
           python3 -m json.tool manifest.json > /dev/null
           for f in background.js bilibili.js refine.js content.js chat.js comments.js qrcode.js popup.js options.js app.js; do node --check "$f"; done
-          node tests/test_background.js
-          node tests/test_chat.js
-          node tests/test_comments.js
-          node tests/test_login.js
-          node tests/test_bili_qr.js
-          node tests/test_bilibili.js
-          node tests/test_index_translate.js
-          node tests/test_refine.js
-          node tests/test_v073.js
-          node tests/test_v075.js
-          node tests/test_v077.js
-          node tests/test_v078.js
+      - name: Fixture test_background
+        working-directory: apps/extension
+        run: node tests/test_background.js
+      - name: Fixture test_chat
+        working-directory: apps/extension
+        run: node tests/test_chat.js
+      - name: Fixture test_comments
+        working-directory: apps/extension
+        run: node tests/test_comments.js
+      - name: Fixture test_login
+        working-directory: apps/extension
+        run: node tests/test_login.js
+      - name: Fixture test_bili_qr
+        working-directory: apps/extension
+        run: node tests/test_bili_qr.js
+      - name: Fixture test_bilibili
+        working-directory: apps/extension
+        run: node tests/test_bilibili.js
+      - name: Fixture test_index_translate
+        working-directory: apps/extension
+        run: node tests/test_index_translate.js
+      - name: Fixture test_refine
+        working-directory: apps/extension
+        run: node tests/test_refine.js
+      - name: Fixture test_v073
+        working-directory: apps/extension
+        run: node tests/test_v073.js
+      - name: Fixture test_v075
+        working-directory: apps/extension
+        run: node tests/test_v075.js
+      - name: Fixture test_v077
+        working-directory: apps/extension
+        run: node tests/test_v077.js
+      - name: Fixture test_v078
+        working-directory: apps/extension
+        run: node tests/test_v078.js
+      - name: Version
+        working-directory: apps/extension
+        run: |
           VER=$(python3 -c "import json;print(json.load(open('manifest.json'))['version'])")
           echo "VER=$VER" >> "$GITHUB_ENV"
           echo "Extension version: $VER"
