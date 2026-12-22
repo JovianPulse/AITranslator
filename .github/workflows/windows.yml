@@ -68,23 +68,19 @@ jobs:
         with:
           prerelease: true
           files: ${{ env.ZIP_NAME }}
+          # Release 說明精簡格式（勿累積舊版長文）：本版變更 3-5 點＋安裝一句＋
+          # 簽章/影響一句＋待實測一句＋docs 連結；發版前換成本版變更，
+          # 詳細先寫入 docs/FEATURES.md、docs/ISSUES.md。
           body: |
-            愛翻譯（AI 翻譯）Windows 本地版 ${{ github.ref_name }}（preview prerelease，只打包、未正式發布）
+            愛翻譯（AI 翻譯）Windows 本地版 ${{ github.ref_name }}（preview prerelease）
 
-            ## 選包
-            - 下載本 Release 的 `AILiveTranslate-windows-v*.zip`（Windows 本地版唯一包，不分架構；需 Python 3.10 以上）。
-            - 不要下載 Android APK（`android-v*`）或插件包（`extension-v*`），那是其他平台。
-            - ffmpeg（LGPL 建置）與 yt-dlp 不內建在安裝包內，由使用者在元件頁觸發下載。
+            ## 本版變更
+            - 新增自動更新檢查：啟動背景查一次、有新版才提示；設定「版本與更新」顯示目前版號、上次檢查時間並可手動檢查，查不到明示「暫時查不到」。
+            - 更新頻道可選正式版／測試版（預設測試版；目前全為測試版，選正式版暫查不到新版），切換立即重查。
+            - 一鍵下載更新：確認才下載 ZIP 並驗大小，備份設定／金鑰／登入後覆蓋程式、保留 `data/`，失敗還原、成功自動重啟；手動解壓覆蓋保留 `data/` 仍可用。
+            - 沿用 v1.6.18 疊加不壓四角／聊天捲動／播放設定／介面減雜與 v1.6.17 自我測試／翻面／留言／QR 登入。
 
-            ## 啟動方式
-            - 解壓縮後雙擊 `AILiveTranslate/start.bat`，瀏覽器開啟 `http://127.0.0.1:8772`；黑色視窗不要關。
-            - 手機連區網：`start.bat --lan`，用主控台顯示的含 token 網址開啟，勿外流 token。
-
-            ## 本版內容（v1.6.19 自動檢查更新＋更新頻道＋一鍵下載覆蓋；含 v1.6.18 疊加不壓四角/聊天捲動/播放設定、v1.6.17 自我測試/翻面/留言/QR）
-            - 自動檢查更新（不用上架、免金鑰）：啟動時背景查一次 GitHub Releases（不擋啟動首屏，有新版才在首頁提示），設定頁「版本與更新」常駐目前版號、上次成功檢查時間與「檢查更新」手動按鈕。六版共用同一 repo 且全是 prerelease，不用 /releases/latest（只回非 prerelease 全 repo 最新一筆、不分平台），改打 releases 列表依 windows-v 前綴過濾、版號數字逐段比取最高；同版或較低不提示。ETag 快取（304 不計配額）存本機 data/update_check.json，不內建任何 token；查不到/逾時/配額用完顯示「暫時查不到，稍後再試」＋上次成功檢查時間，不假裝已是最新。
-            - 更新頻道：設定頁可選「正式版／測試版」，預設測試版。選測試版正式版與測試版都認、取版號最高；選正式版只認 prerelease=false 的 windows-v 版——目前發布的全部是測試版，選正式版會查不到新版，直到有正式版發布才會提示，介面白話明示。切換後立即重新檢查並顯示結果；頻道存使用者設定檔 data/config.json，覆蓋更新備份保留不重置。
-            - 一鍵下載更新（確認才下載，不背景偷下載）：有新版顯示新版號＋Release 說明摘要＋ZIP 大小，按「下載並更新（保留設定）」確認後下載並驗大小與 Release 資產一致，不一致停下白話報錯、不覆蓋。下載後解壓到暫存區驗包內版號，先備份全部使用者設定/金鑰/登入/資料庫檔（data/config.json、twitch_auth.json、bilibili_auth.json、app.db 等，備份在 data/update_backup-時間/），再由更新腳本等主程式結束後覆蓋程式（避開 Windows 執行中鎖檔與 start.bat），保留 data/ 設定與金鑰，失敗還原備份白話報錯（結果寫 data/update_result.json），成功自動重新啟動新版。手動下載 ZIP 解壓覆蓋、保留 data/ 的舊方式仍可用。
-            - 沿用 v1.6.18 疊加不壓四角/聊天可捲動/播放設定/介面減雜、v1.6.17 自我測試/Index 繁體把關/翻面/留言/QR 登入、v1.6.16 辨識退路。ffmpeg 維持 LGPL 外部下載、無 WASAPI 假裝、不繞禁止轉載。
-
-            ## 未驗證
-            - 待使用者真機實測（v1.6.19）：啟動後有新版時首頁是否提示、設定頁「版本與更新」目前版號/上次檢查時間/手動檢查、更新頻道切正式版顯示「目前沒有正式版」切回測試版立即重查、按「下載並更新」確認後下載驗大小、程式關閉自動覆蓋保留設定與金鑰並重新啟動新版（備份在 data/update_backup-時間/、結果 data/update_result.json）；以及 v1.6.18 疊加不壓四角/聊天捲動/播放設定、Windows 雙擊啟動、自我測試、B站 AI 翻譯、留言、QR 真帳號掃碼等既有項目。沙盒驗證：單元測試 380 項全過（新增 test_v1619 頻道/判定/備份還原）＋真 GitHub API 判定（發版前最新 windows-v1.6.18、1.6.18 基準已是最新、正式版頻道無正式版），不宣稱使用者電腦已確認正常。
+            安裝：下載 ZIP（需 Python 3.10+）解壓後雙擊 `AILiveTranslate/start.bat`，瀏覽器開 `http://127.0.0.1:8772`，黑色視窗不要關。
+            簽章／影響：preview 未簽章、未正式發布；ffmpeg（LGPL）與 yt-dlp 不內建，由元件頁觸發下載；覆蓋更新保留 `data/` 設定與金鑰。
+            待實測：真機複測更新提示／頻道切換／一鍵下載覆蓋保留設定並重啟，及雙擊啟動、自我測試、留言與 QR 真帳號掃碼。
+            詳細：[功能矩陣](https://github.com/JovianPulse/AITranslator/blob/main/docs/FEATURES.md)・[已知問題與待辦](https://github.com/JovianPulse/AITranslator/blob/main/docs/ISSUES.md)
