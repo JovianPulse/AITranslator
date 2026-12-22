@@ -14,9 +14,13 @@ from pathlib import Path
 BASE = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("AILT_DATA_DIR", BASE / "data"))
 TOOLS = BASE / "tools"
-VERSION = "1.6.18"
+VERSION = "1.6.19"
 SETTINGS_VERSION = 6
 CHANGELOG = [
+    {"version": "1.6.19", "date": "2026-12-22",
+     "items": ["自動檢查更新（不用上架、免金鑰）：啟動時背景查一次 GitHub Releases（不擋啟動首屏，有新版才在首頁提示），設定頁「版本與更新」常駐目前版號、上次成功檢查時間與手動檢查按鈕。六版共用同一 repo 且全是 prerelease，不用 /releases/latest（只回非 prerelease 全 repo 最新一筆、不分平台），改打 releases 列表依 windows-v 前綴過濾、版號數字逐段比取最高；同版或較低不提示。用 ETag 快取（304 不計配額）存本機，不內建任何 token；查不到/逾時/配額用完顯示「暫時查不到，稍後再試」＋上次成功檢查時間，不假裝已是最新",
+               "更新頻道可選正式版／測試版（設定頁「版本與更新」，預設測試版）：選測試版正式版與測試版都認、取版號最高；選正式版只認 prerelease=false 的 windows-v 版。目前全部是測試版，選正式版會查不到新版，直到有正式版發布才會提示，介面白話明示不假裝已是最新。切換後立即重新檢查並顯示結果；頻道存使用者設定檔，覆蓋更新備份保留不重置",
+               "一鍵下載更新（確認才下載，不背景偷下載）：有新版顯示新版號＋Release 說明摘要＋ZIP 大小，按「下載並更新」確認後下載並驗大小與 Release 資產一致，不一致停下白話報錯、不覆蓋。下載後解壓到暫存區驗包內版號，先備份全部使用者設定/金鑰/登入/資料庫檔（data/config.json、twitch_auth.json、bilibili_auth.json、app.db 等），再由更新腳本等主程式結束後覆蓋程式（避開 Windows 執行中鎖檔與 start.bat），保留 data/ 設定與金鑰，失敗還原備份白話報錯，成功自動重新啟動新版。手動覆蓋 ZIP 解壓保留 data/ 的舊方式仍可用"]},
     {"version": "1.6.18", "date": "2026-12-21",
      "items": ["疊加按鈕不再壓播放器四角（實測回報修正）：一般畫面移除播放器內的字幕開關（改用播放器下方控制列的「字幕：開/關」，不再壓左上頻道頭像/標題）；全螢幕/頁內放大改右側中段可收合「愛翻譯」控制列（字幕/翻面/聊天疊加/播放設定/退出集中在右邊中間，進全螢幕先展開約 6 秒自動收合、點「愛翻譯」再展開），不再壓右上 CC/設定齒輪、左上標題與右下控制列，退出鈕在控制列內可按、也可按 Esc。聊天疊加移至左側中段（上下各留 72/84px 避開播放器上下控制區），字幕縮寬避開疊加與控制列",
                "直播聊天可捲動看歷史＋不強制跳底：聊天清單與全螢幕聊天疊加都可捲動（overscroll 隔離、不與頁面捲動打架）；上滑看歷史時新訊息不把畫面拉回底部，顯示「↓ 回到底部（N則新訊息）」，按了或自己捲回底部才恢復自動跟隨。疊加先前 pointer-events 穿透不可互動，本版改可捲動並保留捲動位置（顯示最近 100 則）；重播 seek 重新對齊時若正在看歷史也不強制跳底，跟隨播放進度與手動捲動相容",
@@ -170,6 +174,9 @@ DEFAULTS = {
     "search_translate_enabled": True,
     "search_translate_original": False,
     "chat_send_tone": "casual",  # polite 禮貌 / casual 口語 / fan 粉絲聊天
+    # v1.6.19 更新頻道：prerelease 測試版（預設，正式版+測試版都認）/
+    # stable 正式版（只認 prerelease=false；目前全是測試版，選正式版查不到新版）
+    "update_channel": "prerelease",
 }
 # v1.4.1 供應商預設範本：套用只填端點與建議模型（模型欄已有值不覆寫），金鑰永遠自己填。
 # 本地範本（Ollama/LM Studio）免費離線、資料不離開電腦；雲端範本會送出文字/圖片/音訊、
@@ -1127,6 +1134,8 @@ def normalize_config(cfg):
     cfg["search_translate_original"] = bool(cfg.get("search_translate_original"))
     if cfg.get("chat_send_tone") not in ("polite", "casual", "fan"):
         cfg["chat_send_tone"] = "casual"
+    if cfg.get("update_channel") not in ("stable", "prerelease"):
+        cfg["update_channel"] = "prerelease"
     cfg["search_collapsed"] = cfg.get("search_collapsed") is not False
     cfg["chat_overlay_opacity"] = _clamp_num(cfg.get("chat_overlay_opacity"), 0.2, 1.0, 0.85, float)
     cfg["chat_overlay_font_size"] = int(_clamp_num(cfg.get("chat_overlay_font_size"), 11, 22, 14, float))
@@ -1210,6 +1219,481 @@ def import_config(old, data):
 def reset_config():
     """恢復預設（含清除金鑰）：回傳預設設定，呼叫端負責儲存。"""
     return normalize_config(dict(DEFAULTS))
+
+# ---------- v1.6.19 自動檢查更新（GitHub Releases，免上架、免金鑰） ----------
+# 六版共用同一 repo 且全是 prerelease，不能用 /releases/latest（只回非 prerelease
+# 的全 repo 最新一筆、不分平台）；改打 releases 列表，依 windows-v 前綴過濾、
+# 版號數字逐段比取最高。不內建 token（公開散布等於公開金鑰），只用標準庫 urllib；
+# ETag 快取（If-None-Match，304 不計配額）存本機 data/update_check.json。
+UPDATE_RELEASES_URL = ("https://api.github.com/repos/JovianPulse/AITranslator"
+                       "/releases?per_page=30")
+UPDATE_TAG_PREFIX = "windows-v"
+# 使用者資料/金鑰檔（全在 data/，ZIP 不含 data/，覆蓋程式不會動到；更新前仍全備份）
+USER_DATA_FILES = ("config.json", "twitch_auth.json", "bilibili_auth.json",
+                   "app.db", "app.db-wal", "app.db-shm", "update_check.json")
+_UPDATE_LOCK = threading.Lock()
+_UPDATE_STATE = {"status": "not_checked", "checking": False, "ok": False,
+                 "current_version": VERSION, "latest_version": "",
+                 "update_available": False, "release_notes_summary": "",
+                 "asset": None, "html_url": "", "last_success_at": "",
+                 "checked_at": "", "message": "尚未檢查更新",
+                 "channel": "prerelease", "channel_label": "測試版"}
+
+class UpdateError(Exception):
+    """更新下載/套用失敗（白話訊息，可直接顯示給使用者）。"""
+
+def parse_version_tuple(text):
+    """'1.6.19'/'v1.6.19' -> (1,6,19)；非純數字段回 None。"""
+    s = str(text or "").strip().lstrip("vV")
+    if not s:
+        return None
+    parts = s.split(".")
+    if not all(p.isdigit() for p in parts):
+        return None
+    return tuple(int(p) for p in parts)
+
+def _version_gt(a, b):
+    n = max(len(a), len(b))
+    return a + (0,) * (n - len(a)) > b + (0,) * (n - len(b))
+
+def _release_summary(body, limit=600):
+    lines = []
+    for raw in str(body or "").splitlines():
+        line = raw.strip().lstrip("#").strip()
+        if line.startswith(("- ", "* ")):
+            line = "・" + line[2:].strip()
+        if line:
+            lines.append(line)
+    text = "\n".join(lines)
+    return text[:limit] + ("…" if len(text) > limit else "")
+
+UPDATE_CHANNELS = {"stable": "正式版", "prerelease": "測試版"}
+
+def pick_latest_windows_release(releases, channel="prerelease"):
+    """從 releases 列表挑 windows-v 前綴、非 draft、含 ZIP 資產的最高版號。
+    channel=stable 只認 prerelease=false（正式版）；prerelease 兩者都認。
+    回傳 {version, tag, prerelease, summary, html_url, asset{name,size,url}} 或 None。"""
+    best = None
+    for rel in releases or []:
+        if not isinstance(rel, dict) or rel.get("draft"):
+            continue
+        if channel == "stable" and rel.get("prerelease"):
+            continue
+        tag = str(rel.get("tag_name") or "")
+        if not tag.startswith(UPDATE_TAG_PREFIX):
+            continue
+        ver_text = tag[len(UPDATE_TAG_PREFIX):]
+        ver = parse_version_tuple(ver_text)
+        if ver is None:
+            continue
+        asset = None
+        for a in rel.get("assets") or []:
+            name = str(a.get("name") or "")
+            if name.lower().endswith(".zip") and a.get("browser_download_url"):
+                if name.startswith("AILiveTranslate-windows-"):
+                    asset = a
+                    break
+                asset = asset or a
+        if not asset:
+            continue
+        if best is None or _version_gt(ver, best["_ver"]):
+            best = {"_ver": ver, "version": ver_text, "tag": tag,
+                    "prerelease": bool(rel.get("prerelease")),
+                    "summary": _release_summary(rel.get("body")),
+                    "html_url": str(rel.get("html_url") or ""),
+                    "asset": {"name": str(asset.get("name") or ""),
+                              "size": int(asset.get("size") or 0),
+                              "url": str(asset.get("browser_download_url") or "")}}
+    if best:
+        best.pop("_ver", None)
+    return best
+
+def _trim_releases(data):
+    out = []
+    for rel in data or []:
+        if not isinstance(rel, dict):
+            continue
+        out.append({"tag_name": rel.get("tag_name"), "draft": bool(rel.get("draft")),
+                    "prerelease": bool(rel.get("prerelease")),
+                    "body": str(rel.get("body") or "")[:4000],
+                    "html_url": rel.get("html_url"),
+                    "assets": [{"name": a.get("name"), "size": a.get("size"),
+                                "browser_download_url": a.get("browser_download_url")}
+                               for a in rel.get("assets") or []
+                               if isinstance(a, dict)]})
+    return out
+
+def _update_state_path(state_path=None):
+    return Path(state_path) if state_path else DATA / "update_check.json"
+
+def _load_update_cache(state_path=None):
+    try:
+        data = json.loads(_update_state_path(state_path).read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+def _save_update_cache(cache, state_path=None):
+    try:
+        p = _update_state_path(state_path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass  # 快取寫不進去不擋檢查結果
+
+def _time_label(epoch=None):
+    return time.strftime("%Y-%m-%d %H:%M:%S",
+                         time.localtime(epoch if epoch is not None else time.time()))
+
+def check_for_update(current=VERSION, state_path=None, opener=None, timeout=10,
+                     channel=None):
+    """查 GitHub Releases 判定是否有新版。網路/配額失敗回 status=unknown
+    （「暫時查不到，稍後再試」＋上次成功檢查時間），不假裝已是最新、不拋例外。"""
+    if channel not in UPDATE_CHANNELS:
+        try:
+            channel = load_config().get("update_channel")
+        except Exception:
+            channel = None
+    if channel not in UPDATE_CHANNELS:
+        channel = "prerelease"
+    cache = _load_update_cache(state_path)
+    last_success = str(cache.get("last_success_at") or "")
+    headers = {"Accept": "application/vnd.github+json",
+               "User-Agent": f"AITranslator-Windows/{current}"}
+    if cache.get("etag"):
+        headers["If-None-Match"] = str(cache["etag"])
+    req = urllib.request.Request(UPDATE_RELEASES_URL, headers=headers)
+    open_fn = opener or urllib.request.urlopen
+    releases, etag = None, cache.get("etag") or ""
+    try:
+        try:
+            with open_fn(req, timeout=timeout) as resp:
+                status = getattr(resp, "status", 200)
+                if status == 304:
+                    releases = cache.get("releases") or []
+                else:
+                    etag = resp.headers.get("ETag") or etag
+                    releases = _trim_releases(json.loads(resp.read().decode("utf-8")))
+        except urllib.error.HTTPError as e:
+            if e.code == 304:  # urllib 對 304 拋 HTTPError；用快取判定，不計配額
+                releases = cache.get("releases") or []
+            else:
+                raise
+    except Exception:
+        result = {"ok": False, "status": "unknown", "checking": False,
+                  "channel": channel, "channel_label": UPDATE_CHANNELS[channel],
+                  "current_version": current, "latest_version": "",
+                  "update_available": False, "release_notes_summary": "",
+                  "asset": None, "html_url": "",
+                  "last_success_at": last_success, "checked_at": _time_label(),
+                  "message": "暫時查不到，稍後再試（網路或 GitHub 查詢額度問題）"
+                             + (f"；上次成功檢查：{last_success}" if last_success
+                                else "；尚無成功檢查紀錄")}
+        with _UPDATE_LOCK:
+            _UPDATE_STATE.update(result)
+        return result
+    now_label = _time_label()
+    _save_update_cache({"etag": etag, "releases": releases,
+                        "last_success_at": now_label}, state_path)
+    latest = pick_latest_windows_release(releases, channel)
+    cur = parse_version_tuple(current) or (0,)
+    available = bool(latest and _version_gt(
+        parse_version_tuple(latest["version"]) or (0,), cur))
+    if latest is None and channel == "stable":
+        status, message = "no_stable_release", (
+            "目前沒有正式版可更新（目前發布的全部是測試版）；"
+            "選正式版會查不到新版，直到有正式版發布才會提示。"
+            "想收到測試版更新請把更新頻道切到「測試版」")
+    elif available:
+        status, message = "update_available", f"有新版 v{latest['version']} 可更新"
+    else:
+        status, message = "up_to_date", f"已是最新版（目前 v{current}）"
+    result = {"ok": True, "checking": False, "status": status,
+              "channel": channel, "channel_label": UPDATE_CHANNELS[channel],
+              "current_version": current,
+              "latest_version": latest["version"] if latest else "",
+              "update_available": available,
+              "release_notes_summary": latest["summary"] if latest else "",
+              "asset": latest["asset"] if latest else None,
+              "html_url": latest["html_url"] if latest else "",
+              "last_success_at": now_label, "checked_at": now_label,
+              "message": message}
+    with _UPDATE_LOCK:
+        _UPDATE_STATE.update(result)
+    return result
+
+def update_status_snapshot():
+    with _UPDATE_LOCK:
+        snap = dict(_UPDATE_STATE)
+    snap["current_version"] = VERSION
+    if not snap.get("last_success_at"):
+        snap["last_success_at"] = str(
+            _load_update_cache().get("last_success_at") or "")
+    return snap
+
+def start_background_update_check():
+    """啟動時背景查一次，不擋啟動首屏；有新版才在介面提示。"""
+    with _UPDATE_LOCK:
+        if _UPDATE_STATE.get("checking"):
+            return None
+        _UPDATE_STATE["checking"] = True
+    def _run():
+        try:
+            check_for_update()
+        except Exception:
+            with _UPDATE_LOCK:
+                _UPDATE_STATE["checking"] = False
+    t = threading.Thread(target=_run, daemon=True, name="update-check")
+    t.start()
+    return t
+
+def download_update_zip(asset, dest_dir, opener=None, timeout=120):
+    """下載更新 ZIP 並驗大小與 Release 資產 size 一致；不一致刪檔報錯、不覆蓋。"""
+    url = str((asset or {}).get("url") or "")
+    name = str((asset or {}).get("name") or "")
+    size = int((asset or {}).get("size") or 0)
+    parsed = urllib.parse.urlparse(url)
+    if (parsed.scheme != "https" or parsed.hostname != "github.com"
+            or "/JovianPulse/AITranslator/releases/download/" not in parsed.path
+            or not name.lower().endswith(".zip") or size <= 0
+            or size > 100 * 1024 * 1024):
+        raise UpdateError("更新檔案資訊不正確，已停止下載（未覆蓋任何檔案）")
+    dest_dir = Path(dest_dir)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest = dest_dir / Path(name).name
+    req = urllib.request.Request(
+        url, headers={"User-Agent": f"AITranslator-Windows/{VERSION}"})
+    open_fn = opener or urllib.request.urlopen
+    got = 0
+    try:
+        with open_fn(req, timeout=timeout) as resp, open(dest, "wb") as f:
+            while True:
+                chunk = resp.read(65536)
+                if not chunk:
+                    break
+                got += len(chunk)
+                if got > size:
+                    break
+                f.write(chunk)
+    except UpdateError:
+        raise
+    except Exception as e:
+        dest.unlink(missing_ok=True)
+        raise UpdateError(f"下載更新失敗：{e}。未覆蓋任何檔案，稍後再試") from e
+    if got != size:
+        dest.unlink(missing_ok=True)
+        raise UpdateError(
+            f"下載的檔案大小不對（收到 {got:,} bytes，應該是 {size:,} bytes），"
+            "已停止更新、未覆蓋任何檔案，請稍後重新下載")
+    return dest
+
+def stage_update_zip(zip_path, staging_dir, expected_version):
+    """解壓到暫存區並驗證包內 app.py 版號；防 zip 路徑穿越。回傳暫存程式根目錄。"""
+    staging_dir = Path(staging_dir)
+    if staging_dir.exists():
+        shutil.rmtree(staging_dir)
+    staging_dir.mkdir(parents=True)
+    try:
+        with zipfile.ZipFile(zip_path) as zf:
+            for info in zf.infolist():
+                target = (staging_dir / info.filename).resolve()
+                if not str(target).startswith(str(staging_dir.resolve())):
+                    raise UpdateError("更新包內容路徑異常，已停止更新（未覆蓋任何檔案）")
+            zf.extractall(staging_dir)
+    except UpdateError:
+        raise
+    except Exception as e:
+        raise UpdateError(f"更新包解壓失敗：{e}。未覆蓋任何檔案") from e
+    root = staging_dir / "AILiveTranslate"
+    if not (root / "app.py").exists():
+        root = staging_dir
+    app_py = root / "app.py"
+    if not app_py.exists():
+        raise UpdateError("更新包裡找不到程式檔 app.py，已停止更新（未覆蓋任何檔案）")
+    m = re.search(r'^VERSION\s*=\s*"([^"]+)"',
+                  app_py.read_text(encoding="utf-8", errors="replace"), re.M)
+    if not m or m.group(1) != expected_version:
+        raise UpdateError(
+            f"更新包版號不符（包內 {m.group(1) if m else '不明'}，"
+            f"預期 v{expected_version}），已停止更新、未覆蓋任何檔案")
+    return root
+
+def backup_user_data(data_dir, backup_dir):
+    """備份全部使用者設定/金鑰/登入/資料庫檔；回傳已備份檔名清單。"""
+    data_dir, backup_dir = Path(data_dir), Path(backup_dir)
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    saved = []
+    for name in USER_DATA_FILES:
+        src = data_dir / name
+        if src.is_file():
+            shutil.copy2(src, backup_dir / name)
+            saved.append(name)
+    return saved
+
+def restore_user_data(backup_dir, data_dir):
+    backup_dir, data_dir = Path(backup_dir), Path(data_dir)
+    data_dir.mkdir(parents=True, exist_ok=True)
+    restored = []
+    for name in USER_DATA_FILES:
+        src = backup_dir / name
+        if src.is_file():
+            shutil.copy2(src, data_dir / name)
+            restored.append(name)
+    return restored
+
+def apply_staged_update(staged_root, install_dir, data_dir=None, backup_dir=None):
+    """把暫存的新版程式覆蓋到安裝目錄（不動 data/ 使用者資料）。
+    先備份使用者資料與將被覆蓋的舊程式檔；任一步失敗還原備份並拋 UpdateError，
+    不留半套安裝。回傳 {files, backup_dir, backed_up}。"""
+    staged_root, install_dir = Path(staged_root), Path(install_dir)
+    data_dir = Path(data_dir) if data_dir else install_dir / "data"
+    backup_dir = Path(backup_dir) if backup_dir else (
+        data_dir / ("update_backup-" + time.strftime("%Y%m%d-%H%M%S")))
+    user_backup = backup_dir / "user_data"
+    program_backup = backup_dir / "program"
+    backed_up = backup_user_data(data_dir, user_backup)
+    staged_files = [p for p in staged_root.rglob("*") if p.is_file()
+                    and p.relative_to(staged_root).parts[0] != "data"]
+    added, overwritten = [], []
+    try:
+        for src in staged_files:
+            rel = src.relative_to(staged_root)
+            dest = install_dir / rel
+            if dest.exists():
+                keep = program_backup / rel
+                keep.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(dest, keep)
+                overwritten.append(rel)
+            else:
+                added.append(rel)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dest)
+    except Exception as e:
+        for rel in added:
+            (install_dir / rel).unlink(missing_ok=True)
+        for rel in overwritten:
+            try:
+                shutil.copy2(program_backup / rel, install_dir / rel)
+            except Exception:
+                pass
+        restore_user_data(user_backup, data_dir)
+        raise UpdateError(
+            f"更新覆蓋失敗，已還原備份、設定保留：{e}。請重新啟動後再試") from e
+    return {"files": len(staged_files), "backup_dir": str(backup_dir),
+            "backed_up": backed_up}
+
+def build_updater_script(staged_root, install_dir, data_dir, backup_dir,
+                         pid, relaunch_cmd):
+    """產生獨立更新腳本：等主程式結束（避開 Windows 鎖檔/執行中 start.bat）
+    後才覆蓋、失敗還原備份、寫結果檔並重新啟動新版。"""
+    cfg = {"staged": str(staged_root), "install": str(install_dir),
+           "data": str(data_dir), "backup": str(backup_dir), "pid": int(pid),
+           "relaunch": [str(x) for x in relaunch_cmd],
+           "user_files": list(USER_DATA_FILES)}
+    return (
+        "# 愛翻譯自動更新腳本（由主程式產生，等主程式結束後覆蓋並重啟）\n"
+        "import json, os, shutil, subprocess, sys, time\n"
+        "from pathlib import Path\n"
+        f"CFG = {cfg!r}\n"
+        "def wait_pid(pid):\n"
+        "    deadline = time.time() + 120\n"
+        "    while time.time() < deadline:\n"
+        "        if os.name == 'nt':\n"
+        "            import ctypes\n"
+        "            h = ctypes.windll.kernel32.OpenProcess(0x100000, False, pid)\n"
+        "            if not h:\n"
+        "                return\n"
+        "            ctypes.windll.kernel32.WaitForSingleObject(h, 500)\n"
+        "            ctypes.windll.kernel32.CloseHandle(h)\n"
+        "        else:\n"
+        "            try:\n"
+        "                os.kill(pid, 0)\n"
+        "            except OSError:\n"
+        "                return\n"
+        "            time.sleep(0.5)\n"
+        "def main():\n"
+        "    wait_pid(CFG['pid'])\n"
+        "    staged, install = Path(CFG['staged']), Path(CFG['install'])\n"
+        "    data, backup = Path(CFG['data']), Path(CFG['backup'])\n"
+        "    user_bak, prog_bak = backup / 'user_data', backup / 'program'\n"
+        "    result = {'ok': False, 'message': ''}\n"
+        "    added, overwritten = [], []\n"
+        "    try:\n"
+        "        user_bak.mkdir(parents=True, exist_ok=True)\n"
+        "        for name in CFG['user_files']:\n"
+        "            src = data / name\n"
+        "            if src.is_file():\n"
+        "                shutil.copy2(src, user_bak / name)\n"
+        "        for src in staged.rglob('*'):\n"
+        "            if not src.is_file():\n"
+        "                continue\n"
+        "            rel = src.relative_to(staged)\n"
+        "            if rel.parts[0] == 'data':\n"
+        "                continue\n"
+        "            dest = install / rel\n"
+        "            if dest.exists():\n"
+        "                keep = prog_bak / rel\n"
+        "                keep.parent.mkdir(parents=True, exist_ok=True)\n"
+        "                shutil.copy2(dest, keep)\n"
+        "                overwritten.append(rel)\n"
+        "            else:\n"
+        "                added.append(rel)\n"
+        "            dest.parent.mkdir(parents=True, exist_ok=True)\n"
+        "            shutil.copy2(src, dest)\n"
+        "        result = {'ok': True, 'message': '更新完成，設定已保留'}\n"
+        "    except Exception as e:\n"
+        "        for rel in added:\n"
+        "            try: (install / rel).unlink(missing_ok=True)\n"
+        "            except Exception: pass\n"
+        "        for rel in overwritten:\n"
+        "            try: shutil.copy2(prog_bak / rel, install / rel)\n"
+        "            except Exception: pass\n"
+        "        for name in CFG['user_files']:\n"
+        "            src = user_bak / name\n"
+        "            if src.is_file():\n"
+        "                try: shutil.copy2(src, data / name)\n"
+        "                except Exception: pass\n"
+        "        result = {'ok': False, 'message': '更新失敗，已還原備份：' + str(e)}\n"
+        "    try:\n"
+        "        data.mkdir(parents=True, exist_ok=True)\n"
+        "        (data / 'update_result.json').write_text(\n"
+        "            json.dumps(result, ensure_ascii=False), encoding='utf-8')\n"
+        "    except Exception:\n"
+        "        pass\n"
+        "    flags = 0x00000010 if os.name == 'nt' else 0  # CREATE_NEW_CONSOLE\n"
+        "    subprocess.Popen(CFG['relaunch'], cwd=str(install),\n"
+        "                     creationflags=flags, close_fds=True)\n"
+        "main()\n")
+
+def prepare_update(asset, expected_version, install_dir=None, data_dir=None,
+                   opener=None):
+    """下載→驗大小→暫存解壓驗版號→備份設定→寫更新腳本。
+    不覆蓋執行中程式；呼叫端啟動腳本後結束主程式，腳本覆蓋並重啟。"""
+    install_dir = Path(install_dir) if install_dir else BASE
+    data_dir = Path(data_dir) if data_dir else DATA
+    staging = data_dir / "update_staging"
+    zip_path = download_update_zip(asset, staging, opener=opener)
+    staged_root = stage_update_zip(zip_path, staging / "extracted",
+                                   expected_version)
+    backup_dir = data_dir / ("update_backup-" + time.strftime("%Y%m%d-%H%M%S"))
+    backed_up = backup_user_data(data_dir, backup_dir / "user_data")
+    relaunch = [sys.executable, str(install_dir / "app.py")] + sys.argv[1:]
+    script = staging / "apply_update.py"
+    script.write_text(build_updater_script(
+        staged_root, install_dir, data_dir, backup_dir, os.getpid(), relaunch),
+        encoding="utf-8")
+    return {"script": str(script), "staged_root": str(staged_root),
+            "backup_dir": str(backup_dir), "backed_up": backed_up,
+            "version": expected_version}
+
+def launch_prepared_update(prepared):
+    """啟動更新腳本（獨立程序）並安排主程式結束；腳本等結束後覆蓋並重啟。"""
+    kwargs = {"cwd": str(BASE), "close_fds": True}
+    if os.name == "nt":
+        kwargs["creationflags"] = 0x00000010  # CREATE_NEW_CONSOLE
+    subprocess.Popen([sys.executable, prepared["script"]], **kwargs)
+    threading.Timer(1.0, lambda: os._exit(0)).start()
+
 
 def merge_config(old, new):
     cfg = dict(old)
@@ -8907,6 +9391,7 @@ input,select,textarea{scroll-margin-bottom:45vh;font-size:16px}
 <button class="ghost" onclick="show('pairing')">配對</button>
 </nav>
 <main>
+<div id="updateBanner" class="card hidden" role="status"></div>
 <section id="home">
  <div class="card"><h3>你要翻譯什麼？</h3>
   <div class="entrygrid">
@@ -9352,6 +9837,15 @@ input,select,textarea{scroll-margin-bottom:45vh;font-size:16px}
 <div id="computeBox" class="mut">載入運算配置中…</div>
 <details><summary>更新紀錄（v__VERSION__）</summary><div id="changelogBox" class="mut"></div></details>
 </div>
+<div class="card"><h3>版本與更新</h3>
+<p class="mut">目前版本：<b>v__VERSION__</b>。啟動時會在背景自動查一次 GitHub Releases 有沒有新版（免金鑰、不擋使用，有新版才提示）；也可按下方按鈕手動檢查。確認後才下載，不會背景偷下載；更新會先備份設定與金鑰、覆蓋程式保留設定，失敗還原備份，成功自動重新啟動。</p>
+<label>更新頻道</label><select id="updateChannel" onchange="setUpdateChannel(this.value)">
+<option value="prerelease">測試版（預設，正式版＋測試版都提示）</option>
+<option value="stable">正式版（只提示正式版）</option></select>
+<p class="mut">目前發布的全部是測試版：選「正式版」會查不到新版，直到有正式版發布才會提示；想收到目前的更新請選「測試版」。切換後會立即重新檢查。</p>
+<div id="updateBox" class="mut">載入更新狀態中…</div>
+<div class="row"><button class="ghost" id="updateCheckBtn" onclick="checkUpdate()">檢查更新</button><button id="updateApplyBtn" class="hidden" onclick="applyUpdate()">下載並更新（保留設定）</button></div>
+<div id="updateMsg" class="mut" style="margin-top:6px"></div></div>
 <div class="card"><h3>模型設定（① 語音轉文字／② 文字翻譯分開看）</h3><div id="engineOverview" class="mut">載入引擎總覽中…</div>
 <p class="mut">改完欄位離開輸入框就會自動儲存並立即套用，不用重開程式；下方狀態會跟著更新。費用與隱私：雲端服務會收到你送出的文字/圖片/音訊，可能依用量收費；本地服務（Ollama/LM Studio/127.0.0.1）不離開電腦、免費。金鑰只存本機 data/config.json、遮罩顯示、匯出/匯入不含，請勿貼到聊天或公開場合。</p>
 <div id="setMsg" class="mut"></div>
@@ -9483,7 +9977,7 @@ async function api(path,opt={}){opt.headers={...(opt.headers||{}),...H,'Content-
  if(!r.ok){const e=new Error(d.error||('HTTP '+r.status));e.data=d;throw e}return d}
 let cfg={},currentUrl='';
 function show(id){['home','dialog','voice','screen','components','settings','pairing'].forEach(x=>document.getElementById(x).classList.toggle('hidden',x!==id));
- window.scrollTo({top:0});if(id==='components')loadComponents();if(id==='settings'){loadInventory();loadFeatureStatus()}if(id==='screen'||id==='dialog'||id==='voice')loadFeatureStatus()}
+ window.scrollTo({top:0});if(id==='components')loadComponents();if(id==='settings'){loadInventory();loadFeatureStatus();loadUpdateStatus()}if(id==='screen'||id==='dialog'||id==='voice')loadFeatureStatus()}
 function goVideo(){show('home');setTimeout(()=>document.getElementById('videoSection').scrollIntoView({behavior:'smooth',block:'start'}),50)}
 function tab(t){if(t==='search')expandSearch();else collapseSearch()}
 let searchCollapsed=true;
@@ -9512,7 +10006,60 @@ function toggleSubtitleVisible(){setSubtitleVisible(!subtitleVisible);
 function collapseSearchAndShowStage(){setSearchCollapsed(true);
  setTimeout(()=>document.getElementById('playerCard').scrollIntoView({behavior:'smooth',block:'start'}),60)}
 const LANGS={'zh-TW':'繁體中文','zh-CN':'簡體中文','en':'英文','ja':'日文','ko':'韓文','yue':'粵語','es':'西班牙文','fr':'法文','de':'德文','vi':'越南文','th':'泰文','id':'印尼文'};
-async function init(){const s=await api('/api/status');cfg=s.config;
+
+// ---------- v1.6.19 自動檢查更新 ----------
+let updateInfo=null;
+function fmtBytes(n){if(!n)return '大小不明';if(n<1024)return n+' bytes';
+ if(n<1024*1024)return (n/1024).toFixed(1)+' KB';return (n/1024/1024).toFixed(2)+' MB'}
+function renderUpdate(u){updateInfo=u;const box=document.getElementById('updateBox');
+ const banner=document.getElementById('updateBanner');
+ const applyBtn=document.getElementById('updateApplyBtn');
+ if(box){let html='目前版本：<b>v'+escapeHtml(u.current_version||'')+'</b>'
+  +'；上次成功檢查：'+escapeHtml(u.last_success_at||'尚無紀錄');
+  if(u.checking)html+='<br>正在背景檢查更新…';
+  else if(u.status==='update_available'&&u.asset){
+   html+='<br><span class="ok">有新版 v'+escapeHtml(u.latest_version)+' 可更新</span>'
+    +'（'+escapeHtml(u.asset.name)+'，'+fmtBytes(u.asset.size)+'）';
+   if(u.release_notes_summary)html+='<div class="cue" style="white-space:pre-wrap">'
+    +escapeHtml(u.release_notes_summary)+'</div>';
+  }else if(u.status==='unknown')html+='<br><span class="err">'+escapeHtml(u.message)+'</span>';
+  else if(u.status==='up_to_date')html+='<br><span class="ok">已是最新版</span>';
+  else if(u.status==='no_stable_release')html+='<br>'+escapeHtml(u.message);
+  const chSel=document.getElementById('updateChannel');
+  if(chSel&&u.channel)chSel.value=u.channel;
+  box.innerHTML=html}
+ if(applyBtn)applyBtn.classList.toggle('hidden',!(u.update_available&&u.asset));
+ if(banner){if(u.update_available&&u.asset){banner.classList.remove('hidden');
+   banner.innerHTML='<b>有新版 v'+escapeHtml(u.latest_version)+' 可更新</b>'
+    +'（目前 v'+escapeHtml(u.current_version)+'，下載 '+fmtBytes(u.asset.size)
+    +'，保留設定與金鑰） <button onclick="show(\'settings\')">到設定頁更新</button>'}
+  else banner.classList.add('hidden')}}
+async function loadUpdateStatus(retry=0){try{const d=await api('/api/update/status');
+  renderUpdate(d.update);
+  if(d.update.checking&&retry<3)setTimeout(()=>loadUpdateStatus(retry+1),3000)}
+ catch(e){}}
+async function checkUpdate(){const btn=document.getElementById('updateCheckBtn');
+ const msg=document.getElementById('updateMsg');btn.disabled=true;
+ msg.textContent='正在檢查更新…';
+ try{const d=await api('/api/update/check',{method:'POST',body:'{}'});
+  renderUpdate(d.update);msg.textContent=d.update.message}
+ catch(e){msg.textContent='暫時查不到，稍後再試（'+e.message+'）'}
+ btn.disabled=false}
+async function setUpdateChannel(channel){const msg=document.getElementById('updateMsg');
+ msg.textContent='切換頻道並重新檢查中…';
+ try{const d=await api('/api/update/channel',{method:'POST',body:JSON.stringify({channel})});
+  renderUpdate(d.update);msg.textContent=d.note}
+ catch(e){msg.textContent='頻道切換失敗：'+e.message;loadUpdateStatus()}}
+async function applyUpdate(){if(!updateInfo||!updateInfo.update_available)return;
+ const msg=document.getElementById('updateMsg');
+ if(!confirm('下載並更新到 v'+updateInfo.latest_version+'（'+fmtBytes(updateInfo.asset.size)
+   +'）？\n會先備份設定與金鑰，程式關閉後自動覆蓋更新（保留設定）並重新啟動；失敗會還原備份。'))return;
+ const btn=document.getElementById('updateApplyBtn');btn.disabled=true;
+ msg.textContent='正在下載並驗證新版，程式即將關閉更新，請稍候…';
+ try{const d=await api('/api/update/apply',{method:'POST',body:JSON.stringify({confirm:true})});
+  msg.textContent=d.note;alert(d.note)}
+ catch(e){msg.textContent=e.message;btn.disabled=false}}
+async function init(){loadUpdateStatus();const s=await api('/api/status');cfg=s.config;
  const sel=document.getElementById('targetLang');
  const langOpts=Object.entries(LANGS).map(([k,v])=>`<option value="${k}">${v}</option>`).join('');
  sel.innerHTML=langOpts;
@@ -11683,6 +12230,8 @@ def make_handler(app):
                                        "hardware": hardware_profile(cfg),
                                        "vulkan": vulkan_probe(cfg),
                                        "download": dict(_sherpa_dl_state)})
+                if u.path == "/api/update/status":
+                    return self._json({"ok": True, "update": update_status_snapshot()})
                 if u.path == "/api/changelog":
                     return self._json({"version": VERSION, "changelog": CHANGELOG})
                 if u.path == "/api/twitch/auth/status":
@@ -11991,6 +12540,43 @@ def make_handler(app):
                                        "config": mask_config(disk),
                                        "features": feature_status(disk),
                                        "note": note})
+                if u.path == "/api/update/check":
+                    return self._json({"ok": True, "update": check_for_update(
+                        channel=cfg.get("update_channel"))})
+                if u.path == "/api/update/channel":
+                    channel = body.get("channel")
+                    if channel not in UPDATE_CHANNELS:
+                        return self._json({"ok": False,
+                            "error": "更新頻道只能選正式版或測試版"}, 400)
+                    cfg = merge_config(cfg, {"update_channel": channel})
+                    save_config(cfg)
+                    info = check_for_update(channel=channel)
+                    return self._json({"ok": True, "channel": channel,
+                                       "update": info,
+                                       "note": f"更新頻道已切換為{UPDATE_CHANNELS[channel]}，"
+                                               "已立即重新檢查：" + info["message"]})
+                if u.path == "/api/update/apply":
+                    if body.get("confirm") is not True:
+                        return self._json({"ok": False,
+                            "error": "下載更新前請先確認（確認後才會下載，不會背景偷下載）"}, 400)
+                    info = check_for_update(channel=cfg.get("update_channel"))
+                    if not info.get("ok"):
+                        return self._json({"ok": False, "update": info,
+                            "error": info["message"] + "。未下載、未覆蓋任何檔案"}, 502)
+                    if not info.get("update_available"):
+                        return self._json({"ok": False, "update": info,
+                            "error": info["message"] + "，不需更新"}, 409)
+                    try:
+                        prepared = prepare_update(info["asset"],
+                                                  info["latest_version"])
+                    except UpdateError as e:
+                        return self._json({"ok": False, "error": str(e)}, 502)
+                    launch_prepared_update(prepared)
+                    return self._json({"ok": True, "update": info,
+                        "note": f"新版 v{info['latest_version']} 已下載並驗證完成，"
+                                "設定已備份。程式即將關閉、自動覆蓋更新（保留設定與金鑰）"
+                                "並重新啟動；若更新失敗會還原備份，結果寫在 "
+                                "data/update_result.json。請稍候新視窗開啟後重新整理頁面。"})
                 if u.path == "/api/settings":
                     cfg = merge_config(cfg, body); save_config(cfg); TRANSLATOR.clear()
                     verified, disk, bad = verify_saved_config(cfg)
@@ -12368,6 +12954,7 @@ def main():
         print(f"App 本地版串流模式：App 位址填 http://{lan_ip()}:{args.port}，token 填上方 token，貼直播連結即可（不用麥克風）")
         print(f"空間版連本地版 Whisper：空間版設定填位址 http://{lan_ip()}:{args.port} 與上方 token（瀏覽器直連，CORS/PNA 已開放，token 一律驗證）")
         print("聊天室翻譯：在影片頁貼 YouTube/Twitch 公開直播連結，按「開啟聊天室翻譯」（免登入免金鑰）；空間/App/插件可輪詢 /api/extension/chat/messages（帶 token）")
+    start_background_update_check()  # 背景查更新，不擋啟動；有新版才在介面提示
     print("按 Ctrl+C 結束")
     try:
         server.serve_forever()
