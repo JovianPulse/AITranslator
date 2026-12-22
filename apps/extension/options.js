@@ -277,7 +277,7 @@ $("twitchLogout").addEventListener("click",async()=>{
   try{
     const st=await send({type:"twitchAuthStatus"});
     if(st&&st.ok&&st.status&&!st.status.loggedIn){
-      box.textContent="尚未登入 Twitch，沒有可登出的 token。";
+      box.textContent="目前尚未官方登入 Twitch，沒有可登出的 token。";
       refreshTwitchStatus();return;
     }
     const r=await send({type:"twitchLogout"});
