@@ -25,7 +25,7 @@ import UniformTypeIdentifiers
 // 不用捲到「關於」才看得到。
  var appVersionText: String {
     let v = Bundle.main.infoDictionary?[
-        "CFBundleShortVersionString"] as? String ?? "0.1.8"
+        "CFBundleShortVersionString"] as? String ?? "0.1.9"
     return "愛翻譯 macOS v\(v)（ad-hoc 簽章、未公證）"
 }
 
@@ -1933,6 +1933,10 @@ struct TextImageView: View {
                         }
                     }
                 }
+                if let note = TranslateTemplatesCore.visionGuardNote(
+                    kind: settings.currentTemplateKind) {
+                    BoundaryNote(text: note)
+                }
                 if let image {
                     Image(nsImage: image)
                         .resizable().scaledToFit()
@@ -2061,6 +2065,159 @@ struct TextImageView: View {
     }
 }
 
+// PLaMo 3 Translate＋Hy-MT3 範本卡（非預設、不改 ① 辨識）：
+// 一鍵套用讀回、價格/授權/資料各一句、金鑰 Keychain 遮罩、
+// 連線測試分項、停用還原原引擎、本地模型目錄。
+struct TranslateTemplateCard: View {
+    @EnvironmentObject var settings: SettingsStore
+    @Binding var status: String
+    @State private var plamoTrial = false
+    @State private var hymtModel = TranslateTemplatesCore.hymtModel
+    @State private var hymtSingapore = true
+    @State private var localHost =
+        TranslateTemplatesCore.defaultLocalHost
+    @State private var testing = false
+
+    private var kind: TranslateTemplatesCore.Kind {
+        settings.currentTemplateKind
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("PLaMo 3 Translate／Hy-MT3（② 文字翻譯範本）")
+                .font(.headline)
+            BoundaryNote(text: "非預設、需主動套用；只改 ② 文字翻譯，不改 ① 語音辨識。\(TranslateTemplatesCore.textOnlyNote)")
+            if kind != .generic {
+                Text("狀態：已啟用 \(settings.effectiveEngineSummary)")
+                    .font(.footnote).foregroundColor(.green)
+                    .fixedSize(horizontal: false, vertical: true)
+                if kind.isCloud {
+                    SecureField(
+                        "API 金鑰（\(maskedSecret(settings.apiKey))，存 Keychain、遮罩、不匯出）",
+                        text: $settings.apiKey)
+                    Text("金鑰狀態：" + maskedSecret(settings.apiKey))
+                        .font(.footnote)
+                }
+                HStack(spacing: 8) {
+                    Button(testing ? "測試中…" : "連線測試（分項）") {
+                        testing = true
+                        Task {
+                            status = await TranslationService(
+                                settings: settings).testTemplate()
+                            testing = false
+                        }
+                    }
+                    .buttonStyle(.bordered).frame(minHeight: 44)
+                    .disabled(testing)
+                    Button("停用並還原原引擎") {
+                        let ok = settings.disableTranslateTemplate()
+                        status = ok
+                            ? "已停用並還原：" + settings.effectiveEngineSummary
+                            : "停用失敗：" + settings.lastSaveError
+                    }
+                    .buttonStyle(.bordered).frame(minHeight: 44)
+                }
+            }
+            if !settings.lastFallbackNote.isEmpty {
+                Text("⚠️ " + settings.lastFallbackNote)
+                    .font(.footnote).foregroundColor(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Divider()
+            Text("PLaMo 3 Translate").font(.subheadline).bold()
+            Picker("PLaMo 版本", selection: $plamoTrial) {
+                Text("正式版 plamo-3.0-translate").tag(false)
+                Text("試用版（至 2027-01-31 免費）").tag(true)
+            }
+            Button("套用 PLaMo 範本") {
+                let ok = settings.applyPlamoTemplate(trial: plamoTrial)
+                status = ok
+                    ? "已套用並保存：" + settings.effectiveEngineSummary
+                        + "。請填自己金鑰後做連線測試。"
+                    : "套用失敗：" + settings.lastSaveError
+            }
+            .buttonStyle(.borderedProminent).frame(minHeight: 44)
+            BoundaryNote(text: TranslateTemplatesCore.plamoPriceNote)
+            BoundaryNote(text: TranslateTemplatesCore.plamoLicenseNote)
+            BoundaryNote(text: TranslateTemplatesCore.plamoDataNote)
+            Divider()
+            Text("Hy-MT3（騰訊混元 TokenHub）")
+                .font(.subheadline).bold()
+            Picker("Hy-MT3 模型", selection: $hymtModel) {
+                Text("hy-mt3-pro（預設）")
+                    .tag(TranslateTemplatesCore.hymtModel)
+                Text("hy-mt3-plus")
+                    .tag(TranslateTemplatesCore.hymtPlusModel)
+                Text("hy-mt3-lite")
+                    .tag(TranslateTemplatesCore.hymtLiteModel)
+            }
+            Picker("Hy-MT3 節點", selection: $hymtSingapore) {
+                Text("新加坡（優先）").tag(true)
+                Text("廣州").tag(false)
+            }
+            BoundaryNote(text: "兩節點金鑰不互通，以控制台顯示為準。")
+            Button("套用 Hy-MT3 範本") {
+                let ok = settings.applyHymtTemplate(
+                    model: hymtModel, singapore: hymtSingapore)
+                status = ok
+                    ? "已套用並保存：" + settings.effectiveEngineSummary
+                        + "。請填自己金鑰後做連線測試。"
+                    : "套用失敗：" + settings.lastSaveError
+            }
+            .buttonStyle(.borderedProminent).frame(minHeight: 44)
+            BoundaryNote(text: TranslateTemplatesCore.hymtPriceNote)
+            BoundaryNote(text: TranslateTemplatesCore.hymtLicenseNote)
+            BoundaryNote(text: TranslateTemplatesCore.hymtDataNote)
+            Divider()
+            DisclosureGroup("本地模型目錄（品質級推薦）") {
+                BoundaryNote(text: TranslateTemplatesCore.localCatalogNote)
+                BoundaryNote(text: TranslateTemplatesCore.localCatalogHint)
+                BoundaryNote(text: TranslateTemplatesCore.memoryAdvice(
+                    memoryGB: Double(
+                        ProcessInfo.processInfo.physicalMemory)
+                        / 1_073_741_824))
+                ForEach(TranslateTemplatesCore.localCatalog) { e in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(e.line).font(.footnote)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if let url = URL(string: e.url) {
+                            Link("官方來源（Hugging Face）", destination: url)
+                                .font(.footnote)
+                        }
+                        #if os(macOS)
+                        Text(e.ollamaPull).font(.caption)
+                            .textSelection(.enabled)
+                        #endif
+                    }
+                }
+                BoundaryNote(text: TranslateTemplatesCore.hymtOllamaNote)
+                #if os(iOS)
+                TextField("電腦區網 IP（例 192.168.1.10）",
+                          text: $localHost)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .keyboardType(.numbersAndPunctuation)
+                #endif
+                ForEach(TranslateTemplatesCore.localTemplates) { tpl in
+                    Button("套用本地範本：\(tpl.name)") {
+                        let ok = settings.applyLocalTemplate(
+                            tpl, host: localHost)
+                        status = ok
+                            ? "已套用並保存："
+                                + settings.effectiveEngineSummary
+                                + "。請確認電腦端服務已啟動後做連線測試。"
+                            : "套用失敗：" + settings.lastSaveError
+                    }
+                    .buttonStyle(.bordered).frame(minHeight: 44)
+                }
+                BoundaryNote(text: "下載權重需你確認後自行從官方連結下載，App 不打包權重；本地 GGUF 未實跑驗證。")
+            }
+        }
+        .padding(10)
+        .background(Color.accentColor.opacity(0.08))
+        .cornerRadius(10)
+    }
+}
+
 // ---------- 設定 ----------
 
 struct SettingsView: View {
@@ -2121,6 +2278,7 @@ struct SettingsView: View {
                 .padding(10)
                 .background(Color.accentColor.opacity(0.08))
                 .cornerRadius(10)
+                TranslateTemplateCard(status: $testResult)
                 Picker("翻譯引擎", selection: Binding(
                     get: { settings.backendType },
                     set: { type in
@@ -2199,7 +2357,7 @@ struct SettingsView: View {
             }
             Section("字幕與精修") {
                 Toggle("顯示翻譯字幕", isOn: $settings.subtitleVisible)
-                Toggle("雙軌精修（需啟用 Index 範本）",
+                Toggle("雙軌精修（需啟用 Index／PLaMo／Hy-MT3 範本）",
                        isOn: $settings.refineEnabled)
                 TextField("術語表（每行 原文=譯文）",
                           text: $settings.translationGlossary, axis: .vertical)
@@ -2211,7 +2369,7 @@ struct SettingsView: View {
                 LoginSectionView()
             }
             Section("關於") {
-                Text(appVersionText + "：程式內說明精簡，功能不變。")
+                Text(appVersionText + "：新增 PLaMo 3 Translate／Hy-MT3 範本與本地模型目錄。")
                 BoundaryNote(text: "首次開啟請右鍵「打開」（ad-hoc 未公證）；系統音訊需螢幕錄製、語音需麥克風權限，更新後可能要重新授權。")
             }
         }
