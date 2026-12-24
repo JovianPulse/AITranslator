@@ -67,6 +67,9 @@ jobs:
       - name: Fixture test_v078
         working-directory: apps/extension
         run: node tests/test_v078.js
+      - name: Fixture test_v079
+        working-directory: apps/extension
+        run: node tests/test_v079.js
       - name: Version
         working-directory: apps/extension
         run: |
@@ -103,11 +106,11 @@ jobs:
             愛翻譯（AI 翻譯）瀏覽器插件 v${{ env.VER }}（prerelease）
 
             ## 本版變更
-            - 說明文案精簡：popup、浮動面板（譯／聊／史／評／播）、設定／登入／後端、聊天填框與留言面板過長說明縮成一句白話，重複刪除、詳細收合。
-            - 必要邊界各留一句：需 Windows 本地後端、不能連 Muse、Google 未實作 OAuth 走官方頁、B站 QR 非官方端點。
-            - 功能與入口不刪，浮動按鈕維持右側中段不擋四角。
+            - ②文字翻譯新增 PLaMo 3 Translate（正式版預設、試用版至 2027-01-31）與 Hy-MT3（pro 預設、plus/lite、新加坡優先/廣州）一鍵範本：非預設、只改②不改①辨識、金鑰自填遮罩不匯出、套用讀回、失敗退回原引擎/原文、顯示實際引擎。
+            - 官方 prompt 接字幕/聊天/彈幕/留言/搜尋/精修，簡轉繁把關；純文字，圖文只翻 OCR 後文字。
+            - 本地模型目錄四級＋llama.cpp/Ollama 區網範本（需連電腦後端）；連線測試分項含實翻一句。
 
             安裝：桌機 Edge／Chrome 解壓 ZIP 後開發者模式「載入未封裝」選資料夾；Firefox 桌面以 about:debugging 暫時載入 XPI。
             簽章／影響：XPI 未簽章，Firefox Android 不能直接安裝（需 AMO 簽章），重啟後暫時載入消失。
-            待實測：真瀏覽器逐頁確認精簡文案與浮動面板（fixture 測試含 test_v078）。
+            待實測：真瀏覽器直連與真金鑰實翻、本地後端區網連線（fixture 測試含 test_v079，mock 未宣稱真 API 通）。
             詳細：[功能矩陣](https://github.com/JovianPulse/AITranslator/blob/main/docs/FEATURES.md)・[已知問題與待辦](https://github.com/JovianPulse/AITranslator/blob/main/docs/ISSUES.md)
