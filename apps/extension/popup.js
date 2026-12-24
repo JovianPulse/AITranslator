@@ -5,7 +5,7 @@ for(const[v,t]of LANGS){const o=document.createElement("option");o.value=v;o.tex
 let settings={};
 async function load(){const got=await api.storage.local.get("settings");settings=Object.assign({enabled:true,bilingual:true,targetLang:"zh-TW",backend:"none",refineEnabled:true,searchTranslateEnabled:true},got.settings||{});render();
 const r=await sendMsg({type:"recommend"});
-const rec=r&&r.recommend;const st=r&&r.status;const confList=st?[st.local.configured?"本地版":null,st.openai.configured?"雲端/本機相容":null].filter(Boolean):[];const conf=st?("\n已設定："+(confList.length?confList.join("＋"):"無")):"";$("status").textContent=rec?"推薦路徑："+rec.label+"\n"+rec.reason+conf+"\n下一步：開啟影片，有字幕請開 CC。":"尚未設定後端：點下方設定，選本地版或雲端。插件不能連 Muse。";}
+const rec=r&&r.recommend;const st=r&&r.status;const confList=st?[st.local.configured?"本地版":null,st.openai.configured?"雲端/本機相容":null].filter(Boolean):[];const conf=st?("\n已設定："+(confList.length?confList.join("＋"):"無")+(st.translateEngine?"\n實際②翻譯引擎："+st.translateEngine:"")):"";$("status").textContent=rec?"推薦路徑："+rec.label+"\n"+rec.reason+conf+"\n下一步：開啟影片，有字幕請開 CC。":"尚未設定後端：點下方設定，選本地版或雲端。插件不能連 Muse。";}
 function render(){$("enabledBtn").textContent=settings.enabled?"字幕翻譯：開啟中（點按關閉）":"字幕翻譯：已關閉（點按開啟）";$("enabledBtn").classList.toggle("off",!settings.enabled);$("bilingual").checked=!!settings.bilingual;$("refineEnabled").checked=settings.refineEnabled!==false;$("biliTranslateResults").checked=settings.searchTranslateEnabled!==false;$("targetLang").value=settings.targetLang;}
 async function save(patch){const got=await api.storage.local.get("settings");settings=Object.assign({},got.settings||{},patch);await api.storage.local.set({settings});render();}
 document.querySelectorAll(".tabs button").forEach((b)=>b.addEventListener("click",()=>{document.querySelectorAll(".tabs button").forEach((x)=>x.classList.toggle("on",x===b));for(const t of["video","text","voice","search"])$("tab-"+t).classList.toggle("hidden",t!==b.dataset.tab);}));
@@ -15,7 +15,7 @@ $("refineEnabled").addEventListener("change",(e)=>save({refineEnabled:e.target.c
 $("targetLang").addEventListener("change",(e)=>save({targetLang:e.target.value}));
 $("textTranslate").addEventListener("click",async()=>{const text=$("textInput").value.trim();if(!text){$("textResult").textContent="請先貼上文字。";return;}$("textResult").textContent="翻譯中…";
 const r=await sendMsg({type:"translate",text});
-$("textResult").textContent=r&&r.ok?r.translated+(r.fallbackUsed?"\n（主後端失敗，已用備援後端）":""):"翻譯失敗："+((r&&r.error)||"無回應")+"\n下一步：檢查後端設定與連線測試。";});
+$("textResult").textContent=r&&r.ok?r.translated+(r.backend?"\n（引擎："+r.backend+"）":"")+(r.fallbackNote?"\n"+r.fallbackNote:r.fallbackUsed?"\n（主後端失敗，已用備援後端）":""):"翻譯失敗："+((r&&r.error)||"無回應")+"\n下一步：檢查後端設定與連線測試。";});
 $("copyText").addEventListener("click",()=>navigator.clipboard&&navigator.clipboard.writeText($("textResult").textContent));
 function openApp(hash){window.open(api.runtime.getURL("app.html"+hash));}
 $("openImage").addEventListener("click",()=>openApp("#image"));
