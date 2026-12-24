@@ -41,6 +41,10 @@
 <option value="ollama">Ollama（本機 http://localhost:11434/v1）</option>
 <option value="lmstudio">LM Studio（本機 http://localhost:1234/v1）</option>
 <option value="bilibili-index">Bilibili Index-Translate（免費公開 API，免申請）</option>
+<option value="plamo">PLaMo 3 Translate（雲端，只改②翻譯）</option>
+<option value="hymt">Hy-MT3（騰訊混元雲端，只改②翻譯）</option>
+<option value="plamo-local">本地 PLaMo（電腦後端，只改②翻譯）</option>
+<option value="hymt-local">本地 Hy-MT3（電腦後端，只改②翻譯）</option>
 <option value="custom">自訂端點</option></select>
 <button id="applyPreset" type="button">套用範本位址與模型（不覆寫金鑰）</button>
 <div id="presetNote" class="note"></div>
@@ -54,6 +58,12 @@
 <textarea id="refineGlossary" rows="4" style="width:100%;padding:11px;font-size:15px;box-sizing:border-box" placeholder="原文=譯名，一行一個"></textarea>
 <label><input type="checkbox" id="searchTranslateEnabled" style="width:auto"> 翻譯 Bilibili 搜尋結果（失敗保留原文）</label>
 </div>
+<div id="tplBox" class="warn" style="display:none;margin-top:10px">
+<b id="tplTitle">翻譯範本</b>：非預設、套用才用，只改②文字翻譯不改①辨識；金鑰自填遮罩保存、不匯出，換供應商不沿用別家金鑰。
+<label>模型</label><select id="tplVariant"></select>
+<label id="tplNodeLabel" style="display:none">節點（兩站金鑰不互通）</label><select id="tplNode" style="display:none"></select>
+<div id="tplNote" class="note"></div>
+</div>
 <label>① 語音轉文字端點</label><input id="sttEndpoint" placeholder="https://api.openai.com/v1">
 <label>① 辨識模型（手填或選清單）</label><input id="sttModel" list="sttModels" placeholder="whisper-1"><datalist id="sttModels"></datalist>
 <button class="listModels" data-kind="stt" type="button">取得辨識模型清單</button>
@@ -66,6 +76,13 @@
 <label>視覺 OCR 模型（留空沿用翻譯，需支援圖片）</label><input id="visionModel" list="visionModels" placeholder="留空沿用翻譯模型"><datalist id="visionModels"></datalist>
 <button class="listModels" data-kind="vision" type="button">取得視覺模型清單</button>
 <label>視覺 OCR 金鑰（留空沿用翻譯金鑰）</label><input id="visionKey" type="password" autocomplete="off">
+<details><summary>本地模型目錄（PLaMo／Hy-MT3，需連電腦後端）</summary>
+<p class="note">插件不含模型、不下載權重；本地模型在電腦跑（llama.cpp／Ollama），填電腦區網 IP 套用範本後按連線測試。小模型短句夠用，俚語/上下文/專有名詞弱於 8B。</p>
+<div id="localCatalog" class="note" style="white-space:pre-wrap"></div>
+<label>電腦區網 IP</label><input id="localHost" placeholder="192.168.1.10">
+<div id="localTplBtns"></div>
+<p class="note">權重在電腦下載：<a href="https://huggingface.co/pfnet" target="_blank" rel="noopener">pfnet（PLaMo GGUF）</a>・<a href="https://huggingface.co/tencent" target="_blank" rel="noopener">tencent（Hy-MT3 GGUF）</a>；Hy-MT3 Ollama 未實機驗證。</p>
+</details>
 </fieldset>
 <details><summary>進階設定（備援、逾時、重試、溫度、串流、外觀）</summary>
 <label>備援順序（主後端失敗時）</label><select id="fallbackOrder">
