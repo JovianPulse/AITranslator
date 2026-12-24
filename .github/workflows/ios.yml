@@ -100,11 +100,12 @@ jobs:
             愛翻譯（AI 翻譯）iOS ${{ github.ref_name }}（prerelease，未簽章）
 
             ## 本版變更
-            - 程式內說明精簡：首屏、設定、引擎、登入、聊天／留言、播放設定、自我測試、ReplayKit 說明縮成一句白話，重複刪除。
-            - 設定頁版本長文移除，詳細改看 docs；必要邊界各留一句（未簽章、ReplayKit 錄製指示、B站禁止轉載、畫質、登入）。
-            - 功能與四入口順序不變。
+            - ②文字翻譯新增 PLaMo 3 Translate（正式/試用至 2027-01-31）與 Hy-MT3（pro/plus/lite、新加坡優先/廣州）一鍵範本：金鑰自填存 Keychain 遮罩、連線測試分項、失敗退回原引擎、停用還原，非預設、不改 ①辨識。
+            - 官方 prompt 格式（chat_template_kwargs／Hy-MT3 官方中文 prompt），接字幕/聊天/留言/搜尋/發言草稿與雙軌精修；純文字模型圖文只翻 OCR 文字。
+            - 本地模型目錄卡（四級、品質級推薦）：手機不塞 LLM 翻譯，連電腦區網本地後端（llama.cpp/Ollama 範本＋連線測試）。
+            - 價格/授權/資料送出各一句（2026-12-24 查證）；說明精簡不回退。
 
             安裝：模擬器 .app zip 供模擬器測試；IPA 未簽章，無法直接安裝到真 iPhone。
-            簽章／影響：未簽章建置，需 Apple Developer 簽章／TestFlight 才能裝真機；未真機實測，僅 CI 模擬器建置＋單元測試。
-            待實測：真機確認各頁文案體感與 ReplayKit 廣播流程（無 iPhone 未證明）。
+            簽章／影響：未簽章建置，需 Apple Developer 簽章／TestFlight 才能裝真機；未真機實測（無 iPhone），僅 CI 模擬器建置＋單元測試。
+            待實測：真金鑰連線、區網本地後端與本地 GGUF 均未實測（mock 驗證）。
             詳細：[功能矩陣](https://github.com/JovianPulse/AITranslator/blob/main/docs/FEATURES.md)・[已知問題與待辦](https://github.com/JovianPulse/AITranslator/blob/main/docs/ISSUES.md)
