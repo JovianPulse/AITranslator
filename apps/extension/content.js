@@ -244,7 +244,7 @@
     });
   }
   function entryLabel(e) {
-    return e.status === "refined" || e.status === "refined-retry" ? "✓精修（Index）"
+    return e.status === "refined" || e.status === "refined-retry" ? "✓精修"
       : e.status === "pending" ? "快速譯文・精修中…"
       : e.status === "unavailable" ? "快速譯文・精修不可用"
       : e.status === "degraded" ? "快速譯文・精修降載保留"
@@ -262,7 +262,7 @@
       row.className = "ailt-hist-row";
       row.textContent = "[" + entryLabel(e) + "・" + e.engine + "] " + (e.refined || e.fast || e.orig);
       row.title = "原文：" + e.orig + "\n快速譯文（" + e.engine + "）：" + e.fast +
-        (e.refined ? "\n精修譯文（Index）：" + e.refined : "") + "\n狀態：" + entryLabel(e);
+        (e.refined ? "\n精修譯文：" + e.refined : "") + "\n狀態：" + entryLabel(e);
       row.addEventListener("click", () => {
         row.textContent = "原文：" + e.orig + "｜快速：" + e.fast +
           (e.refined ? "｜精修：" + e.refined : "") + "｜" + entryLabel(e) + "・" + e.engine;
@@ -283,11 +283,10 @@
   }
   function queueRefine(e) {
     if (!settings || settings.refineEnabled === false) { e.status = "fast"; return; }
-    if (!settings.indexTranslateEnabled || !settings.localUrl) {
+    if (!settings.refineAvailable) {
       e.status = "unavailable";
-      refineNoteShown = !settings.indexTranslateEnabled
-        ? "精修不可用：未啟用 Index 範本，只顯示快速軌。"
-        : "精修不可用：未連 Windows 本地版，只顯示快速軌。";
+      refineNoteShown = settings.refineReason ||
+        "精修不可用：未啟用 Index 範本，只顯示快速軌。";
       return;
     }
     e.status = "pending";
@@ -315,7 +314,7 @@
           // 只替換對應句：仍是目前顯示句才換字（同元素，不跳動）；已過句只更新歷史
           if (currentEntryId === e.id) {
             lineTrans.textContent = stripTerminalPeriod(e.refined);
-            setStatus("✓精修（Index，經本地版代理）・快速軌引擎 " + e.engine + "｜" + diagSummary());
+            setStatus("✓精修・快速軌引擎 " + e.engine + "｜" + diagSummary());
           }
         } else {
           e.status = res.status || "kept-fast";
