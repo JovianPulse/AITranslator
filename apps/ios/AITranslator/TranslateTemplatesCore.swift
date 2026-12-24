@@ -271,13 +271,13 @@ public enum TranslateTemplatesCore {
         case .plamoCloud:
             return keyPresent
                 ? "PLaMo 3 Translate（\(m)）"
-                : "PLaMo 範本已套用，未填金鑰（目前退回原引擎或原文）"
+                : "PLaMo 3 Translate（\(m)）範本已套用，未填金鑰（目前退回原引擎或原文）"
         case .hymtCloud:
             let node = norm(endpoint).lowercased() == hymtEndpointSG
                 ? "新加坡" : "廣州"
             return keyPresent
                 ? "Hy-MT3（\(m)／\(node)）"
-                : "Hy-MT3 範本已套用，未填金鑰（目前退回原引擎或原文）"
+                : "Hy-MT3（\(m)／\(node)）範本已套用，未填金鑰（目前退回原引擎或原文）"
         case .plamoLocal:
             return "本地 PLaMo（電腦後端／\(m)）"
         case .hymtLocal:
