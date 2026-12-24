@@ -781,6 +781,26 @@ public final class SettingsStore: ObservableObject {
         didSet { UserDefaults.standard.set(translationGlossary,
                                            forKey: "translationGlossary") }
     }
+    // PLaMo/Hy-MT3 範本（非預設，不改 ① 辨識）：範本 id＋套用前
+    // 原引擎快照（停用還原／失敗退回用）；金鑰只存 Keychain。
+    @Published public var translateTemplateId: String {
+        didSet { UserDefaults.standard.set(translateTemplateId,
+                                           forKey: "translateTemplateId") }
+    }
+    @Published public var prevBackendRaw: String {
+        didSet { UserDefaults.standard.set(prevBackendRaw,
+                                           forKey: "prevBackendRaw") }
+    }
+    @Published public var prevEndpoint: String {
+        didSet { UserDefaults.standard.set(prevEndpoint,
+                                           forKey: "prevEndpoint") }
+    }
+    @Published public var prevModel: String {
+        didSet { UserDefaults.standard.set(prevModel,
+                                           forKey: "prevModel") }
+    }
+    // 最近一次範本失敗退回明示（介面顯示，不持久化）
+    @Published public var lastFallbackNote: String = ""
 
     public init() {
         let d = UserDefaults.standard
@@ -817,6 +837,10 @@ public final class SettingsStore: ObservableObject {
         biliDanmaku = d.object(forKey: "biliDanmaku") as? Bool ?? true
         biliSearchTypeIdx = d.object(forKey: "biliSearchTypeIdx") as? Int ?? 0
         translationGlossary = d.string(forKey: "translationGlossary") ?? ""
+        translateTemplateId = d.string(forKey: "translateTemplateId") ?? ""
+        prevBackendRaw = d.string(forKey: "prevBackendRaw") ?? ""
+        prevEndpoint = d.string(forKey: "prevEndpoint") ?? ""
+        prevModel = d.string(forKey: "prevModel") ?? ""
         refineEnabled = d.object(forKey: "refineEnabled") as? Bool ?? true
         fullscreenLandscapeRight = d.object(
             forKey: "fullscreenLandscapeRight") as? Bool ?? true
@@ -835,6 +859,7 @@ public final class SettingsStore: ObservableObject {
     // 已套用／失敗，不再無條件宣稱已套用、實際仍用舊引擎。
     @discardableResult
     public func applyBackend(_ type: BackendType) -> Bool {
+        if !translateTemplateId.isEmpty { translateTemplateId = "" }
         backendType = type
         let ok = UserDefaults.standard.string(forKey: "backendType")
             == type.rawValue && backendType == type
@@ -873,9 +898,126 @@ public final class SettingsStore: ObservableObject {
         }
         return ok
     }
+    // 目前範本種類：旗標與端點/模型對不上（手改）視為一般端點。
+    public var currentTemplateKind: TranslateTemplatesCore.Kind {
+        guard backendType == .openAICompatible,
+              TranslateTemplatesCore.templateMatches(
+                translateTemplateId, endpoint: endpoint,
+                model: model) else { return .generic }
+        return TranslateTemplatesCore.kindOf(
+            endpoint: endpoint, model: model)
+    }
+    public var hasPrevEngine: Bool {
+        switch BackendType(rawValue: prevBackendRaw) {
+        case .indexTranslate: return true
+        case .windowsLocal:
+            return !windowsURL.trimmingCharacters(
+                in: .whitespaces).isEmpty
+        case .openAICompatible:
+            return !prevEndpoint.trimmingCharacters(
+                    in: .whitespaces).isEmpty
+                && !prevModel.trimmingCharacters(
+                    in: .whitespaces).isEmpty
+        default: return false
+        }
+    }
+    // 一鍵範本套用＋讀回驗證：快照原引擎、換供應商不帶舊金鑰
+    // （舊金鑰存 Keychain 供停用還原，範本金鑰分開存）。
+    @discardableResult
+    public func applyTranslateTemplate(id: String, endpoint newEndpoint: String,
+                                       model newModel: String) -> Bool {
+        let oldEndpoint = endpoint
+        if currentTemplateKind == .generic {
+            prevBackendRaw = backendType.rawValue
+            prevEndpoint = endpoint
+            prevModel = model
+            KeychainStore.save(apiKey, account: "prevApiKey")
+        } else if !apiKey.isEmpty {
+            KeychainStore.save(apiKey,
+                               account: "tplKey-" + translateTemplateId)
+        }
+        endpoint = newEndpoint
+        model = newModel
+        if !TranslateTemplatesCore.keepKeyFor(
+            currentEndpoint: oldEndpoint, newEndpoint: newEndpoint) {
+            apiKey = KeychainStore.load(account: "tplKey-" + id)
+        }
+        let backendOK = applyBackend(.openAICompatible)
+        translateTemplateId = id
+        lastFallbackNote = ""
+        let d = UserDefaults.standard
+        let ok = backendOK
+            && d.string(forKey: "endpoint") == newEndpoint
+            && d.string(forKey: "model") == newModel
+            && d.string(forKey: "translateTemplateId") == id
+            && currentTemplateKind != .generic
+        if !ok {
+            lastSaveError = "範本套用失敗（保存讀回不一致），目前可能仍是舊引擎；請檢查後再試。"
+        }
+        return ok
+    }
+    @discardableResult
+    public func applyPlamoTemplate(trial: Bool) -> Bool {
+        applyTranslateTemplate(
+            id: TranslateTemplatesCore.templatePlamo,
+            endpoint: TranslateTemplatesCore.plamoEndpoint,
+            model: trial ? TranslateTemplatesCore.plamoTrialModel
+                         : TranslateTemplatesCore.plamoModel)
+    }
+    @discardableResult
+    public func applyHymtTemplate(model hymtModel: String,
+                                  singapore: Bool) -> Bool {
+        applyTranslateTemplate(
+            id: TranslateTemplatesCore.templateHymt,
+            endpoint: singapore
+                ? TranslateTemplatesCore.hymtEndpointSG
+                : TranslateTemplatesCore.hymtEndpointGZ,
+            model: hymtModel)
+    }
+    @discardableResult
+    public func applyLocalTemplate(
+        _ tpl: TranslateTemplatesCore.LocalTemplate,
+        host: String) -> Bool {
+        applyTranslateTemplate(
+            id: tpl.templateId,
+            endpoint: TranslateTemplatesCore.localEndpoint(
+                host: host, port: tpl.port),
+            model: tpl.model)
+    }
+    // 停用還原套用前引擎（含端點/模型/金鑰）；無快照退回既有邏輯。
+    @discardableResult
+    public func disableTranslateTemplate() -> Bool {
+        if !translateTemplateId.isEmpty && !apiKey.isEmpty {
+            KeychainStore.save(apiKey,
+                               account: "tplKey-" + translateTemplateId)
+        }
+        guard let prev = BackendType(rawValue: prevBackendRaw),
+              !prevBackendRaw.isEmpty else {
+            translateTemplateId = ""
+            return disableIndexTemplate()
+        }
+        if !prevEndpoint.isEmpty { endpoint = prevEndpoint }
+        model = prevModel
+        apiKey = KeychainStore.load(account: "prevApiKey")
+        let ok = applyBackend(prev)
+        prevBackendRaw = ""; prevEndpoint = ""; prevModel = ""
+        lastFallbackNote = ""
+        return ok
+    }
     // 目前有效設定（介面顯示用，與實際呼叫一致）：引擎＋實際
     // 端點／模型／金鑰狀態（遮罩）。
     public var effectiveEngineSummary: String {
+        let kind = currentTemplateKind
+        if kind != .generic {
+            var out = "目前翻譯引擎："
+                + TranslateTemplatesCore.engineName(
+                    kind: kind, endpoint: endpoint, model: model,
+                    keyPresent: !apiKey.isEmpty)
+            if kind.isCloud {
+                out += "／金鑰 " + maskedSecret(apiKey)
+            }
+            return out
+        }
         switch backendType {
         case .none:
             return "目前翻譯引擎：未設定（只顯示原文）"
@@ -899,6 +1041,9 @@ public final class SettingsStore: ObservableObject {
         switch backendType {
         case .none: return false
         case .openAICompatible:
+            if currentTemplateKind.isCloud && apiKey.isEmpty {
+                return false
+            }
             return !endpoint.trimmingCharacters(in: .whitespaces).isEmpty
                 && !model.trimmingCharacters(in: .whitespaces).isEmpty
         case .windowsLocal:
@@ -909,6 +1054,13 @@ public final class SettingsStore: ObservableObject {
     }
 
     public var backendDescription: String {
+        let kind = currentTemplateKind
+        if kind != .generic {
+            return "翻譯：" + TranslateTemplatesCore.engineName(
+                kind: kind, endpoint: endpoint, model: model,
+                keyPresent: !apiKey.isEmpty)
+                + "（純文字，只翻文字；失敗退回原引擎或原文）"
+        }
         switch backendType {
         case .none:
             return "尚未設定翻譯後端，只顯示原文；請到「設定」填端點／模型／金鑰或本地版位址。iOS 版不能直接連 Muse。"
@@ -1026,7 +1178,9 @@ public struct TranslationService {
         case .none:
             throw TranslationError.noBackend
         case .openAICompatible:
-            return try await translateOpenAI(text, target: target, context: context)
+            return try await translateWithTemplateFallback(
+                text, sourceLang: sourceLang, target: target,
+                purpose: purpose, context: context)
         case .windowsLocal:
             return try await translateWindows(text, sourceLang: sourceLang, target: target, context: context)
         case .indexTranslate:
@@ -1059,10 +1213,74 @@ public struct TranslationService {
         }
     }
 
+    // 範本翻譯＋失敗退回原引擎明示（lastFallbackNote 介面顯示）。
+    private func translateWithTemplateFallback(
+        _ text: String, sourceLang: String?, target: String,
+        purpose: BilibiliCore.IndexPurpose,
+        context: [String]) async throws -> String {
+        let kind = settings.currentTemplateKind
+        do {
+            let out = try await translateOpenAI(
+                text, target: target, purpose: purpose,
+                context: context)
+            if kind != .generic { settings.lastFallbackNote = "" }
+            return out
+        } catch {
+            guard kind != .generic else { throw error }
+            if let out = try? await fallbackToPrevious(
+                text, sourceLang: sourceLang, target: target,
+                purpose: purpose, context: context) {
+                settings.lastFallbackNote =
+                    TranslateTemplatesCore.fallbackNote(
+                        kind: kind, fellBack: true)
+                return out
+            }
+            settings.lastFallbackNote =
+                TranslateTemplatesCore.fallbackNote(
+                    kind: kind, fellBack: false)
+            throw error
+        }
+    }
+    private func fallbackToPrevious(
+        _ text: String, sourceLang: String?, target: String,
+        purpose: BilibiliCore.IndexPurpose,
+        context: [String]) async throws -> String {
+        switch BackendType(rawValue: settings.prevBackendRaw) {
+        case .indexTranslate:
+            return try await IndexTranslateQueue.shared.enqueue {
+                try await translateOpenAI(
+                    text, target: target,
+                    baseOverride: BilibiliCore.indexTranslateBaseURL,
+                    modelOverride: BilibiliCore.indexTranslateModel,
+                    useKey: false, indexTemplate: true,
+                    purpose: purpose, context: context)
+            }
+        case .windowsLocal:
+            return try await translateWindows(
+                text, sourceLang: sourceLang, target: target,
+                context: context)
+        case .openAICompatible:
+            guard !settings.prevEndpoint.isEmpty,
+                  !settings.prevModel.isEmpty else {
+                throw TranslationError.noBackend
+            }
+            return try await translateOpenAI(
+                text, target: target,
+                baseOverride: settings.prevEndpoint,
+                modelOverride: settings.prevModel,
+                keyOverride: KeychainStore.load(
+                    account: "prevApiKey"),
+                purpose: purpose, context: context)
+        default:
+            throw TranslationError.noBackend
+        }
+    }
+
     private func translateOpenAI(_ text: String, target: String,
                                  baseOverride: String? = nil,
                                  modelOverride: String? = nil,
                                  useKey: Bool = true,
+                                 keyOverride: String? = nil,
                                  indexTemplate: Bool = false,
                                  purpose: BilibiliCore.IndexPurpose = .chat,
                                  systemPromptOverride: String? = nil,
@@ -1070,6 +1288,12 @@ public struct TranslationService {
                                  isZhRetry: Bool = false)
         async throws -> String {
         if baseOverride == nil {
+            let kind0 = settings.currentTemplateKind
+            if kind0.isCloud && settings.apiKey.isEmpty {
+                throw TranslationError.network(
+                    kind0.displayName
+                    + " 範本已套用但未填金鑰：請到設定填自己金鑰（Keychain 遮罩保存），目前退回原引擎或原文。")
+            }
             guard settings.hasBackend else {
                 throw TranslationError.noBackend
             }
@@ -1090,47 +1314,77 @@ public struct TranslationService {
                 req.setValue(value, forHTTPHeaderField: field)
             }
         }
-        if useKey && !settings.apiKey.isEmpty {
-            req.setValue("Bearer \(settings.apiKey)", forHTTPHeaderField: "Authorization")
+        let effKey = keyOverride ?? settings.apiKey
+        if useKey && !effKey.isEmpty {
+            req.setValue("Bearer \(effKey)", forHTTPHeaderField: "Authorization")
         }
-        var systemPrompt: String
-        if let override = systemPromptOverride {
-            systemPrompt = override
-        } else if indexTemplate {
-            systemPrompt = BilibiliCore.indexPrompt(
-                purpose: purpose, targetLang: target,
-                glossary: settings.translationGlossary)
-        } else {
-            systemPrompt = "你是即時翻譯。把使用者給的文字翻成"
-                + languageName(target)
-                + "，只輸出譯文，不要解釋、不要加引號。"
-                + "表情符號、連結與 @提及保留原文。"
-                + "未完句不要補成完整句、不要加句尾句點（。或 .），"
-                + "保留原語氣與問號／驚嘆。"
-        }
-        if target == "zh-TW" {
-            systemPrompt += "\n" + TraditionalChinese.promptRequirement
+        let effModel = modelOverride ?? settings.model
+        let kind = indexTemplate ? TranslateTemplatesCore.Kind.generic
+            : TranslateTemplatesCore.kindOf(
+                endpoint: base, model: effModel)
+        var body: [String: Any]
+        if kind != .generic && systemPromptOverride == nil {
+            // 官方格式：PLaMo chat_template_kwargs（無 system）／
+            // 本地 [plamo-translate] system／Hy-MT3 官方中文 prompt。
+            // 上下文/術語走官方欄位；簡轉繁把關在回傳後處理。
+            var ctxParts = context
             if isZhRetry {
-                systemPrompt += "上一版仍有簡體字或粵語書面語，"
-                    + "這次逐字檢查，全部改用繁體字形與台灣詞彙，"
-                    + "不要用嘅、咗、喺、唔係等粵語字詞。"
+                ctxParts.append("上一版仍有簡體字或粵語書面語，這次全部改用繁體中文（台灣）字形與詞彙。")
+            }
+            body = TranslateTemplatesCore.buildBody(
+                kind: kind, model: effModel, text: text,
+                targetCode: target,
+                glossary: settings.translationGlossary,
+                context: ctxParts.joined(separator: "\n"))
+        } else {
+            var systemPrompt: String
+            if let override = systemPromptOverride {
+                systemPrompt = override
+            } else if indexTemplate {
+                systemPrompt = BilibiliCore.indexPrompt(
+                    purpose: purpose, targetLang: target,
+                    glossary: settings.translationGlossary)
+            } else {
+                systemPrompt = "你是即時翻譯。把使用者給的文字翻成"
+                    + languageName(target)
+                    + "，只輸出譯文，不要解釋、不要加引號。"
+                    + "表情符號、連結與 @提及保留原文。"
+                    + "未完句不要補成完整句、不要加句尾句點（。或 .），"
+                    + "保留原語氣與問號／驚嘆。"
+            }
+            if target == "zh-TW" {
+                systemPrompt += "\n"
+                    + TraditionalChinese.promptRequirement
+                if isZhRetry {
+                    systemPrompt += "上一版仍有簡體字或粵語書面語，"
+                        + "這次逐字檢查，全部改用繁體字形與台灣詞彙，"
+                        + "不要用嘅、咗、喺、唔係等粵語字詞。"
+                }
+            }
+            systemPrompt += SentenceSegmenter.contextInstruction(
+                context: context)
+            body = [
+                "model": effModel,
+                "temperature": indexTemplate ? 0 : 0.2,
+                "messages": [
+                    ["role": "system", "content": systemPrompt],
+                    ["role": "user", "content": text],
+                ],
+            ]
+            if indexTemplate {
+                body["chat_template_kwargs"] = ["enable_thinking": false]
             }
         }
-        systemPrompt += SentenceSegmenter.contextInstruction(
-            context: context)
-        var body: [String: Any] = [
-            "model": modelOverride ?? settings.model,
-            "temperature": indexTemplate ? 0 : 0.2,
-            "messages": [
-                ["role": "system", "content": systemPrompt],
-                ["role": "user", "content": text],
-            ],
-        ]
-        if indexTemplate {
-            body["chat_template_kwargs"] = ["enable_thinking": false]
-        }
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let data = try await perform(req)
+        let data: Data
+        do {
+            data = try await perform(req)
+        } catch TranslationError.http(let code, let errBody)
+            where kind != .generic {
+            throw TranslationError.network(
+                TranslateTemplatesCore.friendlyHttpError(
+                    kind: kind, code: code, body: errBody))
+        }
         guard let json = LiveChatCore.parseJSON(data),
               let choices = json["choices"] as? [Any],
               let first = choices.first as? [String: Any],
@@ -1148,6 +1402,7 @@ public struct TranslationService {
             if let retry = try? await translateOpenAI(
                 text, target: target, baseOverride: baseOverride,
                 modelOverride: modelOverride, useKey: useKey,
+                keyOverride: keyOverride,
                 indexTemplate: indexTemplate, purpose: purpose,
                 systemPromptOverride: systemPromptOverride,
                 context: context, isZhRetry: true) {
@@ -1198,8 +1453,32 @@ public struct TranslationService {
     public func refineBatch(_ lines: [String], context: String,
                             targetLang: String? = nil)
         async -> [String]? {
-        guard settings.backendType == .indexTranslate,
-              settings.refineEnabled, !lines.isEmpty else { return nil }
+        guard settings.refineEnabled, !lines.isEmpty,
+              settings.backendType == .indexTranslate
+                || settings.currentTemplateKind != .generic
+        else { return nil }
+        if settings.currentTemplateKind != .generic {
+            // 雙軌精修走範本官方格式，context 供理解、術語套用；
+            // 編號行對齊不一致逐句，任一失敗保留快速譯文。
+            let target0 = targetLang ?? settings.targetLang
+            let numbered0 = BilibiliCore.numberedBatchText(lines)
+            if let out = try? await translateOpenAI(
+                numbered0, target: target0, purpose: .subtitle,
+                context: context.isEmpty ? [] : [context]),
+               let parsed = BilibiliCore.parseNumberedBatch(
+                   out, count: lines.count) {
+                return parsed
+            }
+            var results0: [String] = []
+            for line in lines {
+                guard let out = try? await translateOpenAI(
+                    line, target: target0, purpose: .subtitle,
+                    context: context.isEmpty ? [] : [context])
+                else { return nil }
+                results0.append(out)
+            }
+            return results0
+        }
         let target = targetLang ?? settings.targetLang
         let numbered = BilibiliCore.numberedBatchText(lines)
         let prompt = BilibiliCore.refinePrompt(
@@ -1245,6 +1524,12 @@ public struct TranslationService {
         async throws -> String {
         let prompt = BilibiliCore.draftPrompt(
             tone: tone, targetLangName: languageName(targetLang))
+        if settings.currentTemplateKind != .generic {
+            // 發言草稿走範本官方格式，語氣放 context；只產生草稿。
+            return try await translateOpenAI(
+                text, target: targetLang, purpose: .chat,
+                context: [prompt])
+        }
         if settings.backendType == .indexTranslate {
             return try await IndexTranslateQueue.shared.enqueue {
                 try await translateOpenAI(
@@ -1406,6 +1691,44 @@ public struct TranslationService {
     }
 
     // Index 連線測試：文字與圖文分開測，回傳白話結果含延遲。
+    // 範本連線測試分項：端點/金鑰/模型/實際翻譯（日文→繁中
+    // 一句），不經退回、不假裝成功；無金鑰明示未測真 API。
+    public func testTemplate() async -> String {
+        let kind = settings.currentTemplateKind
+        guard kind != .generic else {
+            return "範本測試：目前未啟用 PLaMo/Hy-MT3 範本。"
+        }
+        var lines: [String] = []
+        let ep = settings.endpoint
+        lines.append("端點：" + ep
+            + (URL(string: ep) != nil ? "（格式正確）" : "（格式不正確）"))
+        if kind.isCloud {
+            lines.append("金鑰：" + maskedSecret(settings.apiKey)
+                + "（Keychain 遮罩保存、不匯出）")
+        } else {
+            lines.append("金鑰：本地端點免金鑰")
+        }
+        lines.append("模型：" + settings.model)
+        if kind.isCloud && settings.apiKey.isEmpty {
+            lines.append("實際翻譯：未填金鑰，未測真 API。")
+            return lines.joined(separator: "\n")
+        }
+        let start = Date()
+        do {
+            let out = try await translateOpenAI(
+                "こんにちは、今日の配信へようこそ！",
+                target: "zh-TW", purpose: .chat)
+            lines.append(String(
+                format: "實際翻譯成功（%.1f 秒）：%@",
+                Date().timeIntervalSince(start), out))
+        } catch {
+            let msg = (error as? LocalizedError)?.errorDescription
+                ?? error.localizedDescription
+            lines.append("實際翻譯失敗：\(msg)")
+        }
+        return lines.joined(separator: "\n")
+    }
+
     public func testIndexText() async -> String {
         let start = Date()
         do {
