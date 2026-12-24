@@ -14,7 +14,7 @@
 | 版本 | 目錄 | 目前已發佈 | 本版重點 |
 |---|---|---|---|
 | Android App | `apps/android/` | [v1.6.27 prerelease](https://github.com/JovianPulse/AITranslator/releases/tag/android-v1.6.27)（debug 簽章、四 ABI；解除安裝重裝、設定／模型重置） | PLaMo 3 Translate／Hy-MT3 雲端範本＋本地模型目錄（CI／mock 驗證，真金鑰待實測）；含 v1.6.26 說明精簡、v1.6.25 更新檢查 |
-| Windows 本地版 | `apps/windows/` | [v1.6.20 prerelease](https://github.com/JovianPulse/AITranslator/releases/tag/windows-v1.6.20)（preview 未簽章；覆蓋更新保留 `data/`） | PLaMo／Hy-MT3 範本＋本地目錄＋說明精簡（mock 驗證，真金鑰／GGUF／真機待實測）；含 v1.6.19 更新檢查 |
+| Windows 本地版 | `apps/windows/` | [v1.6.20 prerelease](https://github.com/JovianPulse/AITranslator/releases/tag/windows-v1.6.20)（ZIP 732,947 bytes，preview 未簽章；覆蓋更新保留 `data/`） | PLaMo／Hy-MT3 範本＋本地目錄＋說明精簡（mock 驗證，真金鑰／GGUF／真機待實測）；含 v1.6.19 更新檢查 |
 | 瀏覽器插件 | `apps/extension/` | [v0.7.9 prerelease](https://github.com/JovianPulse/AITranslator/releases/tag/extension-v0.7.9)（ZIP／XPI，XPI 未簽章） | PLaMo／Hy-MT3 範本＋本地目錄（fixture／mock 驗證，真瀏覽器與真金鑰待實測）；含 v0.7.8 說明精簡 |
 | iOS 原型 | `apps/ios/` | [v0.4.8 unsigned prerelease](https://github.com/JovianPulse/AITranslator/releases/tag/ios-v0.4.8)（不能裝真 iPhone；無真機、僅 CI） | PLaMo／Hy-MT3 範本＋本地目錄（CI／mock 驗證，真金鑰待實測）；含 v0.4.7 說明精簡 |
 | macOS 版 | `apps/macos/` | [v0.1.9 universal 未公證 prerelease](https://github.com/JovianPulse/AITranslator/releases/tag/macos-v0.1.9)（無真機、僅 CI） | PLaMo／Hy-MT3 範本＋本地目錄（CI／mock 驗證，真金鑰待實測）；含 v0.1.8 說明精簡 |
