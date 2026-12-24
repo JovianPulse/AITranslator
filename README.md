@@ -14,18 +14,18 @@
 | 版本 | 目錄 | 目前已發佈 | 本版重點 |
 |---|---|---|---|
 | Android App | `apps/android/` | [v1.6.27 prerelease](https://github.com/JovianPulse/AITranslator/releases/tag/android-v1.6.27)（debug 簽章、四 ABI；解除安裝重裝、設定／模型重置） | PLaMo 3 Translate／Hy-MT3 雲端範本＋本地模型目錄（CI／mock 驗證，真金鑰待實測）；含 v1.6.26 說明精簡、v1.6.25 更新檢查 |
-| Windows 本地版 | `apps/windows/` | [v1.6.19 prerelease](https://github.com/JovianPulse/AITranslator/releases/tag/windows-v1.6.19)（ZIP 717,780 bytes） | 更新檢查＋確認下載覆蓋更新保留 `data/`（待真機複測）；PLaMo／Hy-MT3＋說明精簡（v1.6.20）**待使用者核准處理程式碼、尚未套用、零變更** |
+| Windows 本地版 | `apps/windows/` | [v1.6.20 prerelease](https://github.com/JovianPulse/AITranslator/releases/tag/windows-v1.6.20)（preview 未簽章；覆蓋更新保留 `data/`） | PLaMo／Hy-MT3 範本＋本地目錄＋說明精簡（mock 驗證，真金鑰／GGUF／真機待實測）；含 v1.6.19 更新檢查 |
 | 瀏覽器插件 | `apps/extension/` | [v0.7.9 prerelease](https://github.com/JovianPulse/AITranslator/releases/tag/extension-v0.7.9)（ZIP／XPI，XPI 未簽章） | PLaMo／Hy-MT3 範本＋本地目錄（fixture／mock 驗證，真瀏覽器與真金鑰待實測）；含 v0.7.8 說明精簡 |
 | iOS 原型 | `apps/ios/` | [v0.4.8 unsigned prerelease](https://github.com/JovianPulse/AITranslator/releases/tag/ios-v0.4.8)（不能裝真 iPhone；無真機、僅 CI） | PLaMo／Hy-MT3 範本＋本地目錄（CI／mock 驗證，真金鑰待實測）；含 v0.4.7 說明精簡 |
 | macOS 版 | `apps/macos/` | [v0.1.9 universal 未公證 prerelease](https://github.com/JovianPulse/AITranslator/releases/tag/macos-v0.1.9)（無真機、僅 CI） | PLaMo／Hy-MT3 範本＋本地目錄（CI／mock 驗證，真金鑰待實測）；含 v0.1.8 說明精簡 |
-| Muse 空間版 | 原始碼不在 repo | space-2026.12.22.1（說明精簡版） | PLaMo／Hy-MT3 範本＋本地目錄**尚未套用**，待套用新日期版號；既有功能待真機複測 |
+| Muse 空間版 | 原始碼不在 repo | space-2026.12.24.1 | PLaMo／Hy-MT3 範本＋本地目錄（伺服器代連、金鑰只存伺服器遮罩）；真金鑰與真機待實測 |
 
 repo 已於 2026-12-21 改公開（切換前全歷史敏感資料掃描乾淨），
 GitHub Actions 標準 runner 不限量。本輪（2026-12-24）PLaMo 3 Translate／
-Hy-MT3 已交付 Android v1.6.27、插件 v0.7.9、iOS v0.4.8、macOS v0.1.9
-（皆 prerelease、CI 成功、mock 測試，真金鑰實翻待實測，不宣稱真 API 已通）；
-Windows 維持 v1.6.19（v1.6.20 待使用者明確核准處理程式碼、零變更），
-空間版維持 space-2026.12.22.1（本輪功能待套用）。細節見
+Hy-MT3 六版全齊：Android v1.6.27、Windows v1.6.20、插件 v0.7.9、
+iOS v0.4.8、macOS v0.1.9、空間 space-2026.12.24.1
+（皆 prerelease／preview、CI／mock 驗證，真金鑰實翻待實測，不宣稱真 API 已通）。
+細節見
 [docs/FEATURES.md](docs/FEATURES.md) 與 [docs/ISSUES.md](docs/ISSUES.md)。
 
 ## 功能總覽
@@ -45,7 +45,7 @@ Windows 維持 v1.6.19（v1.6.20 待使用者明確核准處理程式碼、零�
   不改①辨識，純文字翻譯（圖文只翻 OCR 後文字）；本地模型目錄四級
   （快速／平衡／品質／旗艦）預設推薦品質級，記憶體不足降級、0.8B 只作
   低階備選。價格／授權／各版狀態與待實測見 docs/FEATURES.md；
-  Windows／空間版尚未套用，真金鑰與本地 GGUF 實跑待實測。
+  六版皆已套用，真金鑰與本地 GGUF 實跑待實測。
 - 登入：Google／Twitch 自建 Client ID（附逐步引導精靈，配額與身分屬使用者
   本人）、免登入複製貼上發言、Bilibili QR 掃碼登入（passport 非官方文件
   端點，可能因改版／風控失效；session 加密存使用者裝置、只送 bilibili.com、
@@ -444,4 +444,4 @@ tag 以前綴分版（如 `android-v1.5.9`）。
 
 - Android v1.6.26 說明精簡（2026-12-22）：逐頁縮短 App 內說明/提示/設定文案（首屏、對話/語音、圖文、自我測試、播放設定、搜尋、聊天/留言、設定②、引擎①/硬體/模型、雲端進階、登入/B站 QR、更新檢查、模型下載、B站播放說明），過長段落縮成一句白話、重複刪除；必要邊界各一句保留（debug 簽章解除安裝、未知來源授權、畫質自動降檔、登入需 Client ID/B站 QR）。功能/入口/四入口順序不變，首屏減雜不回退。中文文案字面量約 36,442→27,317 字（-24%），≥35 字長文案區塊約 11,013→4,974 字（-52%）。待真機逐頁確認，未宣稱真機確認。
 
-- PLaMo／Hy-MT3 本輪（2026-12-24）：Android v1.6.27、插件 v0.7.9、iOS v0.4.8、macOS v0.1.9 已發 prerelease（CI 成功、mock 測試；簽章維持 debug／XPI 未簽章／unsigned／未公證，安裝影響見上表）；Windows v1.6.19 零變更（v1.6.20 待使用者核准）、空間 space-2026.12.22.1 待套用。真金鑰實翻與本地 GGUF 實跑待實測，未宣稱真 API 已通。
+- PLaMo／Hy-MT3 本輪（2026-12-24）：六版全齊（Android v1.6.27、Windows v1.6.20、插件 v0.7.9、iOS v0.4.8、macOS v0.1.9、空間 space-2026.12.24.1；CI／mock 驗證，簽章維持 debug／preview 未簽章／XPI 未簽章／unsigned／未公證，安裝影響見上表）。真金鑰實翻與本地 GGUF 實跑待實測，未宣稱真 API 已通。

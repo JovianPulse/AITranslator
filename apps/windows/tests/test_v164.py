@@ -20,8 +20,8 @@ app.BILI_MIN_INTERVAL = 0
 
 class TestVersion(unittest.TestCase):
     def test_version(self):
-        self.assertEqual(app.VERSION, "1.6.19")
-        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.19")
+        self.assertEqual(app.VERSION, "1.6.20")
+        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.20")
         self.assertTrue(CFG["bilibili_danmaku"])
 
 

@@ -8,8 +8,8 @@ import app  # noqa: E402
 
 class TestV1611Units(unittest.TestCase):
     def test_version_changelog(self):
-        self.assertEqual(app.VERSION, "1.6.19")
-        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.19")
+        self.assertEqual(app.VERSION, "1.6.20")
+        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.20")
         joined = " ".join(next(c for c in app.CHANGELOG if c["version"]=="1.6.11")["items"])
         for k in ("B站 AI 翻譯", "讀回驗證", "412", "粵語"):
             self.assertIn(k, joined)

@@ -25,8 +25,8 @@ INDEX_CFG["fallback_order"] = "cloud_only"
 
 class TestVersionAndSettings(unittest.TestCase):
     def test_version(self):
-        self.assertEqual(app.VERSION, "1.6.19")
-        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.19")
+        self.assertEqual(app.VERSION, "1.6.20")
+        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.20")
         self.assertTrue(CFG["refine_enabled"])
         self.assertTrue(CFG["search_translate_enabled"])
         self.assertEqual(CFG["chat_send_tone"], "casual")
@@ -300,8 +300,14 @@ class TestKeywordAndDraft(unittest.TestCase):
         self.assertIn("不", out["note"])
         with self.assertRaises(ValueError):
             app.translate_search_keyword("x", "ko", INDEX_CFG)
-        same = app.translate_search_keyword("歌枠", "ja", INDEX_CFG)
-        self.assertEqual(same["translated"], "歌枠")
+        # 同語言捷徑不打網路：須用可偵測為 ja 的字串（「歌枠」偵測為
+        # zh-TW，曾未 mock 打真 Index API，服務 504 即爆 CI）
+        self.assertEqual(app.detect_chat_lang("カラオケ"), "ja")
+        with mock.patch.object(app, "translate_with_fallback",
+                               side_effect=AssertionError("不應打網路")):
+            same = app.translate_search_keyword("カラオケ", "ja", INDEX_CFG)
+        self.assertEqual(same["translated"], "カラオケ")
+        self.assertEqual(same["engine"], "")
 
     def test_draft_tones(self):
         captured = {}

@@ -19,7 +19,7 @@ import app  # noqa: E402
 
 class TestV1612(unittest.TestCase):
     def test_version_changelog(self):
-        self.assertEqual(app.VERSION, "1.6.19")
+        self.assertEqual(app.VERSION, "1.6.20")
         self.assertEqual(next(c for c in app.CHANGELOG if c["version"] == "1.6.12")["version"], "1.6.12")
         joined = " ".join(next(c for c in app.CHANGELOG if c["version"] == "1.6.12")["items"])
         for k in ("全螢幕", "逾時", "防連按", "頁內放大", "不是系統全螢幕",

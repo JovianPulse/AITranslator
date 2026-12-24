@@ -75,12 +75,12 @@ jobs:
             愛翻譯（AI 翻譯）Windows 本地版 ${{ github.ref_name }}（preview prerelease）
 
             ## 本版變更
-            - 新增自動更新檢查：啟動背景查一次、有新版才提示；設定「版本與更新」顯示目前版號、上次檢查時間並可手動檢查，查不到明示「暫時查不到」。
-            - 更新頻道可選正式版／測試版（預設測試版；目前全為測試版，選正式版暫查不到新版），切換立即重查。
-            - 一鍵下載更新：確認才下載 ZIP 並驗大小，備份設定／金鑰／登入後覆蓋程式、保留 `data/`，失敗還原、成功自動重啟；手動解壓覆蓋保留 `data/` 仍可用。
-            - 沿用 v1.6.18 疊加不壓四角／聊天捲動／播放設定／介面減雜與 v1.6.17 自我測試／翻面／留言／QR 登入。
+            - ②文字翻譯新增 PLaMo 3 Translate／Hy-MT3 一鍵範本（預設品質級、自填金鑰遮罩保存、非預設、不改①辨識；失敗退回原引擎並明示）。
+            - 新增本地翻譯模型目錄四級（預設推薦品質級 8B／7B、記憶體不足降級）＋llama.cpp／Ollama 本地端點範本；權重確認後才從官方連結下載，不打包。
+            - 兩者純文字翻譯：圖文先 OCR 只翻文字；官方 prompt、簡轉繁把關、不強制句尾句點。
+            - 說明精簡：程式內長說明縮成一句白話、邊界各一句，功能不刪。
 
             安裝：下載 ZIP（需 Python 3.10+）解壓後雙擊 `AILiveTranslate/start.bat`，瀏覽器開 `http://127.0.0.1:8772`，黑色視窗不要關。
-            簽章／影響：preview 未簽章、未正式發布；ffmpeg（LGPL）與 yt-dlp 不內建，由元件頁觸發下載；覆蓋更新保留 `data/` 設定與金鑰。
-            待實測：真機複測更新提示／頻道切換／一鍵下載覆蓋保留設定並重啟，及雙擊啟動、自我測試、留言與 QR 真帳號掃碼。
+            簽章／影響：preview 未簽章、未正式發布；覆蓋更新保留 `data/` 設定與金鑰，ffmpeg（LGPL）與 yt-dlp 不內建、由元件頁觸發下載。
+            待實測：真金鑰實翻（兩供應商）、本地 GGUF 實跑與 Windows 真機（mock 驗證，不宣稱真 API 已通）。
             詳細：[功能矩陣](https://github.com/JovianPulse/AITranslator/blob/main/docs/FEATURES.md)・[已知問題與待辦](https://github.com/JovianPulse/AITranslator/blob/main/docs/ISSUES.md)

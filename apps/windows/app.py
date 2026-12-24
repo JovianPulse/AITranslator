@@ -14,9 +14,14 @@ from pathlib import Path
 BASE = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("AILT_DATA_DIR", BASE / "data"))
 TOOLS = BASE / "tools"
-VERSION = "1.6.19"
+VERSION = "1.6.20"
 SETTINGS_VERSION = 6
 CHANGELOG = [
+    {"version": "1.6.20", "date": "2026-12-24",
+     "items": ["②文字翻譯新增 PLaMo 3 Translate／Hy-MT3 一鍵範本（預設品質級、自填金鑰遮罩保存、非預設、不改①辨識；價格／授權／資料送出各一句，失敗退回原引擎並明示實際引擎）。",
+               "新增本地翻譯模型目錄四級（預設推薦品質級 8B／7B、記憶體不足降級、0.8B 低階備選）＋llama.cpp／Ollama 本地端點範本；權重確認後才從官方連結下載，不打包。",
+               "兩者純文字翻譯：圖文先 OCR 只翻文字，不送圖片；官方 prompt 組裝、簡轉繁把關、不強制句尾句點。",
+               "說明精簡：程式內長說明縮成一句白話、必要邊界各一句，功能不刪。真金鑰、真 GGUF 與 Windows 真機待實測（mock 驗證，不宣稱真 API 已通）。"]},
     {"version": "1.6.19", "date": "2026-12-22",
      "items": ["自動檢查更新（不用上架、免金鑰）：啟動時背景查一次 GitHub Releases（不擋啟動首屏，有新版才在首頁提示），設定頁「版本與更新」常駐目前版號、上次成功檢查時間與手動檢查按鈕。六版共用同一 repo 且全是 prerelease，不用 /releases/latest（只回非 prerelease 全 repo 最新一筆、不分平台），改打 releases 列表依 windows-v 前綴過濾、版號數字逐段比取最高；同版或較低不提示。用 ETag 快取（304 不計配額）存本機，不內建任何 token；查不到/逾時/配額用完顯示「暫時查不到，稍後再試」＋上次成功檢查時間，不假裝已是最新",
                "更新頻道可選正式版／測試版（設定頁「版本與更新」，預設測試版）：選測試版正式版與測試版都認、取版號最高；選正式版只認 prerelease=false 的 windows-v 版。目前全部是測試版，選正式版會查不到新版，直到有正式版發布才會提示，介面白話明示不假裝已是最新。切換後立即重新檢查並顯示結果；頻道存使用者設定檔，覆蓋更新備份保留不重置",
@@ -181,6 +186,86 @@ DEFAULTS = {
 # v1.4.1 供應商預設範本：套用只填端點與建議模型（模型欄已有值不覆寫），金鑰永遠自己填。
 # 本地範本（Ollama/LM Studio）免費離線、資料不離開電腦；雲端範本會送出文字/圖片/音訊、
 # 可能依用量收費。Ollama/LM Studio 一般沒有語音辨識端點，辨識模型留空、STT 請用本地引擎。
+
+# v1.6.20 PLaMo 3 Translate＋Hy-MT3（官方規格 2026-12-24 查證）。
+# 雲端範本預設品質級、非預設、自填金鑰；本地目錄預設推薦品質級。
+# 兩者純文字翻譯（無圖片/OCR/語音），圖文先 OCR 只翻文字。
+PLAMO_ENDPOINT = "https://api.platform.preferredai.jp/v1"
+PLAMO_MODEL = "plamo-3.0-translate"
+PLAMO_TRIAL_MODEL = "plamo-3.0-translate-trial"
+HYMT_ENDPOINT_SG = "https://tokenhub-intl.tencentmaas.com/v1"
+HYMT_ENDPOINT_GZ = "https://tokenhub.tencentmaas.com/v1"
+HYMT_MODEL = "hy-mt3-pro"
+TEXT_ONLY_NOTE = "純文字模型：只翻文字，圖片先經 OCR。"
+PLAMO_PRICE_NOTE = ("價格（2026-12-24 查證）：正式版輸入 66、輸出 275 日圓/百萬 token（含稅）；"
+                    "試用版至 2027-01-31 免費（約每分鐘 8 萬字、每日 200 萬字上限），之後價格未公布。")
+PLAMO_LICENSE_NOTE = ("授權：PLaMo Community License，個人/非商用免費免登記，"
+                      "商用營收 ≤10 億日圓登記後免費、超過另簽約。")
+PLAMO_DATA_NOTE = "資料：翻譯文字送 Preferred Networks（日本），失敗退回原引擎。"
+HYMT_PRICE_NOTE = ("價格（2026-12-24 查證）：pro/plus 輸入 0.5、輸出 2 人民幣/百萬 token，"
+                   "lite 輸入 0.3、輸出 1.2。")
+HYMT_LICENSE_NOTE = ("授權：Apache-2.0 可商用再散布（保留授權聲明）；需騰訊雲帳號開通模型，"
+                     "台灣註冊/付款請以官方為準（不保證可註冊）。")
+HYMT_DATA_NOTE = "資料：翻譯文字送騰訊 TokenHub（新加坡/廣州，依所選節點），失敗退回原引擎。"
+# 本地翻譯模型目錄四級（Q4_K_M 大小、推估 RAM 8K ctx，標推估）。
+# 權重不打包：官方 HF 連結引導，使用者確認才下載。
+LOCAL_TRANSLATE_CATALOG = [
+    {"tier": "快速", "name": "PLaMo 3 Translate 0.8B", "size": "0.57GB",
+     "license": "PLaMo Community License", "languages": "53 語言（含繁中）",
+     "url": "https://huggingface.co/pfnet/plamo-3-translate-0.8b-GGUF",
+     "scenario": "低階電腦/短句備選", "ram": "約 1.2–1.8GB", "recommended": False,
+     "ollama_pull": "ollama pull hf.co/pfnet/plamo-3-translate-0.8b-GGUF:Q4_K_M"},
+    {"tier": "快速", "name": "Hy-MT3 1.8B", "size": "1.35GB",
+     "license": "Apache-2.0", "languages": "102 語言（含繁中）",
+     "url": "https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF",
+     "scenario": "低階電腦/短句", "ram": "約 2–2.8GB", "recommended": False,
+     "ollama_pull": "ollama pull hf.co/tencent/Hy-MT3-1.8B-GGUF:Q4_K_M"},
+    {"tier": "平衡", "name": "PLaMo 3 Translate 2B", "size": "1.81GB",
+     "license": "PLaMo Community License", "languages": "53 語言（含繁中）",
+     "url": "https://huggingface.co/pfnet/plamo-3-translate-2b-GGUF",
+     "scenario": "記憶體不足時降級", "ram": "約 2.4–3.2GB", "recommended": False,
+     "ollama_pull": "ollama pull hf.co/pfnet/plamo-3-translate-2b-GGUF:Q4_K_M"},
+    {"tier": "品質", "name": "PLaMo 3 Translate 8B", "size": "5.28GB",
+     "license": "PLaMo Community License", "languages": "53 語言（含繁中）",
+     "url": "https://huggingface.co/pfnet/plamo-3-translate-8b-GGUF",
+     "scenario": "日常字幕/聊天", "ram": "約 6–7GB，建議 16GB", "recommended": True,
+     "ollama_pull": "ollama pull hf.co/pfnet/plamo-3-translate-8b-GGUF:Q4_K_M"},
+    {"tier": "品質", "name": "Hy-MT3 7B", "size": "5.15GB",
+     "license": "Apache-2.0", "languages": "102 語言（含繁中）",
+     "url": "https://huggingface.co/tencent/Hy-MT3-7B-GGUF",
+     "scenario": "日常字幕/聊天", "ram": "約 5.8–6.8GB，建議 16GB", "recommended": True,
+     "ollama_pull": "ollama pull hf.co/tencent/Hy-MT3-7B-GGUF:Q4_K_M"},
+    {"tier": "旗艦", "name": "PLaMo 3 Translate 31B", "size": "19.53GB",
+     "license": "PLaMo Community License", "languages": "53 語言（含繁中）",
+     "url": "https://huggingface.co/pfnet/plamo-3-translate-31b-GGUF",
+     "scenario": "進階可選", "ram": "約 21–23GB，建議 32GB", "recommended": False,
+     "ollama_pull": "ollama pull hf.co/pfnet/plamo-3-translate-31b-GGUF:Q4_K_M"},
+    {"tier": "旗艦", "name": "Hy-MT3 30B-A3B", "size": "19.50GB",
+     "license": "Apache-2.0", "languages": "102 語言（含繁中）",
+     "url": "https://huggingface.co/tencent/Hy-MT3-30B-A3B-GGUF",
+     "scenario": "進階可選", "ram": "約 20–22GB，建議 32GB", "recommended": False,
+     "ollama_pull": "ollama pull hf.co/tencent/Hy-MT3-30B-A3B-GGUF:Q4_K_M"},
+]
+LOCAL_TRANSLATE_CATALOG_NOTE = ("本地模型在這台電腦跑（llama.cpp/Ollama），權重由你確認後"
+                                "從官方連結下載，本程式不打包。")
+LOCAL_TRANSLATE_CATALOG_HINT = ("預設推薦品質級；記憶體不足降平衡/快速，0.8B 只作低階備選。"
+                                "小模型短句夠用，但俚語/上下文/專有名詞弱於 8B。")
+HYMT_OLLAMA_NOTE = "Hy-MT3 Ollama 無官方 library 條目，hf.co 拉法未實機驗證。"
+
+def local_translate_memory_advice(memory_gb):
+    """依電腦記憶體給降級建議（推估，8K ctx）。"""
+    try:
+        gb = float(memory_gb)
+    except (TypeError, ValueError):
+        return LOCAL_TRANSLATE_CATALOG_HINT
+    if gb >= 32:
+        return f"記憶體約 {int(gb)}GB：品質級順跑，旗艦級進階可選。"
+    if gb >= 16:
+        return f"記憶體約 {int(gb)}GB：推薦品質級（8B/7B）。"
+    if gb >= 8:
+        return f"記憶體約 {int(gb)}GB：品質級吃緊，建議降平衡級 2B。"
+    return f"記憶體約 {int(gb)}GB：建議快速級（0.8B 低階備選/1.8B）。"
+
 PROVIDER_TEMPLATES = {
     "ollama": {"label": "Ollama（本地，推薦先試）", "endpoint": "http://127.0.0.1:11434/v1",
                "key_required": False, "local": True,
@@ -220,6 +305,61 @@ PROVIDER_TEMPLATES = {
                        "無保證（官方無限流/條款/SLA 明示，可能限流/變更/停用），"
                        "實測單句 1.3–2.2 秒、批次 15 句約 6.5 秒。失敗依備援順序"
                        "退回既有引擎。不自動預設；它不能取得站內 AI 字幕或影片音訊。"},
+    "plamo-cloud": {"label": "PLaMo 3 Translate（Preferred Networks，品質級）",
+               "endpoint": PLAMO_ENDPOINT,
+               "key_required": True, "local": False, "text_only": True,
+               "kind": "plamo-cloud",
+               "models": [PLAMO_MODEL, PLAMO_TRIAL_MODEL],
+               "suggest": {"cloud_translate_model": PLAMO_MODEL,
+                           "cloud_vision_model": "", "cloud_stt_model": ""},
+               "note": PLAMO_PRICE_NOTE + PLAMO_LICENSE_NOTE + PLAMO_DATA_NOTE
+                       + TEXT_ONLY_NOTE + "自填金鑰（遮罩保存、不匯出），非預設、不改①辨識。"},
+    "hymt-cloud": {"label": "Hy-MT3（騰訊混元，品質級）",
+               "endpoint": HYMT_ENDPOINT_SG,
+               "endpoints": [HYMT_ENDPOINT_SG, HYMT_ENDPOINT_GZ],
+               "key_required": True, "local": False, "text_only": True,
+               "kind": "hymt-cloud",
+               "models": [HYMT_MODEL, "hy-mt3-plus", "hy-mt3-lite"],
+               "suggest": {"cloud_translate_model": HYMT_MODEL,
+                           "cloud_vision_model": "", "cloud_stt_model": ""},
+               "note": HYMT_PRICE_NOTE + HYMT_LICENSE_NOTE + HYMT_DATA_NOTE
+                       + "新加坡節點優先，兩站金鑰不互通、以控制台顯示為準，未開通回 402。"
+                       + TEXT_ONLY_NOTE + "自填金鑰（遮罩保存、不匯出），非預設、不改①辨識。"},
+    "plamo-local": {"label": "本地 PLaMo 8B（llama.cpp，品質級推薦）",
+               "endpoint": "http://127.0.0.1:8080/v1",
+               "key_required": False, "local": True, "text_only": True,
+               "kind": "plamo-local",
+               "models": ["plamo-3-translate-8b"],
+               "suggest": {"cloud_translate_model": "plamo-3-translate-8b",
+                           "cloud_vision_model": "", "cloud_stt_model": ""},
+               "note": "本地免費、離線、資料不離開電腦；先用 llama-server 載入官方 GGUF"
+                       "（--jinja --alias plamo-3-translate-8b）。" + TEXT_ONLY_NOTE},
+    "plamo-local-ollama": {"label": "本地 PLaMo 8B（Ollama，品質級推薦）",
+               "endpoint": "http://127.0.0.1:11434/v1",
+               "key_required": False, "local": True, "text_only": True,
+               "kind": "plamo-local",
+               "models": ["hf.co/pfnet/plamo-3-translate-8b-GGUF:Q4_K_M"],
+               "suggest": {"cloud_translate_model": "hf.co/pfnet/plamo-3-translate-8b-GGUF:Q4_K_M",
+                           "cloud_vision_model": "", "cloud_stt_model": ""},
+               "note": "本地免費、離線；先執行 ollama pull "
+                       "hf.co/pfnet/plamo-3-translate-8b-GGUF:Q4_K_M。" + TEXT_ONLY_NOTE},
+    "hymt-local": {"label": "本地 Hy-MT3 7B（llama.cpp，品質級推薦）",
+               "endpoint": "http://127.0.0.1:8080/v1",
+               "key_required": False, "local": True, "text_only": True,
+               "kind": "hymt-local",
+               "models": ["hy-mt3-7b"],
+               "suggest": {"cloud_translate_model": "hy-mt3-7b",
+                           "cloud_vision_model": "", "cloud_stt_model": ""},
+               "note": "本地免費、離線、資料不離開電腦；先用 llama-server 載入官方 GGUF"
+                       "（--jinja --alias hy-mt3-7b）。" + TEXT_ONLY_NOTE},
+    "hymt-local-ollama": {"label": "本地 Hy-MT3 7B（Ollama，未實機驗證）",
+               "endpoint": "http://127.0.0.1:11434/v1",
+               "key_required": False, "local": True, "text_only": True,
+               "kind": "hymt-local",
+               "models": ["hf.co/tencent/Hy-MT3-7B-GGUF:Q4_K_M"],
+               "suggest": {"cloud_translate_model": "hf.co/tencent/Hy-MT3-7B-GGUF:Q4_K_M",
+                           "cloud_vision_model": "", "cloud_stt_model": ""},
+               "note": "本地免費、離線；" + HYMT_OLLAMA_NOTE + TEXT_ONLY_NOTE},
     "custom": {"label": "自訂 OpenAI 相容端點", "endpoint": "",
                "key_required": False, "local": False,
                "suggest": {"cloud_translate_model": "", "cloud_vision_model": "",
@@ -1730,15 +1870,43 @@ def apply_provider_template(cfg, template_id):
     if not tpl:
         raise ValueError(f"未知供應商範本：{template_id}")
     cfg = dict(cfg)
+    old_host = (urllib.parse.urlparse(cfg.get("cloud_endpoint") or "")
+                .hostname or "").lower()
+    cfg["_old_cloud_endpoint"] = cfg.get("cloud_endpoint") or ""
     cfg["cloud_provider"] = template_id
     if tpl["endpoint"]:
         cfg["cloud_endpoint"] = tpl["endpoint"]
+    if tpl.get("text_only"):
+        # PLaMo/Hy-MT3 純文字範本：只改②文字翻譯，不改①辨識供應商；
+        # 視覺/STT 模型清空，避免把圖片/音訊送給純文字端點或誤用舊模型。
+        # 已選的同範本變體（trial/plus/lite、Hy-MT3 節點）保留。
+        models = tpl.get("models") or []
+        cur_model = (cfg.get("cloud_translate_model") or "").strip()
+        cfg["cloud_translate_model"] = cur_model if cur_model in models \
+            else tpl["suggest"]["cloud_translate_model"]
+        endpoints = tpl.get("endpoints") or [tpl["endpoint"]]
+        # endpoint 已先設為預設；舊端點是同範本另一節點時保留（金鑰不互通見下）
+        old_ep = _normalize_endpoint(cfg.get("_old_cloud_endpoint") or "")
+        if old_ep in endpoints:
+            cfg["cloud_endpoint"] = old_ep
+        cfg.pop("_old_cloud_endpoint", None)
+        cfg["cloud_vision_model"] = ""
+        cfg["cloud_stt_model"] = ""
+        cfg["index_translate_enabled"] = False
+        new_host = (urllib.parse.urlparse(cfg["cloud_endpoint"])
+                    .hostname or "").lower()
+        if old_host and new_host and old_host != new_host:
+            # 換供應商不把別家金鑰送過去（Hy-MT3 兩站金鑰亦不互通）
+            cfg["cloud_key"] = ""
+        return normalize_config(cfg)
     if template_id == "bilibili-index":
         # 一鍵只設定翻譯端點+模型，OCR/圖文視覺同步套用；不改 STT/金鑰
         cfg["cloud_translate_model"] = tpl["suggest"]["cloud_translate_model"]
         cfg["cloud_vision_model"] = tpl["suggest"]["cloud_vision_model"]
         cfg["index_translate_enabled"] = True
+        cfg.pop("_old_cloud_endpoint", None)
         return normalize_config(cfg)
+    cfg.pop("_old_cloud_endpoint", None)
     cfg["index_translate_enabled"] = False
     stale = {v for tid, t in PROVIDER_TEMPLATES.items() if tid != template_id
              for v in t["suggest"].values() if v}
@@ -1769,6 +1937,40 @@ def set_index_translate(cfg, enabled):
         cfg["cloud_translate_model"] = ""
         cfg["cloud_vision_model"] = ""
         existing = cfg.get("translate_provider") not in (None, "none", "")
+        cfg["fallback_order"] = "local_first" if existing else "local_only"
+    return normalize_config(cfg)
+
+def set_translate_template(cfg, template_id, enabled, model=None,
+                           endpoint=None):
+    """PLaMo/Hy-MT3 卡片啟用/停用：啟用＝套用範本（可選變體模型/節點）
+    並設為主要翻譯引擎（既有供應商作備援）；停用＝清除端點/模型、
+    不送出、退回既有引擎。都不改①辨識；金鑰保留供再啟用（遮罩保存）。"""
+    tpl = PROVIDER_TEMPLATES.get(template_id)
+    if not tpl or not tpl.get("text_only"):
+        raise ValueError(f"未知純文字翻譯範本：{template_id}")
+    cfg = dict(cfg)
+    existing = cfg.get("translate_provider") not in (None, "none", "")
+    if enabled:
+        cfg = apply_provider_template(cfg, template_id)
+        if model:
+            if model not in (tpl.get("models") or []):
+                raise ValueError(f"模型 {model} 不在此範本選項內")
+            cfg["cloud_translate_model"] = model
+        if endpoint:
+            endpoints = tpl.get("endpoints") or [tpl["endpoint"]]
+            if _normalize_endpoint(endpoint) not in endpoints:
+                raise ValueError("端點不在此範本選項內")
+            if _normalize_endpoint(endpoint) != cfg["cloud_endpoint"]:
+                cfg["cloud_key"] = ""  # 換節點金鑰不互通，不送舊金鑰
+            cfg["cloud_endpoint"] = _normalize_endpoint(endpoint)
+        cfg["fallback_order"] = "cloud_first" if existing else "cloud_only"
+    else:
+        if cfg.get("cloud_provider") == template_id:
+            cfg["cloud_provider"] = "custom"
+        cfg["cloud_endpoint"] = ""
+        cfg["cloud_translate_model"] = ""
+        cfg["cloud_vision_model"] = ""
+        cfg["cloud_stt_model"] = ""
         cfg["fallback_order"] = "local_first" if existing else "local_only"
     return normalize_config(cfg)
 
@@ -3813,8 +4015,12 @@ def translate_text(text, cfg, context=None, glossary=None,
 
 def _endpoint_is_local(endpoint):
     host = (urllib.parse.urlparse(endpoint or "").hostname or "").lower()
-    return host in ("127.0.0.1", "localhost", "::1") or host.startswith("192.168.") \
-        or host.startswith("10.") or host.endswith(".local")
+    if host in ("127.0.0.1", "localhost", "::1") or host.startswith("192.168.") \
+            or host.startswith("10.") or host.endswith(".local"):
+        return True
+    parts = host.split(".")
+    return len(parts) == 4 and parts[0] == "172" and parts[1].isdigit() \
+        and 16 <= int(parts[1]) <= 31
 def engine_overview(cfg):
     """① 語音轉文字（辨識）② 文字翻譯 分開顯示引擎與是否需下載。
     雲端翻譯只送文字、不需下載模型；要下載的是本地辨識模型/串流擷取元件。"""
@@ -3841,7 +4047,27 @@ def engine_overview(cfg):
                "download_label": "官方字幕/聊天彈幕/搜尋/純文字/圖文不需要辨識模型；"
                                  "只有無官方字幕影片要辨識時，才需下載本地辨識模型或設定雲端辨識"}
     seq = fallback_sequence(cfg)
-    if is_index_translate(cfg) and seq and seq[0] == "cloud":
+    kind = translate_template_kind(cfg)
+    if kind and seq and seq[0] == "cloud":
+        local_kind = kind.endswith("-local")
+        tr = {"stage": "② 文字翻譯",
+              "engine": translate_engine_label(cfg)
+                        + ("；備援：既有供應商" if "existing" in seq else ""),
+              "configured": True, "needs_download": local_kind,
+              "download_label": ("本地模型需自行下載官方 GGUF 並啟動 llama.cpp/Ollama，"
+                                 "本程式不打包權重；" + TEXT_ONLY_NOTE
+                                 if local_kind else
+                                 "不需下載模型（雲端翻譯只送文字）；" + TEXT_ONLY_NOTE)}
+    elif kind and kind in ("plamo-cloud", "hymt-cloud") \
+            and not (cfg.get("cloud_key") or "").strip():
+        tr = {"stage": "② 文字翻譯",
+              "engine": translate_engine_label(cfg)
+                        + (f"；目前實際引擎：既有翻譯供應商（{cfg.get('translate_provider')}）"
+                           if seq else ""),
+              "configured": bool(seq), "needs_download": False,
+              "download_label": "不需下載模型；填自己的金鑰（遮罩保存、不匯出）後啟用。"
+                                + TEXT_ONLY_NOTE}
+    elif is_index_translate(cfg) and seq and seq[0] == "cloud":
         tr = {"stage": "② 文字翻譯",
               "engine": "B站 AI 翻譯（Index-Translate-35B-A3B，雲端免金鑰）"
                         + ("；備援：既有供應商" if "existing" in seq else ""),
@@ -3859,6 +4085,8 @@ def engine_overview(cfg):
         local_ep = _endpoint_is_local(cfg.get("translate_endpoint"))
         _backup = ("；備援/精修：B站 AI 翻譯（Index-Translate）"
                    if is_index_translate(cfg) and "cloud" in seq else
+                   f"；備援：{translate_engine_label(cfg)}"
+                   if kind and "cloud" in seq else
                    "；備援：雲端翻譯" if "cloud" in seq else "")
         tr = {"stage": "② 文字翻譯",
               "engine": f"既有翻譯供應商 {cfg.get('translate_provider')}（{cfg.get('translate_model') or '-'}）" + _backup,
@@ -3984,13 +4212,16 @@ def cloud_model_for(cfg, purpose="translate"):
     return (cfg.get("cloud_translate_model") or "").strip() or (cfg.get("cloud_model") or "").strip()
 
 def cloud_configured(cfg, purpose="translate"):
+    if purpose in ("vision", "stt") and translate_template_kind(cfg):
+        return False  # 純文字模型不送圖片/音訊
     return bool((cfg.get("cloud_endpoint") or "").strip() and cloud_model_for(cfg, purpose))
 
 def effective_stt_cfg(cfg):
     # STT 未選但雲端填了 STT 模型時，用雲端端點/金鑰當 OpenAI 相容 STT（不假設 chat 模型可辨識）
     cfg = dict(cfg)
     if cfg.get("stt_provider") in (None, "none", "") and (cfg.get("cloud_endpoint") or "").strip() \
-            and (cfg.get("cloud_stt_model") or "").strip():
+            and (cfg.get("cloud_stt_model") or "").strip() \
+            and not translate_template_kind(cfg):
         cfg["stt_provider"] = "openai"
         cfg["stt_endpoint"] = cfg["cloud_endpoint"]
         cfg["stt_model"] = cfg["cloud_stt_model"]
@@ -4007,10 +4238,19 @@ def fallback_sequence(cfg):
     if _host == "index-translate.bilibili.com" and \
             cfg.get("index_translate_enabled") is False:
         cloud = False  # B站 AI 翻譯已停用：保留設定但不送出
+    no_key = translate_template_kind(cfg) in ("plamo-cloud", "hymt-cloud") \
+        and not (cfg.get("cloud_key") or "").strip()
+    if no_key:
+        cloud = False  # 範本已套用但未填金鑰：不送出，退回原引擎/原文
     existing = cfg.get("translate_provider") not in (None, "none", "")
     seq = {"cloud_first": ["cloud", "existing"], "local_first": ["existing", "cloud"],
            "cloud_only": ["cloud"], "local_only": ["existing"]}.get(order, ["existing", "cloud"])
-    return [r for r in seq if (cloud if r == "cloud" else existing)]
+    out = [r for r in seq if (cloud if r == "cloud" else existing)]
+    if no_key and existing and "existing" not in out:
+        # 套用時無既有供應商被設 cloud_only，之後才設定既有供應商：
+        # 雲端根本不能跑（未填金鑰），退回原引擎而非全滅。
+        out.append("existing")
+    return out
 
 def translate_available(cfg):
     return bool(fallback_sequence(cfg))
@@ -4069,6 +4309,169 @@ def is_index_translate(cfg):
             .hostname or "").lower()
     return host == INDEX_TRANSLATE_HOST
 
+def translate_template_kind(cfg):
+    """依端點＋模型辨識純文字翻譯格式；本地靠模型名含 plamo/hy-mt。
+    回 plamo-cloud/hymt-cloud/plamo-local/hymt-local 或 ""。"""
+    cfg = cfg or {}
+    ep = _normalize_endpoint(cfg.get("cloud_endpoint") or "").lower()
+    if ep == PLAMO_ENDPOINT:
+        return "plamo-cloud"
+    if ep in (HYMT_ENDPOINT_SG, HYMT_ENDPOINT_GZ):
+        return "hymt-cloud"
+    if _endpoint_is_local(cfg.get("cloud_endpoint")):
+        model = cloud_model_for(cfg, "translate").lower()
+        if "plamo" in model:
+            return "plamo-local"
+        if "hy-mt" in model or "hy_mt" in model:
+            return "hymt-local"
+    return ""
+
+def is_text_only_translate(cfg):
+    return bool(translate_template_kind(cfg))
+
+def translate_engine_label(cfg):
+    """實際引擎白話名稱（設定卡/診斷/狀態共用同一真相）。"""
+    kind = translate_template_kind(cfg)
+    if not kind:
+        return ""
+    model = cloud_model_for(cfg, "translate")
+    key = bool((cfg.get("cloud_key") or "").strip())
+    if kind == "plamo-cloud":
+        return (f"PLaMo 3 Translate（{model}）" if key else
+                f"PLaMo 3 Translate（{model}）範本已套用，未填金鑰（目前退回原引擎或原文）")
+    if kind == "hymt-cloud":
+        node = "新加坡" if _normalize_endpoint(
+            cfg.get("cloud_endpoint") or "") == HYMT_ENDPOINT_SG else "廣州"
+        return (f"Hy-MT3（{model}／{node}）" if key else
+                f"Hy-MT3（{model}／{node}）範本已套用，未填金鑰（目前退回原引擎或原文）")
+    if kind == "plamo-local":
+        return f"本地 PLaMo（{model}）"
+    return f"本地 Hy-MT3（{model}）"
+
+def plamo_target_lang(target_code):
+    """PLaMo target_lang：繁中 zh-hant（不可 zh-TW）、簡中 zh-hans。"""
+    return {"zh-TW": "zh-hant", "zh-CN": "zh-hans", "": "zh-hant",
+            None: "zh-hant"}.get(target_code, target_code)
+
+def hymt_target_name(target_code):
+    """Hy-MT3 語言全稱（不用代碼）：繁中寫繁体中文、日文寫日语。"""
+    return {"zh-TW": "繁体中文", "zh-CN": "简体中文", "ja": "日语",
+            "en": "英语", "ko": "韩语", "es": "西班牙语", "fr": "法语",
+            "de": "德语", "vi": "越南语", "th": "泰语",
+            "id": "印度尼西亚语", "ar": "阿拉伯语", "ru": "俄语",
+            "yue": "粤语"}.get(target_code, "繁体中文")
+
+def _glossary_pairs(glossary):
+    if isinstance(glossary, dict):
+        return [(str(a), str(b)) for a, b in glossary.items() if a and b]
+    return [(str(a), str(b)) for a, b in (glossary or []) if a and b]
+
+def _context_text(context):
+    """context 可為字串或 [(原文, 譯文)] 前文 pairs，只供理解不重翻。"""
+    if isinstance(context, str):
+        return context.strip()
+    lines = []
+    for item in (context or []):
+        if isinstance(item, (list, tuple)) and len(item) >= 2:
+            src, dst = str(item[0] or ""), str(item[1] or "")
+            lines.append(f"{src}（{dst}）" if dst else src)
+        elif item:
+            lines.append(str(item))
+    return "；".join(x for x in lines if x)
+
+def hymt_prompt(text, target_code, glossary=None, context=None):
+    """Hy-MT3 官方中文 prompt：術語/背景格式、語言用全稱。"""
+    target = hymt_target_name(target_code)
+    terms = _glossary_pairs(glossary)
+    ctx = _context_text(context)
+    out = ""
+    if terms:
+        out += "参考下面的翻译：\n" + "".join(
+            f"{a} 翻译成 {b}\n" for a, b in terms)
+    if ctx:
+        out += (f"【背景信息】\n{ctx}\n"
+                f"请结合背景信息将以下文本翻译为 {target}。\n"
+                f"【待翻译文本】\n{text}")
+    else:
+        out += (f"将以下文本翻译为 {target}，"
+                f"注意只需要输出翻译后的结果，不要额外解释：\n{text}")
+    return out
+
+def build_translate_body(kind, model, text, target_code, glossary=None,
+                         context=None, source_lang=None):
+    """組官方格式 request body。省略 source_lang=自動偵測；
+    temperature 0（PLaMo 官方預設；Hy-MT3 官方建議 0.7，
+    字幕穩定採 0，非官方建議值）。"""
+    body = {"model": (model or "").strip(), "temperature": 0}
+    terms = _glossary_pairs(glossary)
+    ctx = _context_text(context)
+    if kind == "plamo-cloud":
+        # 不可 system role、不可 tools；原文放最後 user message。
+        kwargs = {"target_lang": plamo_target_lang(target_code)}
+        if source_lang and source_lang != "auto":
+            kwargs["source_lang"] = plamo_target_lang(source_lang) \
+                if source_lang.startswith("zh") else source_lang
+        if ctx:
+            kwargs["context"] = ctx
+        if terms:
+            kwargs["glossary"] = [{"source": a, "target": b}
+                                  for a, b in terms]
+        body["chat_template_kwargs"] = kwargs
+        body["messages"] = [{"role": "user", "content": text}]
+    elif kind == "plamo-local":
+        # 本地 GGUF 無法傳 chat_template_kwargs，用
+        # [plamo-translate] leading system 寫法；target 明示 zh-hant
+        # （省略時本地預設只日英互譯）。
+        sys_text = "[plamo-translate]\n"
+        sys_text += f"target_lang={plamo_target_lang(target_code)}\n"
+        if source_lang and source_lang != "auto":
+            src = plamo_target_lang(source_lang) \
+                if source_lang.startswith("zh") else source_lang
+            sys_text += f"source_lang={src}\n"
+        for a, b in terms:
+            sys_text += f"glossary={a} => {b}\n"
+        if ctx:
+            sys_text += "---\n" + ctx
+        body["messages"] = [
+            {"role": "system", "content": sys_text.strip()},
+            {"role": "user", "content": text}]
+    else:  # hymt-cloud / hymt-local
+        body["messages"] = [{"role": "user", "content": hymt_prompt(
+            text, target_code, terms, ctx)}]
+    return body
+
+def friendly_template_error(kind, exc):
+    """HTTP 錯誤白話化（不含金鑰）；回 RuntimeError 保留 code。"""
+    who = {"plamo-cloud": "PLaMo", "plamo-local": "本地 PLaMo",
+           "hymt-cloud": "Hy-MT3", "hymt-local": "本地 Hy-MT3"}.get(kind, "翻譯")
+    code = getattr(exc, "code", None)
+    if code is None:
+        m = re.search(r"\b(400|401|402|403|404|429|5\d\d)\b", str(exc))
+        code = int(m.group(1)) if m else None
+    tail = "已退回原引擎（有設定時）或顯示原文。"
+    if code == 402 and kind == "hymt-cloud":
+        msg = ("HTTP 402：Hy-MT3 模型尚未在騰訊雲控制台開通"
+               "（或額度不足），" + tail)
+    elif code in (401, 403):
+        msg = (f"HTTP {code}：{who} 金鑰無效或無權限，"
+               "請檢查金鑰（遮罩欄位）與節點是否對應，" + tail)
+    elif code == 404:
+        msg = f"HTTP 404：{who} 端點或模型名不存在，請檢查模型名，" + tail
+    elif code == 429:
+        msg = f"HTTP 429：{who} 請求太頻繁/額度受限，" + tail + "稍後再試。"
+    elif code == 400:
+        msg = f"HTTP 400：{who} 請求參數或模型不支援，請檢查模型名，" + tail
+    elif code is not None and code >= 500:
+        msg = f"HTTP {code}：{who} 服務暫時異常，" + tail
+    elif kind.endswith("-local"):
+        msg = (f"連不上{who}本地服務：{exc}。請確認 llama.cpp/Ollama 已啟動、"
+               "模型已載入、位址與防火牆，" + tail)
+    else:
+        return exc
+    err = RuntimeError(msg)
+    err.code = code
+    return err
+
 def index_translate_system_prompt(target_lang, glossary=None,
                                   prompt_kind="subtitle"):
     """官方 prompt 只寫「中文」會輸出簡體；繁中必須明寫台灣用語。
@@ -4095,16 +4498,27 @@ def translate_batch_size(cfg):
     # Index-Translate 批次 10–20 句較划算（實測 15 句約 6.5 秒）
     return 15 if is_index_translate(cfg) else 8
 
+def _cloud_payload_send(payload, cfg, timeout=None):
+    endpoint = (cfg.get("cloud_endpoint") or "").strip().rstrip("/")
+    headers = {"User-Agent": "AILiveTranslate/" + VERSION + " (Windows local)"}
+    if cfg.get("cloud_key"): headers["Authorization"] = "Bearer " + cfg["cloud_key"]
+    eff_timeout = timeout if timeout else _clamp_num(cfg.get("cloud_timeout"), 5, 300, 60)
+    retries = int(_clamp_num(cfg.get("cloud_retries"), 0, 5, 1))
+    # Index-Translate 併發 1（免費公開 API 自我節流）；其他供應商不鎖
+    _lock_ctx = _index_translate_lock if is_index_translate(cfg) else threading.Lock()
+    _lock_ctx.acquire()
+    try:
+        return _cloud_chat_attempts(payload, endpoint, headers, cfg,
+                                    eff_timeout, retries)
+    finally:
+        _lock_ctx.release()
+
 def _cloud_chat(messages, cfg, timeout=None, purpose="translate"):
     endpoint = (cfg.get("cloud_endpoint") or "").strip().rstrip("/")
     model = cloud_model_for(cfg, purpose)
     if not endpoint or not model:
         label = {"translate": "翻譯", "vision": "視覺 OCR", "stt": "語音辨識"}.get(purpose, purpose)
         raise RuntimeError(f"尚未設定雲端端點/{label}模型。" + CLOUD_SETUP_HINT)
-    headers = {"User-Agent": "AILiveTranslate/" + VERSION + " (Windows local)"}
-    if cfg.get("cloud_key"): headers["Authorization"] = "Bearer " + cfg["cloud_key"]
-    eff_timeout = timeout if timeout else _clamp_num(cfg.get("cloud_timeout"), 5, 300, 60)
-    retries = int(_clamp_num(cfg.get("cloud_retries"), 0, 5, 1))
     index = is_index_translate(cfg)
     payload = {"model": model,
                "temperature": 0 if index else
@@ -4112,15 +4526,25 @@ def _cloud_chat(messages, cfg, timeout=None, purpose="translate"):
                "messages": messages}
     if index:
         payload["chat_template_kwargs"] = {"enable_thinking": False}
-    last_err = None
-    # Index-Translate 併發 1（免費公開 API 自我節流）；其他供應商不鎖
-    _lock_ctx = _index_translate_lock if index else threading.Lock()
-    _lock_ctx.acquire()
+    return _cloud_payload_send(payload, cfg, timeout=timeout)
+
+def _template_chat(text, cfg, target_lang, glossary=None, context=None,
+                   source_lang=None, timeout=None):
+    """PLaMo/Hy-MT3 官方格式呼叫（雲端/本地）。錯誤白話化，
+    不含金鑰；失敗由呼叫端退回原引擎並明示。"""
+    kind = translate_template_kind(cfg)
+    if not kind:
+        raise RuntimeError("尚未套用 PLaMo/Hy-MT3 範本")
+    if kind in ("plamo-cloud", "hymt-cloud") and not (cfg.get("cloud_key") or "").strip():
+        raise RuntimeError(translate_engine_label(cfg)
+                           + "；請到設定頁②填自己的金鑰（遮罩保存、不匯出）")
+    payload = build_translate_body(
+        kind, cloud_model_for(cfg, "translate"), text, target_lang,
+        glossary=glossary, context=context, source_lang=source_lang)
     try:
-        return _cloud_chat_attempts(payload, endpoint, headers, cfg,
-                                    eff_timeout, retries)
-    finally:
-        _lock_ctx.release()
+        return _cloud_payload_send(payload, cfg, timeout=timeout)
+    except Exception as e:
+        raise friendly_template_error(kind, e) from None
 
 def _cloud_chat_attempts(payload, endpoint, headers, cfg, eff_timeout, retries):
     last_err = None
@@ -4156,13 +4580,33 @@ def translate_with_fallback(text, source_lang, target_lang, cfg, context=None, g
     if source_lang: cfg_t["source_lang"] = source_lang
     seq = fallback_sequence(cfg)
     if not seq:
+        kind = translate_template_kind(cfg)
+        if kind in ("plamo-cloud", "hymt-cloud") \
+                and not (cfg.get("cloud_key") or "").strip():
+            raise RuntimeError(translate_engine_label(cfg)
+                               + "；請到設定頁②填自己的金鑰（遮罩保存、不匯出），"
+                               "或設定既有翻譯供應商作備援。")
         raise RuntimeError("尚未設定翻譯供應商（備援順序目前為"
                            + FALLBACK_LABELS.get(cfg.get("fallback_order") or "local_first", "")
                            + "）。" + TRANSLATE_SETUP_HINT)
     errors = []
     for route in seq:
         try:
-            if route == "cloud":
+            if route == "cloud" and translate_template_kind(cfg):
+                # PLaMo/Hy-MT3 官方格式；來源自動偵測（不傳 source_lang），
+                # 上下文/術語走官方 context/glossary 或術語/背景格式。
+                def _call_template(extra=""):
+                    ctx = _context_text(context)
+                    if extra:
+                        ctx = (ctx + "；" + extra) if ctx else extra
+                    return _template_chat(text, cfg, target_lang,
+                                          glossary=glossary, context=ctx)
+                out = finalize_traditional(
+                    _call_template(), target_lang,
+                    retry_fn=lambda: _call_template(
+                        "上一版譯文仍含簡體字或粵語書面語，必須全部改為"
+                        "繁體中文（台灣）並使用台灣詞彙，嚴禁簡體字與粵語書面語"))
+            elif route == "cloud":
                 if is_index_translate(cfg):
                     system = index_translate_system_prompt(target_lang, glossary, prompt_kind)
                 else:
@@ -4198,8 +4642,9 @@ def translate_with_fallback(text, source_lang, target_lang, cfg, context=None, g
                                    + "），不符合繁體中文（台灣），已改用備援引擎")
             warning = ""
             if errors:
-                failed = "雲端" if seq[0] == "cloud" else "本機/既有供應商"
-                used = "雲端" if route == "cloud" else f"既有翻譯供應商（{cfg.get('translate_provider')}）"
+                cloud_label = translate_engine_label(cfg) or "雲端"
+                failed = cloud_label if seq[0] == "cloud" else "本機/既有供應商"
+                used = cloud_label if route == "cloud" else f"既有翻譯供應商（{cfg.get('translate_provider')}）"
                 warning = f"{failed}翻譯失敗（{errors[0]}），已退回{used}"
             return out, route, warning
         except Exception as e:
@@ -4240,16 +4685,29 @@ CHAT_SEND_TONE_RULES = {
            "但不要過度刷屏式重複",
 }
 
+def refine_engine_label(cfg):
+    if is_index_translate(cfg):
+        return REFINE_ENGINE_LABEL
+    label = translate_engine_label(cfg)
+    return (label.split("（")[0] + " 精修") if label else ""
+
 def refine_available(cfg):
-    """回 (可用, 原因)。預設只有已啟用 Index 範本才送精修。"""
+    """回 (可用, 原因)。只有已啟用 Index/PLaMo/Hy-MT3 範本才送精修。"""
     cfg = cfg or {}
     if cfg.get("refine_enabled") is False:
         return False, "精修已關閉（影片頁「雙軌精修」開關），只顯示快速譯文"
-    if not is_index_translate(cfg):
-        return False, ("精修只在已啟用「B站 AI 翻譯（Index-Translate，免費免金鑰）」時送出；目前未啟用，只顯示快速譯文")
+    kind = translate_template_kind(cfg)
+    if not is_index_translate(cfg) and not kind:
+        return False, ("精修只在已啟用 B站 AI 翻譯（Index-Translate）／PLaMo／Hy-MT3 範本時送出；"
+                       "目前未啟用，只顯示快速譯文")
+    if kind in ("plamo-cloud", "hymt-cloud") \
+            and not (cfg.get("cloud_key") or "").strip():
+        return False, translate_engine_label(cfg) + "，只顯示快速譯文"
     if not cloud_configured(cfg, "translate"):
-        return False, "Index-Translate 端點/模型未設定完整，只顯示快速譯文"
-    return True, "精修開啟：快速譯文先顯示，Index-Translate 批次精修後替換對應句"
+        return False, "精修端點/模型未設定完整，只顯示快速譯文"
+    who = "Index-Translate" if is_index_translate(cfg) \
+        else translate_engine_label(cfg)
+    return True, f"精修開啟：快速譯文先顯示，{who} 批次精修後替換對應句"
 
 def parse_numbered_translations(text):
     """解析「編號. 譯文」逐行回傳，回 {編號: 譯文}（空譯文不收）。"""
@@ -4269,6 +4727,19 @@ def _numbered_translate(texts, cfg, target_lang, system, prompt_kind="text",
     out = [None] * len(texts)
     idx = [i for i, t in enumerate(texts) if t.strip()]
     if not idx:
+        return out
+    if chat_fn is None and translate_template_kind(cfg):
+        # PLaMo/Hy-MT3 官方格式逐句（搜尋/留言/聊天批次共用），
+        # 術語表走 glossary/術語格式；單句失敗保留原文不卡整體。
+        glossary = parse_glossary((cfg or {}).get("glossary_text"))
+        for i in idx:
+            try:
+                single = _template_chat(texts[i], cfg, target_lang,
+                                        glossary=glossary, timeout=timeout)
+                if single and single.strip():
+                    out[i] = finalize_traditional(single.strip(), target_lang)
+            except Exception:
+                out[i] = None
         return out
     def call(messages):
         if chat_fn is not None:
@@ -4361,9 +4832,37 @@ def refine_batch_translate(items, cfg, context_before=None,
     譯文不同者；相同或失敗不回，呼叫端保留快速譯文）。整批連線失敗
     （逐句也全失敗且有例外）時拋出最後例外供降載判定。"""
     target = (cfg or {}).get("target_lang") or "zh-TW"
+    errors = []
+    if translate_template_kind(cfg) and chat_fn is None:
+        # PLaMo/Hy-MT3 官方格式逐句精修：前後文走 context/背景、
+        # 術語表走 glossary/術語格式，只翻該句。
+        glossary = parse_glossary((cfg or {}).get("glossary_text"))
+        ctx_parts = []
+        for label, ctx in (("前文", context_before), ("後文", context_after)):
+            text_ctx = _context_text(ctx)
+            if text_ctx:
+                ctx_parts.append(f"{label}（只供理解，不要輸出）：{text_ctx}")
+        ctx = "；".join(ctx_parts)
+        results = []
+        for it in items:
+            try:
+                refined = _template_chat(
+                    it["source"], cfg, target, glossary=glossary,
+                    context=ctx, timeout=REFINE_TIMEOUT)
+                results.append(finalize_traditional(
+                    (refined or "").strip(), target) or None)
+            except Exception as e:
+                errors.append(e)
+                results.append(None)
+        if items and all(r is None for r in results) and errors:
+            raise errors[-1]
+        out = {}
+        for it, refined in zip(items, results):
+            if refined and refined.strip() and refined.strip() != (it.get("fast") or "").strip():
+                out[it["id"]] = refined.strip()
+        return out
     system = refine_system_prompt(cfg, target, kind,
                                   context_before, context_after)
-    errors = []
     def tracking_chat(messages, c):
         try:
             if chat_fn is not None:
@@ -4436,7 +4935,7 @@ class RefineEngine:
                     "reason": (f"精修已自動降載停用（{self.last_error}），"
                                f"約 {int(disabled)} 秒後自動恢復；"
                                "快速譯文不受影響" if disabled > 0 else reason),
-                    "engine": REFINE_ENGINE_LABEL if ok else "",
+                    "engine": refine_engine_label(cfg) if ok else "",
                     "pending": len(self.pending),
                     "batch_size": REFINE_BATCH_SIZE,
                     "flush_seconds": REFINE_FLUSH_SECONDS,
@@ -4597,6 +5096,9 @@ _search_translate_lock = threading.Lock()
 def _search_translate_engine_label(cfg):
     if is_index_translate(cfg):
         return "Index-Translate"
+    label = translate_engine_label(cfg)
+    if label:
+        return label
     seq = fallback_sequence(cfg)
     if seq and seq[0] == "cloud":
         return f"雲端（{cloud_model_for(cfg, 'translate')}）"
@@ -4719,7 +5221,8 @@ def translate_search_keyword(query, target_lang, cfg):
         query, "auto", target_lang, cfg, prompt_kind="text")
     return {"original": query, "translated": translated.strip(),
             "target_lang": target_lang,
-            "engine": "Index-Translate" if is_index_translate(cfg) else via,
+            "engine": ("Index-Translate" if is_index_translate(cfg)
+                       else translate_engine_label(cfg) or via),
             "warning": warning,
             "note": "這是預覽譯文，可修改；按下「用譯文搜尋」才會用它搜尋，"
                     "原關鍵字不會被偷改"}
@@ -4735,6 +5238,7 @@ def draft_translate(text, source_lang, target_lang, tone, cfg):
     if target_lang not in LANGS:
         raise ValueError(f"不支援的目標語言：{target_lang}")
     rule = CHAT_SEND_TONE_RULES[tone]
+    kind = translate_template_kind(cfg)
     if is_index_translate(cfg):
         system = index_translate_system_prompt(target_lang, prompt_kind="chat")
     else:
@@ -4748,7 +5252,15 @@ def draft_translate(text, source_lang, target_lang, tone, cfg):
     errors = []
     for route in seq:
         try:
-            if route == "cloud":
+            if route == "cloud" and kind:
+                # 官方格式；語氣走 context/背景（PLaMo form 僅日文目標，
+                # 禮貌語氣可另帶，但統一 context 較一致）
+                out = _template_chat(
+                    text, cfg, target_lang,
+                    glossary=parse_glossary(cfg.get("glossary_text")),
+                    context=f"語氣要求：{rule}（{CHAT_SEND_TONES[tone]}）")
+                via = kind
+            elif route == "cloud":
                 out = _cloud_chat(
                     [{"role": "system", "content": system},
                      {"role": "user", "content": text}], cfg,
@@ -4804,7 +5316,7 @@ def service_test(endpoint, key="", wanted=None, timeout=20, key_required=False, 
     except Exception as e:
         code = getattr(e, "code", None)
         if code is None:
-            m = re.search(r"\b(401|403|412|429)\b", str(e))
+            m = re.search(r"\b(401|402|403|412|429)\b", str(e))
             code = int(m.group(1)) if m else None
         if code == 412:
             checks["endpoint"] = {"ok": False,
@@ -4813,10 +5325,14 @@ def service_test(endpoint, key="", wanted=None, timeout=20, key_required=False, 
             if checks["key"]["ok"] is None:
                 checks["key"] = {"ok": True,
                                  "detail": "免金鑰公開端點（412 與金鑰無關）"}
+        elif code == 402:
+            checks["endpoint"] = {"ok": True, "detail": f"位址可連通（{endpoint}）"}
+            checks["key"] = {"ok": False,
+                             "detail": "模型尚未開通或額度不足（HTTP 402）：請到供應商控制台開通模型（Hy-MT3 需開通），或檢查額度"}
         elif code in (401, 403):
             checks["endpoint"] = {"ok": True, "detail": f"位址可連通（{endpoint}）"}
             checks["key"] = {"ok": False,
-                             "detail": f"金鑰被拒絕（HTTP {code}）：請確認金鑰正確、未過期，且屬於這個端點的帳號"}
+                             "detail": f"金鑰被拒絕（HTTP {code}）：請確認金鑰正確、未過期，且屬於這個端點的帳號（Hy-MT3 兩站金鑰不互通）"}
         else:
             checks["endpoint"] = {"ok": False,
                                   "detail": f"連不上 {endpoint}：{e}。請確認位址、服務是否已啟動（本地服務）、網路與防火牆"}
@@ -4826,7 +5342,7 @@ def service_test(endpoint, key="", wanted=None, timeout=20, key_required=False, 
             m["detail"] = "無法取得模型清單，不能確認（仍可手填模型名稱）"
         return {"ok": False, "endpoint": endpoint, "checks": checks, "models": [],
                 "models_count": 0,
-                "note": checks["key"]["detail"] if code in (401, 403) else checks["endpoint"]["detail"]}
+                "note": checks["key"]["detail"] if code in (401, 402, 403) else checks["endpoint"]["detail"]}
     ids = [m.get("id") for m in (d.get("data") or []) if isinstance(m, dict) and m.get("id")]
     checks["endpoint"] = {"ok": True, "detail": f"位址可連通（{endpoint}）"}
     if checks["key"]["ok"] is None:
@@ -4851,6 +5367,19 @@ def service_test(endpoint, key="", wanted=None, timeout=20, key_required=False, 
             "models": ids, "models_count": len(ids), "note": note}
 
 def cloud_test(cfg, text_test=True):
+    kind = translate_template_kind(cfg)
+    if kind in ("plamo-cloud", "hymt-cloud") \
+            and not (cfg.get("cloud_key") or "").strip():
+        checks = {"endpoint": {"ok": None,
+                               "detail": f"端點已預填（{cfg.get('cloud_endpoint')}），未填金鑰無法驗證"},
+                  "key": {"ok": False,
+                          "detail": "尚未填金鑰（填自己的金鑰，遮罩保存、不匯出）"},
+                  "models": {"translate": {
+                      "model": cloud_model_for(cfg, "translate"),
+                      "found": None, "detail": "未填金鑰，無法確認模型"}}}
+        raise ServiceTestError(
+            translate_engine_label(cfg)
+            + "；請填金鑰後再連線測試，不會假裝可用。", checks)
     tpl = PROVIDER_TEMPLATES.get(cfg.get("cloud_provider") or "custom", {})
     wanted = {"translate": cloud_model_for(cfg, "translate"),
               "vision": (cfg.get("cloud_vision_model") or "").strip(),
@@ -4888,6 +5417,24 @@ def cloud_test(cfg, text_test=True):
         except Exception as e:
             result["text_test"] = {"ok": False, "sample": "",
                 "detail": f"文字翻譯測試失敗：{e}（可能限流/WAF/服務變更；失敗時退回既有引擎）"}
+            result["note"] += "；" + result["text_test"]["detail"]
+    elif kind and text_test:
+        # 分項實翻：日文→繁體中文一句（官方格式）；不送圖片。
+        result["key_required"] = kind in ("plamo-cloud", "hymt-cloud")
+        try:
+            t0 = time.time()
+            sample = _template_chat("昨日の配信、超面白かった", cfg, "zh-TW")
+            sample = finalize_traditional((sample or "").strip(), "zh-TW")
+            ms = int((time.time() - t0) * 1000)
+            result["text_test"] = {"ok": bool(sample), "sample": sample,
+                "ms": ms,
+                "detail": f"實際翻譯測試成功（日文→繁體中文，{ms} ms）：{sample}"}
+            result["note"] += ("；" + result["text_test"]["detail"]
+                               + "。" + TEXT_ONLY_NOTE
+                               + "失敗時退回原引擎並明示。")
+        except Exception as e:
+            result["text_test"] = {"ok": False, "sample": "",
+                "detail": f"實際翻譯測試失敗：{e}"}
             result["note"] += "；" + result["text_test"]["detail"]
     if not result["ok"]:
         raise ServiceTestError(
@@ -4938,9 +5485,13 @@ def ocr_status(cfg):
         route, why = "cloud", "本機沒有可用的 tesseract 語言包，但雲端已設定：推薦用雲端視覺模型（圖片會送到你設定的雲端服務，可能產生費用）。"
     else:
         route, why = "tesseract", "兩條都還沒就緒：推薦先裝本機 tesseract（免費、離線、圖片不外送）；不想安裝也可改設雲端視覺模型。"
+    note = "本地版沒有內建 OCR；中/日/韓/英自動辨識依所選路線的語言包或視覺模型能力。"
+    if translate_template_kind(cfg):
+        note += (translate_engine_label(cfg).split("（")[0]
+                 + " 是純文字模型，不送圖片；圖片先經本機 OCR，文字再翻譯。")
     return {"recommended_route": route, "recommend_reason": why, "tesseract": tess,
             "cloud_configured": cloud, "cloud_hint": CLOUD_SETUP_HINT,
-            "note": "本地版沒有內建 OCR；中/日/韓/英自動辨識依所選路線的語言包或視覺模型能力。"}
+            "note": note}
 
 def ocr_tesseract(image_bytes, mime, cfg):
     st = tesseract_status(cfg)
@@ -4961,6 +5512,10 @@ def ocr_tesseract(image_bytes, mime, cfg):
     return (r.stdout or "").strip()
 
 def ocr_cloud(image_bytes, mime, cfg):
+    if translate_template_kind(cfg):
+        raise RuntimeError(translate_engine_label(cfg).split("（")[0]
+                           + " 是純文字模型，不送圖片；請先用本機 tesseract OCR，"
+                           "文字再交給它翻譯。")
     if not cloud_configured(cfg, "vision"):
         raise RuntimeError("尚未設定雲端視覺模型（本地版沒有內建 OCR）。" + CLOUD_SETUP_HINT +
                            " 或改用本機 tesseract：" + TESSERACT_INSTALL_HINT)
@@ -5599,6 +6154,8 @@ def feature_status(cfg):
                   "stt_configured": cloud_configured(cfg, "stt"),
                   "key_set": bool(cfg.get("cloud_key")),
                   "index_enabled": is_index_translate(cfg),
+                  "translate_kind": translate_template_kind(cfg),
+                  "translate_label": translate_engine_label(cfg),
                   "index_active": is_index_translate(cfg)
                                   and "cloud" in fallback_sequence(cfg),
                   "primary_engine": engine_overview(cfg)["translate"]["engine"],
@@ -5608,6 +6165,12 @@ def feature_status(cfg):
                   "note": CLOUD_COST_NOTE},
         "engines": engine_overview(cfg),
         "provider_templates": PROVIDER_TEMPLATES,
+        "local_translate_catalog": LOCAL_TRANSLATE_CATALOG,
+        "local_translate_catalog_note": LOCAL_TRANSLATE_CATALOG_NOTE,
+        "local_translate_catalog_hint": LOCAL_TRANSLATE_CATALOG_HINT,
+        "local_translate_memory_advice": local_translate_memory_advice(
+            hardware_profile(cfg).get("ram_gb")),
+        "hymt_ollama_note": HYMT_OLLAMA_NOTE,
         "stt_engines": STT_ENGINES,
         "local": {"threads": cfg.get("stt_threads") or 0,
                   "device": cfg.get("stt_device") or "auto"},
@@ -5626,7 +6189,7 @@ def feature_status(cfg):
         "refine": {"subtitle": REFINE_SUBTITLE.status(cfg),
                    "chat": REFINE_CHAT.status(cfg),
                    "note": "雙軌精修：快速譯文先顯示；只有已啟用 "
-                           "Index-Translate 範本才批次精修替換對應句，"
+                           "Index/PLaMo/Hy-MT3 範本才批次精修替換對應句，"
                            "限流/逾時/離線自動降載，原文與快速譯文保留可查"},
         "search_translate": {
             "enabled": cfg.get("search_translate_enabled") is not False,
@@ -5687,7 +6250,7 @@ class Pipeline:
                 cue["translated_full"] = refined
                 cue["translated"] = strip_terminal_period(refined)
                 cue["refine_status"] = "refined"
-                cue["refine_engine"] = REFINE_ENGINE_LABEL
+                cue["refine_engine"] = refine_engine_label(self.cfg) or REFINE_ENGINE_LABEL
                 self.broadcast({"type": "cue_update", "cue": cue,
                                 "diagnostics": self.diagnostics()})
                 return True
@@ -6836,7 +7399,7 @@ class ChatPipeline:
             return len(batch)
         protected = [protect_chat_text(l["text"], l.get("emotes")) for l in batch]
         results = [None] * len(batch)
-        if len(batch) > 1:
+        if len(batch) > 1 and not translate_template_kind(cfg):
             numbered = "\n".join(f"{i + 1}. {p}" for i, (p, _t) in enumerate(protected))
             try:
                 joined = self._translate_one(numbered, cfg)
@@ -6900,7 +7463,7 @@ class ChatPipeline:
                         line["fast_translated"] = line.get("translated", "")
                     line["translated"] = refined
                     line["refine_status"] = "refined"
-                    line["refine_engine"] = REFINE_ENGINE_LABEL
+                    line["refine_engine"] = refine_engine_label(self.cfg) or REFINE_ENGINE_LABEL
                     self.cache[line["text"]] = refined
                     self.rev += 1; line["rev"] = self.rev
                     return True
@@ -9528,12 +10091,7 @@ input,select,textarea{scroll-margin-bottom:45vh;font-size:16px}
  <div class="card" id="chatCard">
   <h3>聊天室／彈幕翻譯（YouTube／Twitch 公開直播、存檔重播、Bilibili 直播彈幕）</h3>
   <details><summary>聊天室翻譯說明（平台／狀態／邊界）</summary>
-  <p class="mut">貼上或搜尋點選連結後開啟：電腦直接讀公開聊天/彈幕（免登入、免金鑰），
-  每則先偵測語系，已是目標語言只顯示原文、其他語系才翻；快速譯文先顯示，
-  已啟用 Index-Translate 範本時精修俚語後替換對應則。狀態會明示：
-  <b>直播中聊天</b>／<b>直播存檔・聊天重播</b>（跟隨播放進度）／<b>Bilibili 直播彈幕</b>／<b>此影片沒有聊天室</b>。
-  Bilibili 彈幕匿名只讀（不擷取 Cookie、不冒充登入；未登入暱稱由官方遮罩、彈幕文字可讀），
-  只有直播房間可接。會員限定／私人／聊天關閉讀不到，不繞限制。Twitch 置頂訊息不經匿名 IRC 傳送，無法顯示置頂標記。</p></details>
+  <p class="mut">公開聊天/彈幕免登入讀取（直播中聊天／直播存檔・聊天重播／Bilibili 彈幕），已是目標語言只顯示原文；會員限定/私人/關閉讀不到，不繞限制、不擷取 Cookie。</p></details>
   <button id="chatToggleBtn" class="bigbtn" onclick="toggleChat()">開啟聊天室翻譯</button>
   <div id="chatStatus" class="mut" style="margin:8px 0">聊天室：未連接。貼 YouTube／Twitch 連結後開啟。</div>
   <div class="row">
@@ -9581,11 +10139,7 @@ input,select,textarea{scroll-margin-bottom:45vh;font-size:16px}
    </div>
   </details>
   <details><summary>發言（把你的話翻好送進聊天室）</summary>
-   <p class="mut">三條路分清楚：<b>①複製譯文</b>（免登入，自己貼到官方聊天室）；
-   <b>②複製並開啟官方平台</b>（免登入，複製後開新分頁到該直播，貼上送出）為預設主要方式；
-   <b>③登入發言</b>：本版未內建（Twitch 官方登入已可用於搜尋、token 與發言共用，
-   但直接在這裡發言尚未接上；不內建共用 Client ID、也不自動化登入），
-   需要直接發言請用瀏覽器插件，或先用①②複製貼上。</p>
+   <p class="mut">①複製譯文、②複製並開啟官方平台（預設）；③登入發言本版未內建，請用插件或複製貼上。</p>
    <div class="row">
     <div><label>我寫的語言</label><select id="chatSendSource"></select></div>
     <div><label>翻成（直播語言）</label><select id="chatSendLang" onchange="chatUiSettingsChanged()"></select></div>
@@ -9613,7 +10167,7 @@ input,select,textarea{scroll-margin-bottom:45vh;font-size:16px}
  </div><!-- /watchGrid -->
  <div class="card" id="commentsCard">
   <h3 style="margin-top:0">影片留言（YouTube / Bilibili）</h3>
-  <p class="mut">讀目前影片留言：作者、時間、按讚數、置頂、回覆串；譯文走目前翻譯引擎批次快取去重（已是繁中不重翻、簡中簡轉繁），原文/譯文可切換。留言關閉/無留言明示，不假造、不讀 Cookie。Twitch 沒有影片留言區（請用聊天室翻譯）。Bilibili 留言發言需先 QR 掃碼登入，預覽確認才送出。</p>
+  <p class="mut">留言譯文走目前引擎，原文/譯文可切換；留言關閉不假造、不讀 Cookie，Twitch 請用聊天室翻譯。</p>
   <div class="row">
    <div><label>排序</label><select id="commentsSort"><option value="hot">熱門</option><option value="new">最新</option></select></div>
    <button onclick="loadComments(true)">載入留言</button>
@@ -9816,11 +10370,11 @@ input,select,textarea{scroll-margin-bottom:45vh;font-size:16px}
   <button class="ghost" onclick="copyText(document.getElementById('ocrText').value)">複製辨識文字</button></div>
   <div class="bigresult" id="ocrResult" style="margin-top:10px">譯文會顯示在這裡</div>
   <div class="row" style="margin-top:8px"><button class="ghost" onclick="copyText(document.getElementById('ocrResult').innerText)">複製譯文</button></div>
-  <p class="mut">本地版沒有內建 OCR：本機路線需自行安裝 tesseract 與中/日/韓/英語言包（免費、離線、圖片不外送）；雲端路線需設定 OpenAI 相容視覺模型，圖片會送到你設定的服務、可能產生費用。</p>
+  <p class="mut">沒有內建 OCR：本機 tesseract 免費離線；雲端視覺會送圖片、可能收費。純文字模型只翻 OCR 後文字。</p>
  </div>
 </section>
-<section id="components" class="hidden"><div class="card"><h3>元件狀態（串流擷取元件／語音辨識模型，不是翻譯模型）</h3><p class="mut">雲端翻譯（含 Index-Translate）不需下載模型、只送文字。要下載的是：本地語音辨識模型（① 語音轉文字）、yt-dlp/ffmpeg 串流擷取元件（抓公開音訊/切塊）、Tesseract OCR 語言包（截圖辨識）。官方字幕/聊天彈幕/搜尋/純文字/圖文不需要辨識模型。</p><div id="compList"></div>
-<p class="mut">一鍵下載只在你按下確認後，從官方來源下載到本程式 tools/ 資料夾，不會打包在安裝包內。ffmpeg 為外部元件（LGPL-3.0-or-later 建置，約 79 MB），本程式以子程序呼叫、不連結其函式庫；下載後授權檔保留在 tools/ffmpeg-LICENSE.txt，原始碼見 <a href="https://ffmpeg.org/download.html" target="_blank" rel="noopener">ffmpeg.org</a> 與建置來源 <a href="https://github.com/FFmpeg-Builds/FFmpeg-Builds" target="_blank" rel="noopener">FFmpeg-Builds</a>。第三方授權總覽見安裝包內 THIRD_PARTY_NOTICES.md。若偵測到舊版 GPL 建置，下方會提示重新下載 LGPL 版，不會自動刪除你的檔案。</p>
+<section id="components" class="hidden"><div class="card"><h3>元件狀態（串流擷取元件／語音辨識模型，不是翻譯模型）</h3><p class="mut">雲端翻譯不需下載模型；要下載的是辨識模型與串流擷取元件。</p><div id="compList"></div>
+<details><summary>下載與授權說明</summary><p class="mut">確認後才從官方來源下載到 tools/，不打包在安裝包內；ffmpeg 為 LGPL 外部元件（約 79 MB），授權檔保留在 tools/ffmpeg-LICENSE.txt，來源見 <a href="https://ffmpeg.org/download.html" target="_blank" rel="noopener">ffmpeg.org</a> 與 <a href="https://github.com/FFmpeg-Builds/FFmpeg-Builds" target="_blank" rel="noopener">FFmpeg-Builds</a>；舊 GPL 建置會提示重下、不自動刪檔；第三方授權見 THIRD_PARTY_NOTICES.md。</p></details>
 <div class="row"><button onclick="downloadComp('yt-dlp')">下載 yt-dlp（串流擷取元件）</button>
 <button onclick="downloadComp('ffmpeg')">下載 ffmpeg（串流擷取元件，LGPL）</button></div>
 <div id="dlMsg" class="mut"></div><progress id="dlProg" value="0" max="100" class="hidden"></progress>
@@ -9838,7 +10392,7 @@ input,select,textarea{scroll-margin-bottom:45vh;font-size:16px}
 <details><summary>更新紀錄（v__VERSION__）</summary><div id="changelogBox" class="mut"></div></details>
 </div>
 <div class="card"><h3>版本與更新</h3>
-<p class="mut">目前版本：<b>v__VERSION__</b>。啟動時會在背景自動查一次 GitHub Releases 有沒有新版（免金鑰、不擋使用，有新版才提示）；也可按下方按鈕手動檢查。確認後才下載，不會背景偷下載；更新會先備份設定與金鑰、覆蓋程式保留設定，失敗還原備份，成功自動重新啟動。</p>
+<p class="mut">目前版本：<b>v__VERSION__</b>。背景自動查更新，確認才下載；更新保留設定與金鑰，失敗還原。</p>
 <label>更新頻道</label><select id="updateChannel" onchange="setUpdateChannel(this.value)">
 <option value="prerelease">測試版（預設，正式版＋測試版都提示）</option>
 <option value="stable">正式版（只提示正式版）</option></select>
@@ -9847,11 +10401,11 @@ input,select,textarea{scroll-margin-bottom:45vh;font-size:16px}
 <div class="row"><button class="ghost" id="updateCheckBtn" onclick="checkUpdate()">檢查更新</button><button id="updateApplyBtn" class="hidden" onclick="applyUpdate()">下載並更新（保留設定）</button></div>
 <div id="updateMsg" class="mut" style="margin-top:6px"></div></div>
 <div class="card"><h3>模型設定（① 語音轉文字／② 文字翻譯分開看）</h3><div id="engineOverview" class="mut">載入引擎總覽中…</div>
-<p class="mut">改完欄位離開輸入框就會自動儲存並立即套用，不用重開程式；下方狀態會跟著更新。費用與隱私：雲端服務會收到你送出的文字/圖片/音訊，可能依用量收費；本地服務（Ollama/LM Studio/127.0.0.1）不離開電腦、免費。金鑰只存本機 data/config.json、遮罩顯示、匯出/匯入不含，請勿貼到聊天或公開場合。</p>
+<p class="mut">改完自動儲存套用；費用與隱私：雲端會收到送出的內容並可能收費，本地服務不離開電腦。金鑰只存本機、遮罩顯示、匯出不含。</p>
 <div id="setMsg" class="mut"></div>
 <h3>① 語音轉文字（辨識）— 本機辨識模型需下載，雲端辨識不需下載</h3><p class="mut">這裡下載的是語音辨識模型（不是翻譯模型）：把語音轉成文字。官方字幕/聊天彈幕/搜尋/純文字/圖文不需要它。</p>
 <div class="sendcard" id="selftestBox"><b>本地模型自我測試</b>
-<p class="mut">用內建已知答案測試音（日文＋中文）走完整管線：檢查目前辨識引擎是否就緒（缺套件/模型未下載會明示大小與下一步、不自動下載）→辨識原文與預期對照判定→目前翻譯引擎翻繁體中文。不需麥克風、不改設定、可取消；翻譯未設定會明示並引導啟用 B站 AI 翻譯（免金鑰），不會把未設定判成模型故障。</p>
+<p class="mut">用內建測試音驗辨識＋翻譯，不需麥克風、不自動下載；未設定會明示下一步。</p>
 <div class="row"><button id="selftestBtn" onclick="startSelftest()">一鍵測試本地模型</button>
 <button class="ghost hidden" id="selftestCancelBtn" onclick="cancelSelftest()">取消測試</button></div>
 <div id="selftestResult" class="mut" role="status">尚未測試。下載好辨識模型後按上方按鈕，即可判定辨識與翻譯是否正常。</div></div>
@@ -9894,14 +10448,53 @@ input,select,textarea{scroll-margin-bottom:45vh;font-size:16px}
 <div class="row"><button class="ghost" onclick="loadInventory()">重新整理容量</button></div>
 </div>
 <div class="card"><h3>② 文字翻譯 / 視覺 / 辨識服務（OpenAI 相容，本地或雲端；雲端翻譯不需下載模型）</h3><p class="mut">雲端翻譯（含 Index-Translate 範本）只送文字、不需下載模型；本地服務（Ollama/LM Studio）才需自行下載模型。</p>
-<p class="mut">先選供應商範本自動填端點（本地 Ollama/LM Studio 免費離線，推薦先試；雲端需金鑰、可能收費）。三個用途可分開模型：翻譯、截圖視覺 OCR（留空＝用翻譯模型）、語音辨識（不假設 chat 模型能辨識語音，Ollama/LM Studio 通常沒有辨識請留空）。模型可按「取得模型清單」挑選，也可直接手填。</p>
-<div class="cue" id="indexCard"><b>B站 AI 翻譯（Index-Translate，免費免金鑰）</b><div id="indexCardStatus" class="mut">載入狀態中…</div><p class="mut">一鍵啟用只設定②文字翻譯（端點＋模型，圖文視覺同步），不改①語音轉文字、不需下載模型、不需填金鑰。文字/圖片會送到 Bilibili 處理；免費公開服務額度/限流/可用性無保證，失敗自動退回既有引擎並明示。非預設，需你按下啟用。</p><div class="row"><button onclick="setIndexTranslate(true)">啟用 B站 AI 翻譯</button><button class="ghost" onclick="setIndexTranslate(false)">停用（退回既有引擎）</button></div><div id="indexCardMsg" class="mut" style="margin-top:6px"></div></div>
+<p class="mut">先選範本自動填端點；翻譯/視覺/辨識可分開模型，模型可清單挑選或手填。</p>
+<div class="cue" id="indexCard"><b>B站 AI 翻譯（Index-Translate，免費免金鑰）</b><div id="indexCardStatus" class="mut">載入狀態中…</div><p class="mut">一鍵只設定②翻譯，不改①辨識、免金鑰；文字/圖片送 Bilibili，額度無保證，失敗退回既有引擎。</p><div class="row"><button onclick="setIndexTranslate(true)">啟用 B站 AI 翻譯</button><button class="ghost" onclick="setIndexTranslate(false)">停用（退回既有引擎）</button></div><div id="indexCardMsg" class="mut" style="margin-top:6px"></div></div>
+<div class="cue" id="plamoCard"><b>PLaMo 3 Translate（Preferred Networks，品質級）</b><div id="plamoCardStatus" class="mut">載入狀態中…</div>
+<p class="mut">價格（2026-12-24 查證）：正式版輸入 66、輸出 275 日圓/百萬 token（含稅）；試用版至 2027-01-31 免費，之後價格未公布。</p>
+<p class="mut">授權：PLaMo Community License，個人/非商用免費免登記，商用營收 ≤10 億日圓登記後免費。</p>
+<p class="mut">資料：翻譯文字送 Preferred Networks（日本），失敗退回原引擎。純文字模型：只翻文字，圖片先經 OCR。</p>
+<label>模型</label><select id="tpl_plamo_model"><option value="plamo-3.0-translate">plamo-3.0-translate（8B 正式版，品質級）</option>
+<option value="plamo-3.0-translate-trial">plamo-3.0-translate-trial（試用版至 2027-01-31 免費）</option></select>
+<label>金鑰（自己的金鑰；遮罩保存、不匯出）</label><input id="tpl_plamo_key" type="password" placeholder="填自己的 PLaMo 金鑰">
+<div class="row"><button onclick="setTranslateTemplate('plamo-cloud',true)">套用 PLaMo</button>
+<button class="ghost" onclick="testTranslateTemplate('plamo-cloud')">連線測試</button>
+<button class="ghost" onclick="setTranslateTemplate('plamo-cloud',false)">停用（退回原引擎）</button></div>
+<div id="plamoCardMsg" class="mut" style="margin-top:6px"></div></div>
+<div class="cue" id="hymtCard"><b>Hy-MT3（騰訊混元，品質級）</b><div id="hymtCardStatus" class="mut">載入狀態中…</div>
+<p class="mut">價格（2026-12-24 查證）：pro/plus 輸入 0.5、輸出 2 人民幣/百萬 token，lite 輸入 0.3、輸出 1.2。</p>
+<p class="mut">授權：Apache-2.0 可商用；需騰訊雲帳號開通模型，台灣註冊/付款請以官方為準（不保證可註冊）。</p>
+<p class="mut">資料：翻譯文字送騰訊 TokenHub，失敗退回原引擎。純文字模型：只翻文字，圖片先經 OCR。</p>
+<label>節點（新加坡優先；兩站金鑰不互通）</label><select id="tpl_hymt_endpoint">
+<option value="https://tokenhub-intl.tencentmaas.com/v1">新加坡（tokenhub-intl）</option>
+<option value="https://tokenhub.tencentmaas.com/v1">廣州（tokenhub）</option></select>
+<label>模型</label><select id="tpl_hymt_model"><option value="hy-mt3-pro">hy-mt3-pro（品質級）</option>
+<option value="hy-mt3-plus">hy-mt3-plus</option><option value="hy-mt3-lite">hy-mt3-lite</option></select>
+<label>金鑰（自己的金鑰；遮罩保存、不匯出）</label><input id="tpl_hymt_key" type="password" placeholder="填自己的 TokenHub 金鑰">
+<div class="row"><button onclick="setTranslateTemplate('hymt-cloud',true)">套用 Hy-MT3</button>
+<button class="ghost" onclick="testTranslateTemplate('hymt-cloud')">連線測試</button>
+<button class="ghost" onclick="setTranslateTemplate('hymt-cloud',false)">停用（退回原引擎）</button></div>
+<div id="hymtCardMsg" class="mut" style="margin-top:6px"></div></div>
+<div class="cue" id="localTranslateCard"><b>本地翻譯模型目錄（PLaMo／Hy-MT3 GGUF）</b>
+<div id="localTranslateCatalog" class="mut">載入目錄中…</div>
+<div class="row"><button class="ghost" onclick="setTranslateTemplate('plamo-local',true)">套用 PLaMo 8B（llama.cpp）</button>
+<button class="ghost" onclick="setTranslateTemplate('plamo-local-ollama',true)">套用 PLaMo 8B（Ollama）</button>
+<button class="ghost" onclick="setTranslateTemplate('hymt-local',true)">套用 Hy-MT3 7B（llama.cpp）</button>
+<button class="ghost" onclick="setTranslateTemplate('hymt-local-ollama',true)">套用 Hy-MT3 7B（Ollama）</button>
+<button class="ghost" onclick="testCloud()">本地端點連線測試</button></div>
+<div id="localTranslateMsg" class="mut" style="margin-top:6px"></div></div>
 <label>供應商範本（其他供應商：Ollama/LM Studio/OpenAI 相容/OpenRouter/自訂）</label><select id="cloud_provider" onchange="applyTemplate()">
 <option value="ollama">Ollama（本地，推薦先試）</option>
 <option value="lmstudio">LM Studio（本地）</option>
 <option value="openai">OpenAI 相容（雲端）</option>
 <option value="openrouter">OpenRouter（雲端）</option>
 <option value="bilibili-index">B站 AI 翻譯（Index-Translate，免費免金鑰）</option>
+<option value="plamo-cloud">PLaMo 3 Translate（品質級）</option>
+<option value="hymt-cloud">Hy-MT3（品質級）</option>
+<option value="plamo-local">本地 PLaMo 8B（llama.cpp）</option>
+<option value="plamo-local-ollama">本地 PLaMo 8B（Ollama）</option>
+<option value="hymt-local">本地 Hy-MT3 7B（llama.cpp）</option>
+<option value="hymt-local-ollama">本地 Hy-MT3 7B（Ollama，未實機驗證）</option>
 <option value="custom">自訂 OpenAI 相容端點</option></select>
 <div id="templateNote" class="mut"></div>
 <label>端點</label><input id="cloud_endpoint" placeholder="http://127.0.0.1:11434/v1">
@@ -9957,7 +10550,7 @@ token 只存本機（Windows DPAPI 加密）、不進匯出，登出在搜尋卡
 <div id="ioMsg" class="mut" style="margin-top:8px"></div>
 </div></section>
 <section id="pairing" class="hidden"><div class="card"><h3>空間版連接（本地 Agent 字幕串流）</h3>
-<p class="mut">架構說明：空間版沒有公開 API，本地版<b>不能直接呼叫空間伺服器</b>推字幕；改由空間版頁面（你的瀏覽器）輪詢本地版字幕串流顯示。電腦抓直播翻譯、手機開空間版看字幕。</p>
+<p class="mut">空間版頁面輪詢本地版字幕串流：電腦抓直播翻譯、手機看字幕。</p>
 <p class="mut">步驟：1) 以 <b>start.bat --lan</b> 啟動，主控台顯示區網位址與 token；2) 在本地版貼直播連結開始翻譯；3) 空間版設定填本地版區網位址（例 http://192.168.1.10:8772）與 token，開啟「本地串流字幕」輪詢。</p>
 <p class="mut" id="streamApi"></p>
 <label>本地串流字幕（供空間版輪詢）</label>
@@ -9965,8 +10558,7 @@ token 只存本機（Windows DPAPI 加密）、不進匯出，登出在搜尋卡
 <button class="ghost" onclick="saveStreamToggle()">儲存串流開關</button>
 <label>配對碼（預留，空間伺服器無公開 API，目前不使用）</label><input id="pairing_code" readonly>
 <button class="ghost" onclick="newPairing()">產生新配對碼</button>
-<p class="mut">聊天輪詢協定（YouTube/Twitch/Bilibili 直播彈幕）：POST /api/extension/chat/start {url,target_lang} 開始；
-GET /api/extension/chat/messages?since=N（帶 X-Lan-Token）→ lines[{index,author,text,translated,lang,lang_label,kind,priority,repeat_count,status,note,ts}]、next、running、stats（同 index 會以更新後內容重送，客戶端以 index 覆寫）；POST /api/extension/chat/stop {session_id} 停止。</p>
+<details><summary>聊天輪詢協定（進階）</summary><p class="mut">POST /api/extension/chat/start {url,target_lang}；GET /api/extension/chat/messages?since=N（帶 X-Lan-Token）；POST /api/extension/chat/stop {session_id}。</p></details>
 <p class="mut">手機看字幕也可直接開區網網址（含 token）。token 每次啟動更新，勿外傳。</p></div></section>
 </main>
 <script>
@@ -10732,7 +11324,7 @@ async function saveSettings(auto=false){const msg=document.getElementById('setMs
  }catch(e){msg.innerHTML='<span class="err">儲存失敗：'+escapeHtml(e.message)+'</span>'}}
 // 變更自動套用：設定區欄位改完（離開輸入框）自動儲存，不打斷正在輸入的欄位
 document.addEventListener('change',e=>{
- if(e.target.closest&&e.target.closest('#settings')&&e.target.id!=='importFile'&&e.target.id!=='source_lang'&&e.target.id!=='cloud_provider'){
+ if(e.target.closest&&e.target.closest('#settings')&&e.target.id!=='importFile'&&e.target.id!=='source_lang'&&e.target.id!=='cloud_provider'&&!(e.target.id||'').startsWith('tpl_')){
   clearTimeout(autoSaveTimer);autoSaveTimer=setTimeout(()=>saveSettings(true),400)}});
 async function exportSettings(){const d=await api('/api/settings/export');
  const blob=new Blob([JSON.stringify(d,null,2)],{type:'application/json'});
@@ -10763,7 +11355,7 @@ function updateTemplateNote(){const el=document.getElementById('templateNote');i
  const t=providerTemplates&&providerTemplates[document.getElementById('cloud_provider').value];
  el.textContent=t?t.note:''}
 function syncCloudFields(c){['cloud_provider','cloud_endpoint','cloud_translate_model',
- 'cloud_vision_model','cloud_stt_model','fallback_order'].forEach(k=>{
+ 'cloud_vision_model','cloud_stt_model','fallback_order','cloud_key'].forEach(k=>{
   const el=document.getElementById(k);if(el)el.value=c[k]||''});updateTemplateNote()}
 async function setIndexTranslate(enabled,fromVideo=false){
  const msg=document.getElementById(fromVideo?'engineBarMsg':'indexCardMsg');
@@ -10794,6 +11386,42 @@ async function applyTemplate(){const id=document.getElementById('cloud_provider'
   updateTemplateNote();
   msg.innerHTML='<span class="err">範本套用失敗：'+escapeHtml(e.message)
    +'（設定未變更，仍用原引擎）</span>'}}
+function templateCardValues(id){
+ if(id==='plamo-cloud')return{model:document.getElementById('tpl_plamo_model').value,
+  key:document.getElementById('tpl_plamo_key').value,msg:'plamoCardMsg'};
+ if(id==='hymt-cloud')return{model:document.getElementById('tpl_hymt_model').value,
+  endpoint:document.getElementById('tpl_hymt_endpoint').value,
+  key:document.getElementById('tpl_hymt_key').value,msg:'hymtCardMsg'};
+ return{msg:'localTranslateMsg'}}
+async function setTranslateTemplate(id,enabled){
+ const v=templateCardValues(id);const msg=document.getElementById(v.msg);
+ if(msg)msg.textContent=enabled?'套用中（寫入並讀回驗證）…':'停用中…';
+ const body={template_id:id,enabled};
+ if(enabled&&v.model)body.model=v.model;
+ if(enabled&&v.endpoint)body.endpoint=v.endpoint;
+ if(enabled&&v.key)body.cloud_key=v.key;
+ try{const d=await api('/api/cloud/translate-template',{method:'POST',
+   body:JSON.stringify(body)});
+  cfg=d.config;syncCloudFields(cfg);
+  ['tpl_plamo_key','tpl_hymt_key'].forEach(k=>{const el=document.getElementById(k);if(el)el.value=''});
+  if(d.features)renderFeatureStatus(d.features);
+  const note=(d.verified?'✓ 已寫入並讀回驗證：':'⚠ 寫入後讀回不一致：')+d.note;
+  if(msg)msg.innerHTML='<span class="'+(d.verified?'ok':'err')+'">'+escapeHtml(note)+'</span>';
+ }catch(e){if(msg)msg.innerHTML='<span class="err">'
+   +(enabled?'套用':'停用')+'失敗：'+escapeHtml(e.message)+'（設定未變更）</span>'}}
+async function testTranslateTemplate(id){
+ const v=templateCardValues(id);const msg=document.getElementById(v.msg);
+ if(msg)msg.textContent='連線測試中（端點/金鑰/模型/實際翻譯一句）…';
+ const body=collectSettings();body.cloud_provider=id;
+ body.cloud_endpoint=id==='plamo-cloud'?'https://api.platform.preferredai.jp/v1':v.endpoint;
+ body.cloud_translate_model=v.model;body.cloud_model=v.model;
+ body.cloud_vision_model='';body.cloud_stt_model='';
+ if(v.key)body.cloud_key=v.key;
+ try{const d=await api('/api/cloud/test',{method:'POST',body:JSON.stringify(body)});
+  const bad=d.model_found===false||(d.text_test&&!d.text_test.ok);
+  if(msg)msg.innerHTML='<span class="'+(bad?'err':'ok')+'">'+escapeHtml(d.note)+'</span>'+checksHtml(d.checks)}
+ catch(e){if(msg)msg.innerHTML='<span class="err">'+escapeHtml(e.message)+'</span>'
+  +checksHtml(e.data&&e.data.checks)}}
 async function fetchCloudModels(){const msg=document.getElementById('cloudMsg');
  msg.textContent='取得模型清單中…';
  try{const d=await api('/api/cloud/models',{method:'POST',body:JSON.stringify(collectSettings())});
@@ -10867,6 +11495,17 @@ function renderFeatureStatus(f){featureStatus=f;
   +(active?'（B站 AI 翻譯，免金鑰；文字送 Bilibili）':'');
  const et=document.getElementById('engineBarToggle');
  if(et)et.textContent=active?'停用 B站 AI 翻譯（退回既有引擎）':'啟用 B站 AI 翻譯（免費免金鑰）';
+ const kind=f.cloud&&f.cloud.translate_kind;
+ [['plamoCardStatus','plamo-cloud','PLaMo'],['hymtCardStatus','hymt-cloud','Hy-MT3']].forEach(([elId,k,name])=>{
+  const el=document.getElementById(elId);if(!el)return;
+  el.innerHTML=kind===k?'<span class="ok">目前狀態：已套用，'+escapeHtml(f.cloud.translate_label||name)+'</span>'
+   :'目前狀態：未套用（非預設，需你按下套用）。目前翻譯引擎：'+escapeHtml(primary||'尚未設定')});
+ const lc=document.getElementById('localTranslateCatalog');
+ if(lc&&f.local_translate_catalog)lc.innerHTML=
+  escapeHtml(f.local_translate_catalog_note||'')+'<br>'+escapeHtml(f.local_translate_memory_advice||'')
+  +'<br>'+escapeHtml(f.local_translate_catalog_hint||'')+'<br>'+escapeHtml(f.hymt_ollama_note||'')
+  +f.local_translate_catalog.map(m=>`<div class="cue"><b>${escapeHtml(m.tier)}${m.recommended?'（推薦）':''}｜${escapeHtml(m.name)}</b> · ${escapeHtml(m.size)} · ${escapeHtml(m.license)}<br><span class="mut">${escapeHtml(m.languages)}；${escapeHtml(m.scenario)}；推估 RAM ${escapeHtml(m.ram)}<br>官方下載（確認才下載）：<a href="${escapeHtml(m.url)}" target="_blank" rel="noopener">${escapeHtml(m.url)}</a><br>${escapeHtml(m.ollama_pull)}</span></div>`).join('')
+  +(kind&&kind.endsWith('-local')?'<span class="ok">目前本地引擎：'+escapeHtml(f.cloud.translate_label||'')+'</span>':'');
  const eg=document.getElementById('engineGuide');
  if(eg&&f.stt_engines)eg.innerHTML=f.stt_engines.map(e=>
   `<div class="cue"><b>${escapeHtml(e.label)}</b><br>${escapeHtml(e.why)}</div>`).join('');
@@ -11011,7 +11650,7 @@ async function ocrRetranslate(){const text=document.getElementById('ocrText').va
 // 雲端 / 推薦
 async function testCloud(){const msg=document.getElementById('cloudMsg');msg.textContent='連線測試中…';
  try{const d=await api('/api/cloud/test',{method:'POST',body:JSON.stringify(collectSettings())});
-  msg.innerHTML='<span class="'+(d.model_found===false?'err':'ok')+'">'+escapeHtml(d.note)+'</span>'+checksHtml(d.checks)}
+  msg.innerHTML='<span class="'+((d.model_found===false||(d.text_test&&!d.text_test.ok))?'err':'ok')+'">'+escapeHtml(d.note)+'</span>'+checksHtml(d.checks)}
  catch(e){msg.innerHTML='<span class="err">'+escapeHtml(e.message)+'</span>'+
   checksHtml(e.data&&e.data.checks)}}
 async function loadRecommendation(){const el=document.getElementById('recommendBox');if(!el)return;
@@ -12502,22 +13141,43 @@ def make_handler(app):
                                           key_required=False, label="本地服務")
                     result["kind"] = kind
                     return self._json(result, 200 if result["ok"] else 502)
-                if u.path == "/api/cloud/template":
+                if u.path in ("/api/cloud/template",
+                              "/api/cloud/translate-template"):
                     # 範本原子套用：後端套用＋寫入＋讀回驗證，失敗明示不假裝
+                    tid = body.get("template_id") or ""
+                    tpl0 = PROVIDER_TEMPLATES.get(tid) or {}
                     try:
-                        new_cfg = apply_provider_template(
-                            cfg, body.get("template_id") or "")
+                        if tpl0.get("text_only"):
+                            enabled = body.get("enabled") is not False
+                            new_cfg = set_translate_template(
+                                cfg, tid, enabled,
+                                model=body.get("model") or None,
+                                endpoint=body.get("endpoint") or None)
+                            key = body.get("cloud_key")
+                            if enabled and isinstance(key, str) \
+                                    and key.strip() and "•" not in key:
+                                new_cfg = merge_config(
+                                    new_cfg, {"cloud_key": key.strip()})
+                        elif tid == "bilibili-index":
+                            new_cfg = set_index_translate(cfg, True)
+                        else:
+                            new_cfg = apply_provider_template(cfg, tid)
                     except ValueError as e:
                         return self._json({"ok": False, "error": str(e)}, 400)
-                    if body.get("template_id") == "bilibili-index":
-                        new_cfg = set_index_translate(cfg, True)
                     save_config(new_cfg); TRANSLATOR.clear()
                     verified, disk, bad = verify_saved_config(new_cfg)
-                    tpl = PROVIDER_TEMPLATES[body["template_id"]]
-                    note = (f"供應商「{tpl['label']}」端點 {disk.get('cloud_endpoint') or '（自訂）'}"
-                            f"、翻譯模型 {cloud_model_for(disk, 'translate') or '（未填）'}"
-                            + ("、免金鑰" if not tpl["key_required"] else "、需填金鑰")
-                            + "；目前引擎：" + engine_overview(disk)["translate"]["engine"])
+                    tpl = PROVIDER_TEMPLATES[tid]
+                    if tpl.get("text_only") and body.get("enabled") is False:
+                        note = (f"{tpl['label']} 已停用，不再送出；目前引擎："
+                                + engine_overview(disk)["translate"]["engine"])
+                    else:
+                        note = (f"供應商「{tpl['label']}」端點 {disk.get('cloud_endpoint') or '（自訂）'}"
+                                f"、翻譯模型 {cloud_model_for(disk, 'translate') or '（未填）'}"
+                                + ("、免金鑰" if not tpl["key_required"]
+                                   else "、金鑰已設定（遮罩保存）"
+                                   if disk.get("cloud_key")
+                                   else "、尚未填金鑰（填自己的金鑰後才會啟用，目前退回原引擎）")
+                                + "；目前引擎：" + engine_overview(disk)["translate"]["engine"])
                     return self._json({"ok": True, "verified": verified,
                                        "verify_bad": bad,
                                        "config": mask_config(disk),

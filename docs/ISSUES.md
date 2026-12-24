@@ -9,9 +9,9 @@ XPI 未簽章，非正式版；正式版門檻見文末。嚴重度：高＝擋�
 
 | 項目 | 狀態 | 下一步 |
 |---|---|---|
-| PLaMo／Hy-MT3 本輪（四版已發） | Android v1.6.27、插件 v0.7.9、iOS v0.4.8、macOS v0.1.9 已發 prerelease（CI 成功、mock／fixture 測試）；②雲端範本（PLaMo 預設 `plamo-3.0-translate`、trial 至 2027-01-31；Hy-MT3 預設 `hy-mt3-pro`、新加坡優先）＋本地目錄四級、預設推薦品質級；價格／授權 2026-12-24 查證（見 FEATURES 共同邊界）。簽章維持 debug／XPI 未簽章／unsigned／未公證 | 真金鑰實翻（兩供應商）、本地 GGUF 實跑、各版真機／真瀏覽器複測；未宣稱真 API 已通 |
-| Windows PLaMo／Hy-MT3＋說明精簡（v1.6.20） | **未套用、零變更**，現行 v1.6.19；處理程式碼被系統執行風險檢查攔下 | 待使用者明確核准處理程式碼後再做，不宣稱已完成 |
-| 空間版 PLaMo／Hy-MT3 | **尚未套用**，現行 space-2026.12.22.1（說明精簡版）；編輯規格已備（伺服器代連、金鑰只存伺服器遮罩、預設品質級、目錄卡＋區網端點） | 套用新日期版號後探針驗證＋真機複測，不宣稱已完成 |
+| PLaMo／Hy-MT3 本輪（六版全齊） | Android v1.6.27、Windows v1.6.20、插件 v0.7.9、iOS v0.4.8、macOS v0.1.9、空間 space-2026.12.24.1 已發（CI／mock 驗證）；②雲端範本（PLaMo 預設 `plamo-3.0-translate`、trial 至 2027-01-31；Hy-MT3 預設 `hy-mt3-pro`、新加坡優先）＋本地目錄四級、預設推薦品質級；價格／授權 2026-12-24 查證（見 FEATURES 共同邊界）。簽章維持 debug／XPI 未簽章／unsigned／未公證 | 真金鑰實翻（兩供應商）、本地 GGUF 實跑、各版真機／真瀏覽器複測；未宣稱真 API 已通 |
+| Windows PLaMo／Hy-MT3＋說明精簡（v1.6.20） | 已發 prerelease（403 測試 mock 驗證；覆蓋更新保留 `data/`） | 真金鑰、真 GGUF、Windows 真機實測 |
+| 空間版 PLaMo／Hy-MT3 | space-2026.12.24.1 已套用（伺服器代連、金鑰只存伺服器遮罩、預設品質級、目錄卡＋區網端點） | 真金鑰＋真機複測 |
 | PLaMo／Hy-MT3 待實測 | 真金鑰（PLaMo 正式／trial、Hy-MT3 新加坡／廣州，台灣註冊付款不保證）、本地 GGUF（Ollama／llama.cpp，Hy-MT3 Ollama 未實機驗證）、品質級 RAM 推估 | 使用者填金鑰實翻一句日文→繁中＋字幕／聊天路徑；電腦實跑品質級 GGUF 回報 |
 | Actions 額度阻塞（已解除） | 私人 repo 免費額度用盡曾使 job 拿不到 runner；全歷史敏感掃描乾淨（commit 作者 email 公開經使用者同意），repo 已改公開、標準 runner 不限量 | 無；CI 正常運作 |
 | 本輪四件修復六版已發 | 空間 space-2026.12.21.21、Android v1.6.24 prerelease（debug 簽章、arm64-v8a 29,858,381 bytes，解除安裝重裝、設定／模型重置）、Windows v1.6.18（ZIP 703,765 bytes）、插件 v0.7.7（ZIP／XPI 各 155,611 bytes，XPI 未簽章）、iOS v0.4.6 unsigned（IPA 874,569 bytes）、macOS v0.1.7 未公證（DMG 2,019,228 bytes）；四件：疊加按鈕移出播放器四角、直播聊天可捲動看歷史、播放設定面板、介面減雜，皆已修待真機複測（見下方專節） | Android 截圖情境複測；空間／Windows／插件真機複測；iOS／macOS 無真機、僅 CI |
@@ -26,25 +26,23 @@ XPI 未簽章，非正式版；正式版門檻見文末。嚴重度：高＝擋�
 | 插件說明精簡 | 插件 v0.7.8 prerelease（ZIP／XPI 各 150,679 bytes，XPI 未簽章）：程式內說明縮成一句白話、邊界各一句，功能／浮動鈕位置不變；fixture 含 test_v078 | 真瀏覽器逐頁確認 popup／浮動面板／設定／登入 |
 | Android 正式版 | 使用者決定先測通過再切正式版；keystore 未產生 | 複測清單全過→產生 keystore→正式簽章首裝需解除安裝 debug 版一次 |
 
-## PLaMo 3 Translate／Hy-MT3 本輪（2026-12-24，四版已發、兩版待辦）
+## PLaMo 3 Translate／Hy-MT3 本輪（2026-12-24，六版全齊）
 
-已交付：Android v1.6.27、插件 v0.7.9、iOS v0.4.8、macOS v0.1.9，
-皆 prerelease、CI 成功、mock／fixture 測試（範本套用、prompt 組裝、
-退回、錯誤白話），**真金鑰未實測、不宣稱真 API 已通**；簽章維持
-Android debug（解除安裝重裝、設定／模型重置）、插件 XPI 未簽章、
-iOS unsigned（不能裝真 iPhone）、macOS 未公證（右鍵打開）。
-未完成：Windows v1.6.19 零變更（v1.6.20 含 PLaMo／Hy-MT3＋說明精簡，
-待使用者明確核准處理程式碼）、空間 space-2026.12.22.1 待套用
-（規格已備）。雲端範本端點／模型／價格（2026-12-24 查證）／授權／
+已交付：Android v1.6.27、Windows v1.6.20、插件 v0.7.9、iOS v0.4.8、
+macOS v0.1.9、空間 space-2026.12.24.1，皆 prerelease／preview、
+CI／mock 驗證（範本套用、prompt 組裝、退回、錯誤白話），
+**真金鑰未實測、不宣稱真 API 已通**；簽章維持 Android debug
+（解除安裝重裝、設定／模型重置）、Windows preview 未簽章、
+插件 XPI 未簽章、iOS unsigned（不能裝真 iPhone）、macOS 未公證（右鍵打開）。雲端範本端點／模型／價格（2026-12-24 查證）／授權／
 純文字／trial 期限至 2027-01-31／騰訊台灣註冊不保證、本地目錄四級
 與品質級預設推薦，詳見 docs/FEATURES.md 矩陣與「共同邊界」。
 
 | # | Issue／變更 | 嚴重度 | 狀態 | 下一步 |
 |---|---|---|---|---|
-| 1 | 真金鑰實翻未證明（mock 不能代替） | 中 | 四版範本／prompt／退回 mock 驗證通過 | 填 PLaMo／Hy-MT3 真金鑰，連線測試分項＋字幕／聊天實翻複測 |
-| 2 | 本地 GGUF 未實跑（RAM 為推估） | 中 | 目錄四級＋llama.cpp／Ollama 範本已入四版；Hy-MT3 Ollama 無官方條目、未實機驗證 | 電腦實跑品質級（PLaMo 8B／Hy-MT3 7B）回報速度與記憶體 |
-| 3 | Windows v1.6.20 被系統檢查攔下 | 中 | v1.6.19 零變更，未宣稱已完成 | 待使用者明確核准處理程式碼 |
-| 4 | 空間版尚未套用 | 中 | space-2026.12.22.1 維持，編輯規格已備 | 套用新日期版號＋探針驗證（版號、範本卡、目錄卡、設定保留、放大／聊天） |
+| 1 | 真金鑰實翻未證明（mock 不能代替） | 中 | 六版範本／prompt／退回 mock 驗證通過 | 填 PLaMo／Hy-MT3 真金鑰，連線測試分項＋字幕／聊天實翻複測 |
+| 2 | 本地 GGUF 未實跑（RAM 為推估） | 中 | 目錄四級＋llama.cpp／Ollama 範本已入六版；Hy-MT3 Ollama 無官方條目、未實機驗證 | 電腦實跑品質級（PLaMo 8B／Hy-MT3 7B）回報速度與記憶體 |
+| 3 | Windows v1.6.20 真機未證明 | 中 | 已發 prerelease，403 測試 mock 驗證 | Windows 真機填金鑰實翻＋本地 GGUF 實跑 |
+| 4 | 空間版真機未證明 | 中 | space-2026.12.24.1 已套用 | 真金鑰實翻＋手機放大／聊天手感複測 |
 
 ## 更新檢查＋下載（Android v1.6.25＋Windows v1.6.19，2026-12-22，已實作待真機複測）
 
@@ -497,4 +495,4 @@ macOS 公證（現未公證）、插件 AMO 簽章（現 XPI 未簽章）。
 
 - Android v1.6.26 說明精簡（2026-12-22）：逐頁縮短 App 內說明/提示/設定文案（首屏、對話/語音、圖文、自我測試、播放設定、搜尋、聊天/留言、設定②、引擎①/硬體/模型、雲端進階、登入/B站 QR、更新檢查、模型下載、B站播放說明），過長段落縮成一句白話、重複刪除；必要邊界各一句保留（debug 簽章解除安裝、未知來源授權、畫質自動降檔、登入需 Client ID/B站 QR）。功能/入口/四入口順序不變，首屏減雜不回退。中文文案字面量約 36,442→27,317 字（-24%），≥35 字長文案區塊約 11,013→4,974 字（-52%）。待真機逐頁確認，未宣稱真機確認。
 
-- PLaMo／Hy-MT3 本輪（2026-12-24）：Android v1.6.27、插件 v0.7.9、iOS v0.4.8、macOS v0.1.9 已發 prerelease（CI 成功、mock 測試）；Windows v1.6.19 零變更待核准、空間 space-2026.12.22.1 待套用；真金鑰與本地 GGUF 待實測（見上方專節）。
+- PLaMo／Hy-MT3 本輪（2026-12-24）：六版全齊（Android v1.6.27、Windows v1.6.20、插件 v0.7.9、iOS v0.4.8、macOS v0.1.9、空間 space-2026.12.24.1；CI／mock 驗證）；真金鑰與本地 GGUF 待實測（見上方專節）。
