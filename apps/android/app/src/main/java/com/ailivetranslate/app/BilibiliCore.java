@@ -705,7 +705,8 @@ public final class BilibiliCore {
 
     /** 412/401/403/400 重試不會變好，不重試（避免無限/浪費重試）。 */
     public static boolean shouldRetryHttp(int code) {
-        return code != 412 && code != 401 && code != 403 && code != 400;
+        return code != 412 && code != 401 && code != 403 && code != 400
+                && code != 402 && code != 404;
     }
 
     /** 從例外訊息解析 HTTP 碼（friendlyHttpError 格式），無則 -1。 */

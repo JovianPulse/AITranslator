@@ -275,12 +275,23 @@ public class MainActivity extends Activity {
         "Ollama 本地端點（電腦區網，免金鑰）","LM Studio 本地端點（電腦區網，免金鑰）",
         // v1.6.19 一鍵範本（非預設、使用者主動套用才啟用）：只設翻譯端點與
         // 模型，OCR/圖文視覺可選同步，不改 STT，免金鑰不填假金鑰。
-        BilibiliCore.INDEX_TEMPLATE_NAME};
+        BilibiliCore.INDEX_TEMPLATE_NAME,
+        // v1.6.27 一鍵範本（非預設）：只設②文字翻譯，不改①辨識/OCR，
+        // 金鑰使用者自填遮罩保存，純文字模型圖文只翻 OCR 後文字。
+        "PLaMo 3 Translate（雲端，需金鑰）",
+        "Hy-MT3 騰訊混元（雲端，需金鑰）",
+        "本地翻譯模型（電腦 llama.cpp/Ollama，區網）"};
     private static final String[] PROVIDER_URLS = {
         "https://api.openai.com/v1","https://openrouter.ai/api/v1",
         "http://192.168.1.10:11434/v1","http://192.168.1.10:1234/v1",
-        BilibiliCore.INDEX_ENDPOINT};
+        BilibiliCore.INDEX_ENDPOINT,
+        TranslateTemplatesCore.PLAMO_ENDPOINT,
+        TranslateTemplatesCore.HYMT_ENDPOINT_SG,
+        "http://192.168.1.10:8080/v1"};
     private static final int PROVIDER_INDEX = 4;
+    private static final int PROVIDER_PLAMO = 5;
+    private static final int PROVIDER_HYMT = 6;
+    private static final int PROVIDER_LOCAL_TR = 7;
     private static final String[] FALLBACK_NAMES = {
         "雲端優先，失敗→本地（預設）","本地優先，失敗→雲端","只用雲端，失敗顯示錯誤（不退回本地）"};
     private static final String[] TIMEOUT_NAMES = {"逾時 10 秒","逾時 30 秒（預設）","逾時 60 秒","逾時 120 秒"};
@@ -406,6 +417,9 @@ public class MainActivity extends Activity {
     // v1.6.22 ②文字翻譯 B站 AI 翻譯卡片（設定區直接可見，不藏進階）
     private TextView indexCardInfo;
     private Button indexEnableBtn, indexDisableBtn;
+    // v1.6.27 PLaMo/Hy-MT3/本地目錄卡（②文字翻譯）
+    private TextView translateTemplateInfo;
+    private Button translateTemplateDisableBtn;
     private EditText fGlossary;
     private CheckBox refineBox;
     private Button unusedDeleteBtn;
@@ -1061,13 +1075,8 @@ public class MainActivity extends Activity {
                     sb.append(pack.shortName).append(" 模型未下載（約 ")
                             .append(pack.sizeText())
                             .append("）");
-                sb.append("\n② 文字翻譯：");
-                if (cloudEnabledFor("video"))
-                    sb.append(indexTemplateEnabled()
-                            ? "Index-Translate 雲端翻譯，不需下載模型"
-                            : "雲端翻譯，不需下載模型");
-                else
-                    sb.append("ML Kit 裝置端");
+                sb.append("\n② 文字翻譯：")
+                        .append(currentTranslateEngineName());
                 String err = engineLanguageError(engineIdx());
                 if (err != null && !cloudSttReady())
                     sb.append("\n⚠ ").append(err);
@@ -1245,10 +1254,35 @@ public class MainActivity extends Activity {
         return prefs.getBoolean("indexTemplateEnabled", false)
                 && BilibiliCore.isIndexEndpoint(prefs.getString("trEndpoint", ""));
     }
+    /** v1.6.27 PLaMo/Hy-MT3/本地範本 id（未套用回空字串）。 */
+    private String translateTemplateId() {
+        String id = prefs.getString("translateTemplateId", "");
+        return TranslateTemplatesCore.templateMatches(id,
+                prefs.getString("trEndpoint", ""),
+                prefs.getString("trModel", "")) ? id : "";
+    }
+    private boolean translateTemplateEnabled() {
+        return !translateTemplateId().isEmpty();
+    }
+    private int translateKind() {
+        return TranslateTemplatesCore.kindOf(
+                prefs.getString("trEndpoint", ""),
+                prefs.getString("trModel", ""));
+    }
     private boolean refineEnabled() {
-        return indexTemplateEnabled()
-                && prefs.getBoolean("indexRefineEnabled", true)
-                && System.currentTimeMillis() >= refineDisabledUntil;
+        if (!prefs.getBoolean("indexRefineEnabled", true)
+                || System.currentTimeMillis() < refineDisabledUntil)
+            return false;
+        if (indexTemplateEnabled()) return true;
+        // PLaMo/Hy-MT3/本地：快速軌 ML Kit＋範本批次精修（需金鑰就緒）
+        return translateTemplateEnabled() && cloudEnabledFor("video");
+    }
+    /** 雙軌模式（不含降載冷卻）：字幕/聊天先 ML Kit 快速軌。 */
+    private boolean refineTemplateActive() {
+        return prefs.getBoolean("indexRefineEnabled", true)
+                && (indexTemplateEnabled()
+                        || (translateTemplateEnabled()
+                                && cloudEnabledFor("video")));
     }
     private boolean cloudEnabledFor(String feature) {
         return prefs.getBoolean("cloudEnabled", false)
@@ -1340,9 +1374,14 @@ public class MainActivity extends Activity {
             while ((line = br.readLine()) != null) all.append(line).append('\n');
         }
         String text = all.toString();
-        if (code < 200 || code >= 300)
-            throw new Exception(BilibiliCore.friendlyHttpError(code, text,
-                    index));
+        if (code < 200 || code >= 300) {
+            int tk = TranslateTemplatesCore.kindOf(base,
+                    body.optString("model", ""));
+            throw new Exception(index
+                    ? BilibiliCore.friendlyHttpError(code, text, true)
+                    : TranslateTemplatesCore.friendlyHttpError(tk, code,
+                            text));
+        }
         if (stream && text.contains("data:")) {
             StringBuilder out = new StringBuilder();
             for (String line : text.split("\n")) {
@@ -1388,6 +1427,7 @@ public class MainActivity extends Activity {
         out = TraditionalChinese.normalize(out == null ? "" : out.trim(),
                 targetCode);
         if ("zh-TW".equals(targetCode)
+                && translateKind() == TranslateTemplatesCore.KIND_GENERIC
                 && (TraditionalChinese.containsSimplifiedOnly(out)
                         || TraditionalChinese.containsCantoneseWritten(out))) {
             diagLastError = "雲端譯文殘留簡體/粵語書面語，已以繁體台灣強 prompt 重試";
@@ -1409,6 +1449,21 @@ public class MainActivity extends Activity {
             throws Exception {
         return cloudWithRetry(() -> {
             String base = prefs.getString("trEndpoint", "https://api.openai.com/v1");
+            int tk = TranslateTemplatesCore.kindOf(base,
+                    prefs.getString("trModel", ""));
+            if (tk != TranslateTemplatesCore.KIND_GENERIC) {
+                // v1.6.27 官方格式：PLaMo chat_template_kwargs／本地
+                // [plamo-translate] system；Hy-MT3 官方中文 prompt。
+                // 術語/上下文接此路徑，簡轉繁在 cloudTranslateKind 把關，
+                // 字幕句尾句點由顯示層移除、不強制。串流不開（未驗證）。
+                String ctx = context == null || context.isEmpty() ? ""
+                        : String.join("\n", context);
+                JSONObject tbody = TranslateTemplatesCore.buildBody(tk,
+                        prefs.getString("trModel", ""), text, targetCode,
+                        prefs.getString("glossary", ""), ctx);
+                return sendChat(base, prefs.getString("trKey", ""), tbody,
+                        false);
+            }
             JSONObject body = new JSONObject();
             body.put("model", prefs.getString("trModel", "gpt-4o-mini"));
             body.put("temperature", cloudTemp());
@@ -1436,6 +1491,35 @@ public class MainActivity extends Activity {
             body.put("messages", msgs);
             return sendChat(base, prefs.getString("trKey", ""), body, true);
         }, text.length());
+    }
+    /** 範本批次翻譯：Index 編號批次；PLaMo/Hy-MT3/本地逐句官方
+     *  prompt（帶前文上下文），任一句失敗整批拋出讓呼叫端退回。 */
+    private java.util.List<String> templateBatchTranslate(
+            java.util.List<String> lines, String kind, String context)
+            throws Exception {
+        return templateBatchTranslate(lines, kind, context, targetLang(),
+                LANG_NAMES[langSpinner.getSelectedItemPosition()]);
+    }
+    private java.util.List<String> templateBatchTranslate(
+            java.util.List<String> lines, String kind, String context,
+            String targetCode, String targetName) throws Exception {
+        if (indexTemplateEnabled())
+            return indexBatchTranslate(lines, kind, context, targetCode,
+                    targetName);
+        java.util.List<String> outs = new ArrayList<>();
+        java.util.List<String> ctx = new ArrayList<>();
+        if (context != null && !context.trim().isEmpty())
+            ctx.add(context.trim());
+        for (String line : lines) {
+            String out = cloudTranslateKind(line, targetCode, targetName,
+                    kind, null, new ArrayList<>(ctx));
+            if (out == null || out.trim().isEmpty())
+                throw new Exception("範本批次翻譯無結果");
+            outs.add(out.trim());
+            ctx.add(line);
+            while (ctx.size() > 3) ctx.remove(0);
+        }
+        return outs;
     }
     /** Index 編號批次翻譯（精修/搜尋結果共用）：對齊失敗逐句重試，
      *  仍失敗回傳 null 讓呼叫端保留快速譯文/原文。 */
@@ -1507,6 +1591,11 @@ public class MainActivity extends Activity {
         if (base.isEmpty()) base = prefs.getString("trEndpoint", "https://api.openai.com/v1");
         String key = prefs.getString("ocrKey", "").trim();
         if (key.isEmpty()) key = prefs.getString("trKey", "");
+        // v1.6.27 PLaMo/Hy-MT3 純文字：圖片不送過去，退回本地 OCR
+        // 後再翻文字（呼叫端備援鏈處理）。
+        if (TranslateTemplatesCore.isTextOnlyKind(
+                TranslateTemplatesCore.kindOf(base, model)))
+            throw new Exception(TranslateTemplatesCore.TEXT_ONLY_NOTE);
         Bitmap scaled = bmp;
         int max = Math.max(bmp.getWidth(), bmp.getHeight());
         if (max > 1600) {
@@ -1593,6 +1682,7 @@ public class MainActivity extends Activity {
                     : "✓ 位址可達（HTTP " + code + "，" + ms + "ms）";
             String keyPart;
             if (code == 412) keyPart = "免金鑰（不是金鑰問題）";
+            else if (code == 402) keyPart = "✗ 模型未開通或額度不足（HTTP 402）";
             else if (code == 401 || code == 403) keyPart = "✗ 金鑰無效或無權限";
             else if (code >= 200 && code < 300)
                 keyPart = index ? "✓ 免金鑰可存取（B站 AI 翻譯）"
@@ -1618,6 +1708,14 @@ public class MainActivity extends Activity {
     private String currentTranslateEngineName() {
         if (indexTemplateEnabled() && cloudEnabledFor("video"))
             return "B站 AI 翻譯（Index-Translate，免費免金鑰）";
+        if (translateTemplateEnabled()) {
+            String name = TranslateTemplatesCore.engineName(translateKind(),
+                    prefs.getString("trEndpoint", ""),
+                    prefs.getString("trModel", ""),
+                    !prefs.getString("trKey", "").trim().isEmpty(),
+                    prefs.getBoolean("cloudEnabled", false));
+            if (!name.isEmpty()) return name;
+        }
         if (cloudEnabledFor("video"))
             return "雲端翻譯（" + hostOf(prefs.getString("trEndpoint", ""))
                     + "／" + prefs.getString("trModel", "") + "）";
@@ -1639,42 +1737,82 @@ public class MainActivity extends Activity {
                 indexEnableBtn.setEnabled(!indexTemplateEnabled());
             if (indexDisableBtn != null)
                 indexDisableBtn.setEnabled(indexTemplateEnabled());
+            if (translateTemplateInfo != null)
+                translateTemplateInfo.setText(
+                        "PLaMo 3 Translate／Hy-MT3（雲端需自填金鑰，非預設）"
+                        + "\n狀態：" + (translateTemplateEnabled()
+                                ? "已套用 " + translateTemplateId()
+                                : "未套用")
+                        + "\n目前翻譯引擎：" + currentTranslateEngineName()
+                        + "\n" + TranslateTemplatesCore.TEXT_ONLY_NOTE
+                        + "失敗退回 ML Kit。");
+            if (translateTemplateDisableBtn != null)
+                translateTemplateDisableBtn.setEnabled(
+                        translateTemplateEnabled());
         });
     }
 
-    /** 停用 B站 AI 翻譯：還原套用前的翻譯設定（無紀錄回預設並關雲端），
+    /** 保存套用範本前的②翻譯設定（已在任一範本則不覆蓋原設定）。 */
+    private void savePrevTranslateSettings() {
+        if (indexTemplateEnabled() || translateTemplateEnabled()) return;
+        prefs.edit()
+                .putString("prevTrEndpoint", prefs.getString("trEndpoint", ""))
+                .putString("prevTrModel", prefs.getString("trModel", ""))
+                .putString("prevTrKey", prefs.getString("trKey", ""))
+                .putInt("prevProviderIdx", prefs.getInt("providerIdx", 0))
+                .putBoolean("prevCloudEnabled",
+                        prefs.getBoolean("cloudEnabled", false))
+                .apply();
+    }
+
+    /** 停用翻譯範本：還原套用前設定（無紀錄回預設並關雲端），
      *  寫入後讀回驗證，失敗明示不假裝已停用。 */
-    private void disableIndexTemplate() {
+    private void disableTranslateTemplate(String label) {
         String prevEp = prefs.getString("prevTrEndpoint", "");
         String prevModel = prefs.getString("prevTrModel", "");
         String prevKey = prefs.getString("prevTrKey", "");
         boolean hasPrev = !prevEp.isEmpty()
-                && !BilibiliCore.isIndexEndpoint(prevEp);
+                && !BilibiliCore.isIndexEndpoint(prevEp)
+                && TranslateTemplatesCore.kindOf(prevEp, prevModel)
+                        == TranslateTemplatesCore.KIND_GENERIC;
         String ep = hasPrev ? prevEp : "https://api.openai.com/v1";
         String model = hasPrev && !prevModel.isEmpty() ? prevModel : "gpt-4o-mini";
         String key = hasPrev ? prevKey : "";
-        if (providerSpinner != null) providerSpinner.setSelection(0);
+        int provider = hasPrev
+                ? prefIdx("prevProviderIdx", 0, PROVIDER_NAMES.length) : 0;
+        if (provider >= PROVIDER_INDEX) provider = 0;
+        // 先清範本旗標再寫欄位，避免 saveSettings 依舊旗標判讀
+        prefs.edit().putBoolean("indexTemplateEnabled", false)
+                .putString("translateTemplateId", "").apply();
+        if (providerSpinner != null) providerSpinner.setSelection(provider);
         fTrEndpoint.setText(ep); fTrModel.setText(model); fTrKey.setText(key);
         if (BilibiliCore.isIndexEndpoint(prefs.getString("ocrEndpoint", ""))) {
             fOcrEndpoint.setText(""); fOcrModel.setText(""); fOcrKey.setText("");
         }
         prefs.edit().putBoolean("indexTemplateEnabled", false)
-                .putInt("providerIdx", 0)
-                .putBoolean("cloudEnabled", hasPrev && cloudReady(ep, key))
+                .putString("translateTemplateId", "")
+                .putInt("providerIdx", provider)
+                .putBoolean("cloudEnabled", hasPrev
+                        && prefs.getBoolean("prevCloudEnabled", false)
+                        && cloudReady(ep, key))
                 .apply();
         saveSettings(); refreshCloudBoxes(); updateSettingsDiag();
         boolean ok = !prefs.getBoolean("indexTemplateEnabled", true)
+                && prefs.getString("translateTemplateId", "x").isEmpty()
                 && ep.equals(prefs.getString("trEndpoint", ""))
                 && model.equals(prefs.getString("trModel", ""));
         if (ok) {
-            setStatus("已停用 B站 AI 翻譯，翻譯設定已還原並保存。"
+            setStatus("已停用" + label + "，翻譯設定已還原並保存。"
                     + "目前翻譯引擎：" + currentTranslateEngineName() + "。");
-            toast("B站 AI 翻譯已停用");
+            toast(label + "已停用");
         } else {
             setStatus("⚠ 停用失敗，請到進階設定確認。");
             toast("停用保存失敗，請看狀態說明");
         }
         refreshIndexCard();
+    }
+    private void disableIndexTemplate() {
+        disableTranslateTemplate("B站 AI 翻譯");
     }
 
     /** 一鍵套用 Index 範本：只設翻譯端點與模型（OCR 可選同步標用途），
@@ -1691,16 +1829,8 @@ public class MainActivity extends Activity {
                 .setMessage("文字/圖片送 Bilibili 翻譯（免費免金鑰），失敗退回 ML Kit；不能取得站內字幕/音訊。")
                 .setView(ocrSync)
                 .setPositiveButton("套用並啟用", (d, w) -> {
-                    // 保存套用前設定，停用時可還原（已是 Index 則不覆蓋）
-                    if (!BilibiliCore.isIndexEndpoint(
-                            prefs.getString("trEndpoint", "")))
-                        prefs.edit()
-                            .putString("prevTrEndpoint",
-                                    prefs.getString("trEndpoint", ""))
-                            .putString("prevTrModel",
-                                    prefs.getString("trModel", ""))
-                            .putString("prevTrKey",
-                                    prefs.getString("trKey", ""))
+                    savePrevTranslateSettings();
+                    prefs.edit().putString("translateTemplateId", "")
                             .apply();
                     if (providerSpinner != null)
                         providerSpinner.setSelection(PROVIDER_INDEX);
@@ -1765,6 +1895,238 @@ public class MainActivity extends Activity {
             String result = sb.toString();
             setStatus("Index-Translate 連線測試結果：\n" + result);
             ui.post(() -> { if (cloudDiagInfo != null) cloudDiagInfo.setText(result); });
+        });
+    }
+
+    /** v1.6.27 套用 PLaMo/Hy-MT3/本地範本：只設②文字翻譯端點/模型，
+     *  不改①辨識與 OCR、不設預設；金鑰遮罩保存、寫入後讀回驗證。 */
+    private void applyTranslateTemplate(String templateId, int providerIdx,
+                                        String endpoint, String model,
+                                        String key, String label) {
+        savePrevTranslateSettings();
+        prefs.edit().putString("translateTemplateId", templateId)
+                .putBoolean("indexTemplateEnabled", false).apply();
+        if (providerSpinner != null)
+            providerSpinner.setSelection(providerIdx);
+        fTrEndpoint.setText(endpoint);
+        fTrModel.setText(model);
+        fTrKey.setText(key == null ? "" : key.trim());
+        prefs.edit().putInt("providerIdx", providerIdx)
+                .putString("translateTemplateId", templateId)
+                .putBoolean("indexTemplateEnabled", false)
+                .putBoolean("cloudEnabled", true).apply();
+        saveSettings(); refreshCloudBoxes(); updateSettingsDiag();
+        boolean ok = templateId.equals(translateTemplateId())
+                && endpoint.equals(prefs.getString("trEndpoint", ""))
+                && model.equals(prefs.getString("trModel", ""))
+                && (key == null ? "" : key.trim())
+                        .equals(prefs.getString("trKey", ""))
+                && prefs.getBoolean("cloudEnabled", false)
+                && prefs.getInt("providerIdx", -1) == providerIdx;
+        if (ok) {
+            boolean needKey = TranslateTemplatesCore.kindOf(endpoint, model)
+                    == TranslateTemplatesCore.KIND_PLAMO_CLOUD
+                    || TranslateTemplatesCore.kindOf(endpoint, model)
+                    == TranslateTemplatesCore.KIND_HYMT_CLOUD;
+            setStatus("已套用" + label + "。目前引擎："
+                    + currentTranslateEngineName() + "。"
+                    + (needKey && prefs.getString("trKey", "").trim().isEmpty()
+                            ? "尚未填金鑰，先用 ML Kit；填金鑰後按連線測試。"
+                            : "可按連線測試驗證。"));
+            toast(label + "已套用");
+        } else {
+            setStatus("⚠ " + label + "套用失敗，請再試一次。");
+            toast("套用保存失敗，請看狀態說明");
+        }
+        refreshIndexCard();
+    }
+
+    private void confirmApplyPlamoTemplate() {
+        String[] options = {
+            "正式版 plamo-3.0-translate（預設）",
+            "試用版 plamo-3.0-translate-trial（免費至 2027-01-31）"};
+        new AlertDialog.Builder(this)
+                .setTitle("PLaMo 3 Translate")
+                .setItems(options, (d, w) -> {
+                    String model = w == 1
+                            ? TranslateTemplatesCore.PLAMO_TRIAL_MODEL
+                            : TranslateTemplatesCore.PLAMO_MODEL;
+                    EditText keyField = field("貼上 PLaMo 金鑰（遮罩保存）", true);
+                    if (TranslateTemplatesCore.keepKeyFor(
+                            prefs.getString("trEndpoint", ""),
+                            TranslateTemplatesCore.PLAMO_ENDPOINT))
+                        keyField.setText(prefs.getString("trKey", ""));
+                    new AlertDialog.Builder(this)
+                            .setTitle("套用 PLaMo 3 Translate")
+                            .setMessage(TranslateTemplatesCore.PLAMO_PRICE_NOTE
+                                    + "\n" + TranslateTemplatesCore.PLAMO_LICENSE_NOTE
+                                    + "\n" + TranslateTemplatesCore.PLAMO_DATA_NOTE
+                                    + "\n" + TranslateTemplatesCore.TEXT_ONLY_NOTE)
+                            .setView(keyField)
+                            .setPositiveButton("套用並啟用", (d2, w2) ->
+                                    applyTranslateTemplate(
+                                            TranslateTemplatesCore.TEMPLATE_PLAMO,
+                                            PROVIDER_PLAMO,
+                                            TranslateTemplatesCore.PLAMO_ENDPOINT,
+                                            model,
+                                            keyField.getText().toString(),
+                                            "PLaMo 3 Translate"))
+                            .setNegativeButton("取消", null).show();
+                })
+                .setNegativeButton("取消", null).show();
+    }
+
+    private void confirmApplyHyMtTemplate() {
+        String[][] options = {
+            {"hy-mt3-pro（預設）／新加坡節點",
+                    TranslateTemplatesCore.HYMT_MODEL,
+                    TranslateTemplatesCore.HYMT_ENDPOINT_SG},
+            {"hy-mt3-pro／廣州節點", TranslateTemplatesCore.HYMT_MODEL,
+                    TranslateTemplatesCore.HYMT_ENDPOINT_GZ},
+            {"hy-mt3-plus／新加坡節點",
+                    TranslateTemplatesCore.HYMT_PLUS_MODEL,
+                    TranslateTemplatesCore.HYMT_ENDPOINT_SG},
+            {"hy-mt3-plus／廣州節點",
+                    TranslateTemplatesCore.HYMT_PLUS_MODEL,
+                    TranslateTemplatesCore.HYMT_ENDPOINT_GZ},
+            {"hy-mt3-lite／新加坡節點",
+                    TranslateTemplatesCore.HYMT_LITE_MODEL,
+                    TranslateTemplatesCore.HYMT_ENDPOINT_SG},
+            {"hy-mt3-lite／廣州節點",
+                    TranslateTemplatesCore.HYMT_LITE_MODEL,
+                    TranslateTemplatesCore.HYMT_ENDPOINT_GZ}};
+        String[] labels = new String[options.length];
+        for (int i = 0; i < options.length; i++) labels[i] = options[i][0];
+        new AlertDialog.Builder(this)
+                .setTitle("Hy-MT3 騰訊混元")
+                .setItems(labels, (d, w) -> {
+                    EditText keyField = field("貼上 TokenHub 金鑰（遮罩保存）",
+                            true);
+                    if (TranslateTemplatesCore.keepKeyFor(
+                            prefs.getString("trEndpoint", ""), options[w][2]))
+                        keyField.setText(prefs.getString("trKey", ""));
+                    new AlertDialog.Builder(this)
+                            .setTitle("套用 Hy-MT3")
+                            .setMessage(TranslateTemplatesCore.HYMT_PRICE_NOTE
+                                    + "\n" + TranslateTemplatesCore.HYMT_LICENSE_NOTE
+                                    + "\n" + TranslateTemplatesCore.HYMT_DATA_NOTE
+                                    + "\n" + TranslateTemplatesCore.TEXT_ONLY_NOTE
+                                    + "\n兩站金鑰不互通，以控制台顯示為準。")
+                            .setView(keyField)
+                            .setPositiveButton("套用並啟用", (d2, w2) ->
+                                    applyTranslateTemplate(
+                                            TranslateTemplatesCore.TEMPLATE_HYMT,
+                                            PROVIDER_HYMT, options[w][2],
+                                            options[w][1],
+                                            keyField.getText().toString(),
+                                            "Hy-MT3"))
+                            .setNegativeButton("取消", null).show();
+                })
+                .setNegativeButton("取消", null).show();
+    }
+
+    private void showLocalCatalog() {
+        new AlertDialog.Builder(this)
+                .setTitle("本地翻譯模型目錄")
+                .setMessage(TranslateTemplatesCore.localCatalogText())
+                .setPositiveButton("套用本地端點", (d, w) -> {
+                    String[] labels = new String[
+                            TranslateTemplatesCore.LOCAL_TEMPLATES.length];
+                    for (int i = 0; i < labels.length; i++)
+                        labels[i] = TranslateTemplatesCore.LOCAL_TEMPLATES[i][0];
+                    new AlertDialog.Builder(this)
+                            .setTitle("選本地後端（電腦先開服務）")
+                            .setItems(labels, (d2, w2) -> {
+                                String[] t = TranslateTemplatesCore
+                                        .LOCAL_TEMPLATES[w2];
+                                LinearLayout box = new LinearLayout(this);
+                                box.setOrientation(LinearLayout.VERTICAL);
+                                EditText ipField = field(
+                                        "電腦區網 IP（例 192.168.1.10）", false);
+                                ipField.setText("192.168.1.10");
+                                EditText modelField = field(
+                                        "模型名（須與電腦一致）", false);
+                                modelField.setText(t[2]);
+                                box.addView(ipField);
+                                box.addView(modelField);
+                                new AlertDialog.Builder(this)
+                                        .setTitle(t[0])
+                                        .setMessage("手機與電腦同 Wi-Fi；模型名須含 plamo/hy-mt 供辨識格式，失敗退回 ML Kit。")
+                                        .setView(box)
+                                        .setPositiveButton("套用並啟用",
+                                                (d3, w3) -> {
+                                                    String host = ipField
+                                                            .getText()
+                                                            .toString().trim();
+                                                    String model = modelField
+                                                            .getText()
+                                                            .toString().trim();
+                                                    if (host.isEmpty()
+                                                            || model.isEmpty()) {
+                                                        toast("先填電腦 IP 與模型名");
+                                                        return;
+                                                    }
+                                                    applyTranslateTemplate(
+                                                            t[3],
+                                                            PROVIDER_LOCAL_TR,
+                                                            TranslateTemplatesCore
+                                                                    .localEndpoint(
+                                                                            host,
+                                                                            t[1]),
+                                                            model, "",
+                                                            "本地翻譯模型");
+                                                })
+                                        .setNegativeButton("取消", null)
+                                        .show();
+                            })
+                            .setNegativeButton("取消", null).show();
+                })
+                .setNegativeButton("關閉", null).show();
+    }
+
+    /** 範本連線測試分項：端點/金鑰/模型＋日文→繁中實際翻譯一句。 */
+    private void testTranslateTemplate() {
+        if (!translateTemplateEnabled()) {
+            toast("先套用 PLaMo／Hy-MT3／本地範本");
+            setStatus("尚未套用 PLaMo／Hy-MT3／本地範本，先按套用。");
+            return;
+        }
+        saveSettings();
+        setStatus("範本連線測試中（端點/金鑰/模型/翻譯一句）…");
+        net.execute(() -> {
+            StringBuilder sb = new StringBuilder();
+            sb.append(probeEndpoint("翻譯範本",
+                    prefs.getString("trEndpoint", ""),
+                    prefs.getString("trKey", ""),
+                    prefs.getString("trModel", "")));
+            int kind = translateKind();
+            boolean cloud = kind == TranslateTemplatesCore.KIND_PLAMO_CLOUD
+                    || kind == TranslateTemplatesCore.KIND_HYMT_CLOUD;
+            if (cloud && prefs.getString("trKey", "").trim().isEmpty()) {
+                sb.append("\n實際翻譯：✗ 未填金鑰，先用 ML Kit。");
+            } else {
+                try {
+                    long t0 = System.currentTimeMillis();
+                    String out = cloudTranslateKind(
+                            "えっ、マジで？昨日の配信めっちゃ面白かったのに、途中で寝落ちしちゃった",
+                            "zh-TW", "繁體中文", "subtitle", null);
+                    sb.append("\n實際翻譯（日文→繁中）：✓ ")
+                            .append(System.currentTimeMillis() - t0)
+                            .append("ms\n測試句譯文：").append(out.trim());
+                } catch (Exception e) {
+                    sb.append("\n實際翻譯：✗ ").append(e.getMessage())
+                            .append("（")
+                            .append(TranslateTemplatesCore.fallbackNote(kind,
+                                    fallbackIdx()))
+                            .append("）");
+                }
+            }
+            sb.append("\n目前翻譯引擎：").append(currentTranslateEngineName());
+            String result = sb.toString();
+            setStatus("範本連線測試結果：\n" + result);
+            ui.post(() -> {
+                if (cloudDiagInfo != null) cloudDiagInfo.setText(result);
+            });
         });
     }
 
@@ -1886,6 +2248,9 @@ public class MainActivity extends Activity {
             + "目前翻譯引擎：" + currentTranslateEngineName() + "\n"
             + "B站 AI 翻譯（Index-Translate）："
             + (indexTemplateEnabled() ? "已啟用" : "未啟用（非預設）")
+            + "｜PLaMo/Hy-MT3/本地範本："
+            + (translateTemplateEnabled() ? translateTemplateId()
+                    : "未套用（非預設）")
             + "｜精修：" + (refineEnabled() ? "開" : "關")
             + "｜實際快速引擎：" + (cloudEnabledFor("video")
                     ? hostOf(prefs.getString("trEndpoint", "")) + "／"
@@ -1925,7 +2290,7 @@ public class MainActivity extends Activity {
     // 設定匯出/匯入 JSON：白名單欄位，絕不含金鑰/token
     private static final String[] EXPORT_STR = {"targetLang", "localUrl", "sttEndpoint",
             "sttModel", "trEndpoint", "trModel", "ocrEndpoint", "ocrModel", "recentUrl",
-            "glossary"};
+            "glossary", "translateTemplateId"};
     private static final String[] EXPORT_INT = {"modeGroup", "micSub", "micSensIdx",
             "sourceLangIdx", "backend", "engineIdx", "perfIdx", "featureIdx",
             "subtitleBgIdx", "convLangA", "convLangB", "providerIdx", "fallbackIdx",
@@ -1940,7 +2305,7 @@ public class MainActivity extends Activity {
         try {
             JSONObject o = new JSONObject();
             o.put("app", "AITranslator-settings");
-            o.put("version", "1.6.22");
+            o.put("version", "1.6.27");
             o.put("note", "不含任何金鑰/token，匯入後需重新填金鑰");
             for (String k : EXPORT_STR) o.put(k, prefs.getString(k, ""));
             for (String k : EXPORT_INT) o.put(k, prefs.getInt(k, 0));
@@ -2107,6 +2472,8 @@ public class MainActivity extends Activity {
                     ? "圖片送雲端辨識（注意隱私/費用）。"
                     : "未設定雲端視覺，先用 ML Kit。");
         }
+        if (translateTemplateEnabled())
+            sb.append("\n").append(TranslateTemplatesCore.TEXT_ONLY_NOTE);
         sb.append("\nPP-OCRv6 模型：").append(ppReady
                 ? "已下載（" + PpOcrEngine.sizeText() + "，Apache-2.0）"
                 : "未下載（約 " + PpOcrEngine.sizeText() + "，確認後才下載）");
@@ -3916,6 +4283,47 @@ public class MainActivity extends Activity {
             b.setLayoutParams(lp); indexBtnRow.addView(b);
         }
         sharedSection.addView(indexBtnRow);
+        // v1.6.27 PLaMo/Hy-MT3/本地目錄卡（②文字翻譯，非預設）
+        translateTemplateInfo = infoText();
+        translateTemplateInfo.setTextColor(C_TEXT);
+        translateTemplateInfo.setBackground(rounded(C_CARD, 14, C_STROKE, 1));
+        translateTemplateInfo.setPadding(dp(14), dp(12), dp(14), dp(12));
+        LinearLayout.LayoutParams ttLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        ttLp.topMargin = dp(10);
+        translateTemplateInfo.setLayoutParams(ttLp);
+        sharedSection.addView(translateTemplateInfo);
+        LinearLayout ttRow1 = new LinearLayout(this);
+        Button plamoBtn = btn("套用 PLaMo 3");
+        plamoBtn.setOnClickListener(v -> confirmApplyPlamoTemplate());
+        Button hymtBtn = btn("套用 Hy-MT3");
+        hymtBtn.setOnClickListener(v -> confirmApplyHyMtTemplate());
+        Button localCatalogBtn = btn("本地模型目錄");
+        localCatalogBtn.setOnClickListener(v -> showLocalCatalog());
+        for (Button b : new Button[]{plamoBtn, hymtBtn, localCatalogBtn}) {
+            b.setMinWidth(0); b.setSingleLine(true); b.setMinHeight(dp(52));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            lp.setMarginEnd(dp(8)); lp.topMargin = dp(8);
+            b.setLayoutParams(lp); ttRow1.addView(b);
+        }
+        sharedSection.addView(ttRow1);
+        LinearLayout ttRow2 = new LinearLayout(this);
+        Button ttTestBtn = btn("範本連線測試");
+        ttTestBtn.setOnClickListener(v -> testTranslateTemplate());
+        translateTemplateDisableBtn = btn("停用範本");
+        translateTemplateDisableBtn.setOnClickListener(
+                v -> disableTranslateTemplate("翻譯範本"));
+        for (Button b : new Button[]{ttTestBtn,
+                translateTemplateDisableBtn}) {
+            b.setMinWidth(0); b.setSingleLine(true); b.setMinHeight(dp(52));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            lp.setMarginEnd(dp(8)); lp.topMargin = dp(8);
+            b.setLayoutParams(lp); ttRow2.addView(b);
+        }
+        sharedSection.addView(ttRow2);
         refreshIndexCard();
         cloudBox = new CheckBox(this);
         cloudBox.setText("啟用雲端翻譯");
@@ -4084,9 +4492,13 @@ public class MainActivity extends Activity {
         applyProvider.setOnClickListener(v -> {
             int idx = providerSpinner.getSelectedItemPosition();
             if (idx == PROVIDER_INDEX) { confirmApplyIndexTemplate(); return; }
+            if (idx == PROVIDER_PLAMO) { confirmApplyPlamoTemplate(); return; }
+            if (idx == PROVIDER_HYMT) { confirmApplyHyMtTemplate(); return; }
+            if (idx == PROVIDER_LOCAL_TR) { showLocalCatalog(); return; }
             String url = PROVIDER_URLS[idx];
             fSttEndpoint.setText(url); fTrEndpoint.setText(url); fOcrEndpoint.setText(url);
             prefs.edit().putInt("providerIdx", idx)
+                    .putString("translateTemplateId", "")
                     .putBoolean("indexTemplateEnabled", false).apply();
             saveSettings(); updateSettingsDiag(); refreshIndexCard();
             boolean ok = url.equals(prefs.getString("trEndpoint", ""))
@@ -4170,7 +4582,7 @@ public class MainActivity extends Activity {
         cloudSection.addView(fGlossary);
         autoSaveField(fGlossary);
         refineBox = new CheckBox(this);
-        refineBox.setText("雙軌精修字幕（需 B站 AI 翻譯）");
+        refineBox.setText("雙軌精修字幕（需 B站 AI／PLaMo／Hy-MT3 範本）");
         refineBox.setTextColor(C_TEXT); refineBox.setTextSize(14);
         refineBox.setButtonTintList(ColorStateList.valueOf(C_ACCENT));
         refineBox.setMinHeight(dp(52));
@@ -4178,7 +4590,7 @@ public class MainActivity extends Activity {
         refineBox.setOnCheckedChangeListener((b, c) -> {
             prefs.edit().putBoolean("indexRefineEnabled", c).apply();
             updateSettingsDiag();
-            toast(c ? "精修已開（需啟用 Index 範本才會送）" : "精修已關，只用快速軌");
+            toast(c ? "精修已開（需啟用翻譯範本才會送）" : "精修已關，只用快速軌");
         });
         cloudSection.addView(refineBox);
         TextView indexNote = infoText();
@@ -4596,7 +5008,7 @@ public class MainActivity extends Activity {
                     context = cb.toString().trim();
                 }
                 java.util.List<String> outs =
-                        indexBatchTranslate(lines, "subtitle", context);
+                        templateBatchTranslate(lines, "subtitle", context);
                 if (outs == null) throw new Exception("精修批次對齊失敗");
                 for (int i = 0; i < batch.size(); i++) {
                     RefineCue cue = batch.get(i);
@@ -4605,7 +5017,7 @@ public class MainActivity extends Activity {
                         out = TraditionalChinese.convert(out);
                     if (out.isEmpty()) { cue.state = "精修無結果，保留快速譯文"; continue; }
                     cue.refined = out;
-                    cue.state = "已精修（Index-Translate）";
+                    cue.state = "已精修（" + currentTranslateEngineName() + "）";
                     if (cue.id == currentCueId) {
                         final String shown = SubtitlePipeline
                                 .SubtitlePunctuation.display(
@@ -4619,12 +5031,12 @@ public class MainActivity extends Activity {
                     }
                 }
                 setRefineStatus("精修完成 " + batch.size()
-                        + " 句（Index-Translate，快速譯文保留在精修紀錄）");
+                        + " 句（快速譯文保留在精修紀錄）");
             } catch (Exception e) {
                 // 限流/逾時/412 降載：停 120 秒，快速軌不受影響
                 refineDisabledUntil = System.currentTimeMillis() + 120000;
                 for (RefineCue c : batch) c.state = "精修失敗，保留快速譯文";
-                setRefineStatus("Index 精修暫停 120 秒（" + e.getMessage()
+                setRefineStatus("精修暫停 120 秒（" + e.getMessage()
                         + "），字幕維持快速軌，不中斷。");
             }
         });
@@ -4642,7 +5054,7 @@ public class MainActivity extends Activity {
         StringBuilder sb = new StringBuilder();
         synchronized (refineQueue) {
             if (refineHistory.isEmpty())
-                sb.append("尚無精修紀錄。啟用 Index 範本並開啟雙軌精修後，"
+                sb.append("尚無精修紀錄。啟用翻譯範本並開啟雙軌精修後，"
                         + "字幕快速譯文會在背景批次精修。");
             for (RefineCue c : refineHistory) {
                 sb.append("原文：").append(c.original)
@@ -4678,7 +5090,7 @@ public class MainActivity extends Activity {
             try {
                 java.util.List<String> lines = new ArrayList<>();
                 for (ChatRow r : batch) lines.add(r.msg.text);
-                java.util.List<String> outs = indexBatchTranslate(lines, "chat");
+                java.util.List<String> outs = templateBatchTranslate(lines, "chat", "");
                 if (outs == null) throw new Exception("彈幕精修對齊失敗");
                 for (int i = 0; i < batch.size(); i++) {
                     ChatRow row = batch.get(i);
@@ -4689,12 +5101,12 @@ public class MainActivity extends Activity {
                     row.fastTranslated = row.translated;
                     row.translated = out;
                     row.refined = true;
-                    row.note = "Index 精修（快速譯文：" + row.fastTranslated + "）";
+                    row.note = "範本精修（快速譯文：" + row.fastTranslated + "）";
                     ui.post(() -> { renderChatRow(row); renderOverlayChat(); });
                 }
             } catch (Exception e) {
                 refineDisabledUntil = System.currentTimeMillis() + 120000;
-                setRefineStatus("Index 彈幕精修暫停 120 秒（" + e.getMessage()
+                setRefineStatus("彈幕精修暫停 120 秒（" + e.getMessage()
                         + "），聊天維持快速譯文。");
             }
         });
@@ -4825,6 +5237,14 @@ public class MainActivity extends Activity {
                     prefs.getBoolean("indexTemplateEnabled", false)
                             && BilibiliCore.isIndexEndpoint(
                                     fTrEndpoint.getText().toString().trim()))
+            // v1.6.27：端點/模型改離範本就清旗標，不默默重新啟用
+            .putString("translateTemplateId",
+                    TranslateTemplatesCore.templateMatches(
+                            prefs.getString("translateTemplateId", ""),
+                            fTrEndpoint.getText().toString().trim(),
+                            fTrModel.getText().toString().trim())
+                            ? prefs.getString("translateTemplateId", "")
+                            : "")
             .apply();
         updateSettingsDiag();
     }
@@ -6213,7 +6633,7 @@ public class MainActivity extends Activity {
                 if (indexTemplateEnabled() || cloudEnabledFor("video"))
                     out = cloudTranslateKind(kw, codes[idx], names[idx],
                             "search", null);
-                else throw new Exception("未啟用 Index 範本/雲端翻譯");
+                else throw new Exception("未啟用翻譯範本/雲端翻譯（或未填金鑰）");
                 ui.post(() -> {
                     kwPreviewInput.setText(out.trim());
                     searchStatus.setText("關鍵字已翻成" + names[idx] + "：「"
@@ -6223,7 +6643,7 @@ public class MainActivity extends Activity {
                 ui.post(() -> {
                     kwPreviewInput.setText(kw);
                     searchStatus.setText("關鍵字翻譯失敗（" + e.getMessage()
-                            + "），保留原文搜尋。啟用 Index 範本可免金鑰翻譯。");
+                            + "），保留原文搜尋。啟用翻譯範本可完整翻譯。");
                 });
             }
         });
@@ -6254,12 +6674,15 @@ public class MainActivity extends Activity {
                 }
                 java.util.List<String> texts =
                         new ArrayList<>(textMap.keySet());
-                if (!texts.isEmpty() && indexTemplateEnabled()) {
+                boolean templateBatch = indexTemplateEnabled()
+                        || (translateTemplateEnabled()
+                                && cloudEnabledFor("video"));
+                if (!texts.isEmpty() && templateBatch) {
                     for (int i = 0; i < texts.size(); i += 15) {
                         java.util.List<String> chunk = texts.subList(i,
                                 Math.min(texts.size(), i + 15));
                         java.util.List<String> outs =
-                                indexBatchTranslate(chunk, "search");
+                                templateBatchTranslate(chunk, "search", "");
                         if (outs == null)
                             throw new Exception("批次翻譯對齊失敗");
                         for (int j = 0; j < chunk.size(); j++)
@@ -6285,9 +6708,10 @@ public class MainActivity extends Activity {
                     searchTrOn = true;
                     searchTrBtn.setText("顯示原文");
                     renderSearchResults();
-                    searchStatus.setText(indexTemplateEnabled()
-                            ? "搜尋結果已翻譯（Index-Translate 批次，原文可切換）"
-                            : "搜尋結果已做本地簡→繁轉換（啟用 Index 範本可完整翻譯）");
+                    searchStatus.setText(templateBatch
+                            ? "搜尋結果已翻譯（" + currentTranslateEngineName()
+                                    + "，原文可切換）"
+                            : "搜尋結果已做本地簡→繁轉換（啟用翻譯範本可完整翻譯）");
                 });
             } catch (Exception e) {
                 ui.post(() -> searchStatus.setText(
@@ -9233,7 +9657,7 @@ public class MainActivity extends Activity {
         }
         if (batch.isEmpty()) return;
         boolean cloud = cloudEnabledFor("video");
-        if (cloud && fallbackIdx() != 1) {
+        if (cloud && fallbackIdx() != 1 && !refineTemplateActive()) {
             net.execute(() -> {
                 try {
                     java.util.List<String> outs = cloudTranslateChatBatch(batch);
@@ -9251,7 +9675,8 @@ public class MainActivity extends Activity {
                 }
             });
         } else {
-            for (ChatRow r : batch) mlTranslateChatRow(r, cloud && fallbackIdx() == 1);
+            for (ChatRow r : batch) mlTranslateChatRow(r,
+                    cloud && (fallbackIdx() == 1 || refineTemplateActive()));
         }
     }
 
@@ -9285,6 +9710,16 @@ public class MainActivity extends Activity {
 
     private java.util.List<String> cloudTranslateChatBatch(
             java.util.List<ChatRow> batch) throws Exception {
+        // PLaMo/Hy-MT3/本地逐句官方 prompt（不送 JSON 陣列格式）
+        if (TranslateTemplatesCore.isTextOnlyKind(translateKind())) {
+            java.util.List<String> outs = new ArrayList<>();
+            for (ChatRow r : batch)
+                outs.add(cloudTranslateKind(protectChatText(r),
+                        targetLang(),
+                        LANG_NAMES[langSpinner.getSelectedItemPosition()],
+                        "chat", null));
+            return outs;
+        }
         JSONArray arr = new JSONArray();
         for (ChatRow r : batch) arr.put(protectChatText(r));
         String targetName = LANG_NAMES[langSpinner.getSelectedItemPosition()];
@@ -9352,6 +9787,7 @@ public class MainActivity extends Activity {
                                     String out = cloudTranslate(protectChatText(row),
                                             LANG_NAMES[langSpinner
                                                     .getSelectedItemPosition()]);
+                                    row.fromCloud = true;
                                     finishChatTranslation(row, out);
                                 } catch (Exception ex) {
                                     failChatTranslation(row, "翻譯失敗，顯示原文");
@@ -10145,14 +10581,10 @@ public class MainActivity extends Activity {
         net.execute(() -> {
             String out = null, engine = "";
             try {
-                if (indexTemplateEnabled()) {
+                if (indexTemplateEnabled() || cloudEnabledFor("video")) {
                     out = cloudTranslateKind(text, tgtCode, tgtName,
                             "draft", tone);
-                    engine = "Index-Translate";
-                } else if (cloudEnabledFor("video")) {
-                    out = cloudTranslateKind(text, tgtCode, tgtName,
-                            "draft", tone);
-                    engine = hostOf(prefs.getString("trEndpoint", ""));
+                    engine = currentTranslateEngineName();
                 }
             } catch (Exception e) {
                 out = null;
@@ -10163,7 +10595,7 @@ public class MainActivity extends Activity {
                     if (chatSendBtn != null) chatSendBtn.setEnabled(true);
                     if ("zh-CN".equals(tgtCode)) {
                         showDraftDialog(text, text, tgtName, tone,
-                                "未啟用 Index/雲端，簡體轉換需 Index 範本；"
+                                "未啟用翻譯範本/雲端，簡體轉換需範本；"
                                         + "先複製原文，繁體多半可直接貼上", openApp);
                     } else {
                         translateForSendDraft(text, tgtCode, tgtName, tone,
@@ -10188,7 +10620,7 @@ public class MainActivity extends Activity {
                 .addOnSuccessListener(v -> tr.translate(text)
                         .addOnSuccessListener(out -> showDraftDialog(
                                 text, out, tgtName, tone,
-                                "ML Kit（語氣調整需 Index 範本）", openApp))
+                                "ML Kit（語氣調整需翻譯範本）", openApp))
                         .addOnFailureListener(e -> toast(
                                 "草稿翻譯失敗：" + e.getMessage())))
                 .addOnFailureListener(e -> toast(
@@ -10721,7 +11153,7 @@ public class MainActivity extends Activity {
     private void showProvisionalPartial(String partial, String detectedBase) {
         String shown = SubtitlePipeline.SubtitlePunctuation.display(partial);
         if (shown.isEmpty()) return;
-        if (cloudEnabledFor("video") && !indexTemplateEnabled()) {
+        if (cloudEnabledFor("video") && !refineTemplateActive()) {
             showSubtitle(shown + " …", "", true);
             return;
         }
@@ -10764,7 +11196,7 @@ public class MainActivity extends Activity {
                 + String.format("%.1f", seg.waitedSeconds) + " 秒）";
         // 雲端翻譯（非 Index 範本）直接翻整句並帶前文上下文；
         // Index 範本維持 ML Kit 快速軌＋雙軌精修（精修批次帶上下文）。
-        if (cloudEnabledFor("video") && !indexTemplateEnabled()) {
+        if (cloudEnabledFor("video") && !refineTemplateActive()) {
             showSubtitle(SubtitlePipeline.SubtitlePunctuation
                     .display(text) + " …", "", true);
             // 專用單執行緒依句序翻譯，不被精修/聊天/搜尋擋住
@@ -11814,9 +12246,9 @@ public class MainActivity extends Activity {
         setStatus(sessionCloudStt
                 ? "內部音訊翻譯啟動：擷取本 App 播放聲音，①雲端辨識 STT（"
                         + sessionModel + "，不需下載本地模型）＋②"
-                        + (cloudEnabledFor("video") && !indexTemplateEnabled()
+                        + (cloudEnabledFor("video") && !refineTemplateActive()
                                 ? "雲端翻譯（不需下載模型）"
-                                : "ML Kit 快速翻譯")
+                                : "ML Kit 快速翻譯＋範本精修")
                         + "。音訊會送到你設定的辨識服務。\n" + diagLine()
                 : "內部音訊翻譯啟動：擷取本 App 播放聲音，"
                         + ENGINE_NAMES[sessionEngine]
@@ -13528,10 +13960,11 @@ public class MainActivity extends Activity {
                     ArrayList<String> lines = new ArrayList<>();
                     for (CommentRow r : unique) lines.add(r.c.text);
                     java.util.List<String> outs;
-                    if (indexTemplateEnabled()) {
-                        outs = indexBatchTranslate(lines, "chat", "", "zh-TW", "繁體中文");
+                    if (indexTemplateEnabled() || translateTemplateEnabled()) {
+                        outs = templateBatchTranslate(lines, "chat", "",
+                                "zh-TW", "繁體中文");
                         if (outs == null)
-                            throw new Exception("Index 批次對齊失敗");
+                            throw new Exception("範本批次對齊失敗");
                     } else {
                         outs = new ArrayList<>();
                         for (String line : lines)
