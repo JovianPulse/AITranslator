@@ -13,7 +13,7 @@ const DEFAULTS = {mode:"auto",backend:"none",fallbackOrder:"primary-first",provi
   bilingual:true,fontSize:20,bgOpacity:0.65,enabled:true,chatLangMode:"skip-target",chatLangs:["ja","en","ko"],
   indexTranslateEnabled:false,indexVisionEnabled:false,refineEnabled:true,refineGlossary:"",searchTranslateEnabled:true,composeTone:"casual",
   translateTimeoutSec:10,sttTimeoutSec:30,retryCount:0,temperature:0.2,streamEnabled:false,twitchClientId:""};
-let presets = {};
+let presets = {}; let localCatalog = []; let localTemplates = [];
 function send(msg){return new Promise((res)=>{let done=false;const fin=(r)=>{if(!done){done=true;res(r||{ok:false,error:"插件背景無回應"});}};const timer=setTimeout(()=>fin({ok:false,error:"插件背景逾時無回應（65 秒）。下一步：重新整理此頁；仍不行請到擴充功能頁重新載入插件。"}),65000);const wrap=(r)=>{clearTimeout(timer);fin(r);};try{const p=api.runtime.sendMessage(msg,wrap);if(p&&p.then)p.then(wrap,(e)=>wrap({ok:false,error:String(e)}));}catch(e){wrap({ok:false,error:String(e)});}});}
 function readForm(){
   const s={};
@@ -47,6 +47,63 @@ function showPresetNote(){
   const p=presets[$("providerPreset").value];
   $("presetNote").textContent=p?("範本："+p.label+"｜位址 "+(p.endpoint||"（自填）")+"｜"+p.note):"";
   $("indexBox").style.display=$("providerPreset").value==="bilibili-index"?"block":"none";
+  const tpl=!!(p&&p.translateOnly);
+  $("tplBox").style.display=tpl?"block":"none";
+  if(tpl){
+    $("tplTitle").textContent=p.label;
+    $("tplNote").textContent=p.note;
+    const vs=$("tplVariant");vs.innerHTML="";
+    for(const v of (p.variants||[{value:p.translateModel,label:p.translateModel}])){
+      const o=document.createElement("option");o.value=v.value;o.textContent=v.label;vs.appendChild(o);
+    }
+    if($("translateModel").value&&[...vs.options].some((o)=>o.value===$("translateModel").value))
+      vs.value=$("translateModel").value;
+    const hasNodes=!!(p.nodes&&p.nodes.length);
+    $("tplNode").style.display=hasNodes?"block":"none";
+    $("tplNodeLabel").style.display=hasNodes?"block":"none";
+    if(hasNodes){
+      const ns=$("tplNode");ns.innerHTML="";
+      for(const n of p.nodes){const o=document.createElement("option");o.value=n.value;o.textContent=n.label;ns.appendChild(o);}
+      if([...ns.options].some((o)=>o.value===$("translateEndpoint").value))ns.value=$("translateEndpoint").value;
+    }
+  }
+}
+function renderLocalCatalog(){
+  $("localCatalog").textContent=localCatalog.join("\n");
+  const box=$("localTplBtns");box.innerHTML="";
+  for(const tpl of localTemplates){
+    const b=document.createElement("button");b.type="button";
+    b.textContent="套用 "+tpl.label;
+    b.addEventListener("click",async()=>{
+      const host=($("localHost").value.trim()||"192.168.1.10").replace(/^https?:\/\//,"").split(/[:/]/)[0];
+      await applyTranslateTemplate(tpl.preset,"http://"+host+":"+tpl.port+"/v1",tpl.model);
+    });
+    box.appendChild(b);
+  }
+}
+// 只改②翻譯：不改①辨識/視覺；換主機不沿用別家金鑰；套用後讀回驗證。
+async function applyTranslateTemplate(presetId,endpoint,model){
+  const p=presets[presetId];
+  if(!p){$("result").textContent="範本讀取失敗，請重新整理設定頁。";return;}
+  const oldHost=(()=>{try{return new URL($("translateEndpoint").value).host;}catch(e){return "";}})();
+  const newHost=(()=>{try{return new URL(endpoint).host;}catch(e){return "";}})();
+  const keyKept=!!$("translateKey").value&&oldHost&&oldHost===newHost;
+  if(!keyKept)$("translateKey").value="";
+  $("providerPreset").value=presetId;
+  $("translateEndpoint").value=endpoint;
+  $("translateModel").value=model;
+  $("indexTranslateEnabled").checked=false; // 實際引擎切到此範本，不再走 Index 代理
+  $("backend").value="openai";
+  await requestHostPermissions(readForm()); // 先申請端點存取（使用者手勢內），背景直連才不受 CORS 擋
+  await saveNow("套用翻譯範本並儲存");
+  const got=await api.storage.local.get("settings");
+  const s=got.settings||{};
+  const readback=s.translateEndpoint===endpoint&&s.translateModel===model&&s.providerPreset===presetId;
+  showPresetNote();refreshStatus();
+  $("result").textContent=(readback?"✓ 已套用並讀回確認":"⚠ 套用後讀回不一致，請重新整理設定頁")+
+    "「"+p.label+"」：②翻譯 "+endpoint+"｜"+model+
+    "｜①辨識未更動、視覺未更動｜金鑰"+(keyKept?"沿用同主機金鑰（遮罩）":p.needsKey?"未填，請填自己的金鑰（遮罩保存、不匯出）":"免金鑰（本地端點）")+
+    "。\n"+p.note+"\n下一步："+(p.needsKey?"填金鑰後":"確認電腦後端已啟動後")+"按連線測試（分項含實翻一句）。";
 }
 async function refreshStatus(){
   const r=await send({type:"recommend"});
@@ -60,6 +117,7 @@ async function refreshStatus(){
         +"實際順序："+(st.order.length?st.order.map((b)=>name[b]||b).join(" → "):"（無可用後端）")+"（備援："+st.fallbackOrder+"）\n"
         +"本地版："+(st.local.configured?("已設定 "+st.local.url+(st.local.hasToken?"（含 token）":"（未填 token）")):"未設定")+"\n"
         +"雲端/本機相容："+(st.openai.configured?("已設定 "+st.openai.endpoint+"｜翻譯 "+st.openai.translateModel+"｜辨識 "+(st.openai.sttModel||"未填")+"｜視覺 "+st.openai.visionModel+(st.openai.hasKey?"（含金鑰）":"（未填金鑰）")):"未設定")
+        +(st.translateEngine?("\n實際②翻譯引擎："+st.translateEngine):"")
         +(st.refine?("\n雙軌精修："+st.refine.reason):"")
         +(st.index?("\nBilibili Index-Translate："+(st.index.enabled?("已啟用（經 Windows 本地版代理，免金鑰，文字/圖片送 Bilibili）"+(st.index.visionEnabled?"｜圖文視覺已同步":"｜圖文未同步")):"未啟用（非預設，按範本並啟用才用）")):"");
     }
@@ -74,7 +132,7 @@ async function load(){
     s.fallbackOrder=(got.settings&&got.settings.fallback==="none")?"none":"primary-first";
   fillForm(s);
   const r=await send({type:"providerPresets"});
-  if(r&&r.presets){presets=r.presets;showPresetNote();}
+  if(r&&r.presets){presets=r.presets;localCatalog=r.localCatalog||[];localTemplates=r.localTemplates||[];showPresetNote();renderLocalCatalog();}
   refreshStatus();
 }
 async function requestHostPermissions(s){
@@ -120,6 +178,12 @@ $("applyPreset").addEventListener("click",async()=>{
       +($("indexVisionEnabled").checked?"｜OCR/圖文視覺同步套用（圖片經代理送 Bilibili）":"｜圖文視覺未同步")
       +"｜STT 未更動、金鑰未更動（免金鑰）。\n"+p.note
       +"\n下一步：本地版開區網模式並套用同一範本，再按連線測試。";
+    return;
+  }
+  if(p.translateOnly){
+    const endpoint=($("tplNode").style.display!=="none"&&$("tplNode").value)||p.endpoint;
+    const model=$("tplVariant").value||p.translateModel;
+    await applyTranslateTemplate($("providerPreset").value,endpoint,model);
     return;
   }
   if(p.endpoint){$("sttEndpoint").value=p.endpoint;$("translateEndpoint").value=p.endpoint;$("visionEndpoint").value="";}
