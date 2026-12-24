@@ -83,6 +83,35 @@ const PROVIDER_PRESETS = {
     needsKey: true, note: "自填位址/模型/金鑰；費用與隱私依該服務政策。" },
   // v0.7.1：免金鑰公開端點正式支援（不要求假金鑰）；sttModel=null 表示套用時不改 STT。
   // 插件 Origin 直連會被 Bilibili WAF 回 412，不移除 Origin 繞風控，改經 Windows 本地版代理。
+  // v0.7.9 PLaMo/Hy-MT3：只改②文字翻譯（sttModel=null 不改①辨識），非預設、套用才用；
+  // 插件背景直連（套用時申請 host 權限，比照既有雲端範本），不經本地代理。
+  plamo: { label: "PLaMo 3 Translate（Preferred Networks，雲端）",
+    endpoint: "https://api.platform.preferredai.jp/v1", sttModel: null,
+    translateModel: "plamo-3.0-translate", visionModel: "",
+    needsKey: true, translateOnly: true, kind: "plamo-cloud",
+    variants: [{ value: "plamo-3.0-translate", label: "正式版 plamo-3.0-translate（預設）" },
+               { value: "plamo-3.0-translate-trial", label: "試用版 plamo-3.0-translate-trial（至 2027-01-31 免費）" }],
+    note: "價格（2026-12-24 查證）：正式版輸入 66、輸出 275 日圓/百萬 token（含稅），試用版至 2027-01-31 免費、之後價格未公布。授權：PLaMo Community License，個人/非商用免費免登記，商用依營收登記或另簽約。資料：翻譯文字直送 Preferred Networks，失敗退回原引擎/原文；純文字，只翻文字、圖片先經 OCR。" },
+  hymt: { label: "Hy-MT3（騰訊混元 TokenHub，雲端）",
+    endpoint: "https://tokenhub-intl.tencentmaas.com/v1", sttModel: null,
+    translateModel: "hy-mt3-pro", visionModel: "",
+    needsKey: true, translateOnly: true, kind: "hymt-cloud",
+    variants: [{ value: "hy-mt3-pro", label: "hy-mt3-pro（預設）" },
+               { value: "hy-mt3-plus", label: "hy-mt3-plus" },
+               { value: "hy-mt3-lite", label: "hy-mt3-lite" }],
+    nodes: [{ value: "https://tokenhub-intl.tencentmaas.com/v1", label: "新加坡節點（優先）" },
+            { value: "https://tokenhub.tencentmaas.com/v1", label: "廣州節點" }],
+    note: "價格（2026-12-24 查證）：pro/plus 輸入 0.5、輸出 2 元人民幣/百萬 token，lite 輸入 0.3、輸出 1.2 元。授權：Apache-2.0 可商用再散布（保留授權聲明）；需騰訊雲帳號開通，台灣註冊/付款請以官方為準，兩站金鑰不互通。資料：翻譯文字直送騰訊混元 TokenHub，失敗退回原引擎/原文；純文字，只翻文字、圖片先經 OCR。" },
+  "plamo-local": { label: "本地 PLaMo（電腦 llama.cpp/Ollama，區網）",
+    endpoint: "http://192.168.1.10:8080/v1", sttModel: null,
+    translateModel: "plamo-3-translate-8b", visionModel: "",
+    needsKey: false, translateOnly: true, kind: "plamo-local",
+    note: "本地模型需連電腦本地後端（插件不含模型）；文字只送你的電腦，失敗退回原引擎/原文。純文字，只翻文字、圖片先經 OCR。" },
+  "hymt-local": { label: "本地 Hy-MT3（電腦 llama.cpp/Ollama，區網）",
+    endpoint: "http://192.168.1.10:8080/v1", sttModel: null,
+    translateModel: "hy-mt3-7b", visionModel: "",
+    needsKey: false, translateOnly: true, kind: "hymt-local",
+    note: "本地模型需連電腦本地後端（插件不含模型，Ollama 未實機驗證）；文字只送你的電腦，失敗退回原引擎/原文。純文字，只翻文字、圖片先經 OCR。" },
   "bilibili-index": { label: "Bilibili Index-Translate（免費公開 API，免申請）",
     endpoint: "https://index-translate.bilibili.com/v1", sttModel: null,
     translateModel: "Index-Translate-35B-A3B", visionModel: "Index-Translate-35B-A3B",
@@ -95,6 +124,160 @@ const INDEX_TRANSLATE = { endpoint: "https://index-translate.bilibili.com/v1",
 function isIndexEndpoint(url) {
   try { return new URL(String(url || "")).hostname.toLowerCase() === INDEX_TRANSLATE.host; }
   catch (e) { return false; }
+}
+// ---------- v0.7.9 PLaMo 3 Translate＋Hy-MT3（規格 2026-12-24 查證，對齊 Android v1.6.27） ----------
+// 雲端由插件背景直連：MV3 背景 fetch 在使用者授權 host 權限後不受頁面 CORS 限制，
+// 比照既有 OpenAI/OpenRouter 範本；不像 Index 有 WAF 412 實測紀錄，故不走本地代理。
+// 若直連被 CORS/WAF/網路擋下，錯誤白話明示並退回原引擎/原文（見 friendlyTranslateError）。
+const PLAMO_ENDPOINT = "https://api.platform.preferredai.jp/v1";
+const HYMT_ENDPOINT_SG = "https://tokenhub-intl.tencentmaas.com/v1";
+const HYMT_ENDPOINT_GZ = "https://tokenhub.tencentmaas.com/v1";
+const TEXT_ONLY_NOTE = "純文字模型：只翻文字，圖片先經 OCR（請另設視覺 OCR 端點/模型）。";
+const LOCAL_CATALOG = [
+  "快速｜PLaMo 3 Translate 0.8B｜0.57GB｜PLaMo Community License｜低階電腦/短句備選｜推估 RAM 約 1.2–1.8GB",
+  "快速｜Hy-MT3 1.8B｜1.35GB｜Apache-2.0｜低階電腦/短句｜推估 RAM 約 2–2.8GB",
+  "平衡｜PLaMo 3 Translate 2B｜1.81GB｜PLaMo Community License｜記憶體不足時降級｜推估 RAM 約 2.4–3.2GB",
+  "品質（推薦）｜PLaMo 3 Translate 8B｜5.28GB｜PLaMo Community License｜日常字幕/聊天｜推估 RAM 約 6–7GB，建議 16GB",
+  "品質（推薦）｜Hy-MT3 7B｜5.15GB｜Apache-2.0｜日常字幕/聊天｜推估 RAM 約 5.8–6.8GB，建議 16GB",
+  "旗艦｜PLaMo 3 Translate 31B｜19.53GB｜PLaMo Community License｜進階可選｜推估 RAM 約 21–23GB，建議 32GB",
+  "旗艦｜Hy-MT3 30B-A3B｜19.50GB｜Apache-2.0｜進階可選｜推估 RAM 約 20–22GB，建議 32GB"];
+const LOCAL_TEMPLATES = [
+  { label: "PLaMo 8B（llama.cpp，電腦）", port: "8080", model: "plamo-3-translate-8b", preset: "plamo-local" },
+  { label: "PLaMo 8B（Ollama，電腦）", port: "11434", model: "hf.co/pfnet/plamo-3-translate-8b-GGUF:Q4_K_M", preset: "plamo-local" },
+  { label: "Hy-MT3 7B（llama.cpp，電腦）", port: "8080", model: "hy-mt3-7b", preset: "hymt-local" },
+  { label: "Hy-MT3 7B（Ollama，電腦，未實機驗證）", port: "11434", model: "hf.co/tencent/Hy-MT3-7B-GGUF:Q4_K_M", preset: "hymt-local" }];
+function normEndpoint(u) { return String(u || "").trim().replace(/\/+$/, ""); }
+function isLocalEndpoint(url) {
+  const u = String(url || "").toLowerCase();
+  return u.includes("://localhost") || u.includes("://127.") || u.includes("://192.168.") ||
+    u.includes("://10.") || /:\/\/172\.(1[6-9]|2[0-9]|3[01])\./.test(u);
+}
+// 依端點＋模型辨識翻譯格式；本地靠模型名含 plamo/hy-mt 辨識。
+function kindOfTranslate(endpoint, model) {
+  const e = normEndpoint(endpoint).toLowerCase();
+  if (e === PLAMO_ENDPOINT) return "plamo-cloud";
+  if (e === HYMT_ENDPOINT_SG || e === HYMT_ENDPOINT_GZ) return "hymt-cloud";
+  if (isLocalEndpoint(endpoint)) {
+    const m = String(model || "").toLowerCase();
+    if (m.includes("plamo")) return "plamo-local";
+    if (m.includes("hy-mt")) return "hymt-local";
+  }
+  return "generic";
+}
+function isTextOnlyKind(kind) { return kind !== "generic"; }
+function hostOfUrl(url) { try { return new URL(String(url || "")).host.toLowerCase(); } catch (e) { return ""; } }
+// 同主機才保留舊金鑰，換供應商不把別家金鑰送過去。
+function keepKeyFor(currentEndpoint, newEndpoint) {
+  const a = hostOfUrl(currentEndpoint), b = hostOfUrl(newEndpoint);
+  return !!a && a === b;
+}
+function plamoLang(code) {
+  if (code === "zh-TW") return "zh-hant"; // 不可 zh-TW
+  if (code === "zh-CN") return "zh-hans";
+  return code || "zh-hant";
+}
+function hyMtLangName(code) {
+  return { "zh-TW": "繁体中文", "zh-CN": "简体中文", ja: "日语", en: "英语", ko: "韩语",
+    es: "西班牙语", fr: "法语", de: "德语", vi: "越南语", th: "泰语",
+    id: "印度尼西亚语", ar: "阿拉伯语", ru: "俄语", yue: "粤语" }[code] || "繁体中文";
+}
+function parseGlossaryPairs(glossary) {
+  const out = [];
+  for (const part of String(glossary || "").split(/[,，;；\n]/)) {
+    const p = part.trim(); if (!p) continue;
+    let i = p.indexOf("=>"), len = 2;
+    if (i < 0) { i = p.indexOf("="); len = 1; }
+    if (i <= 0 || i + len >= p.length) continue;
+    const a = p.slice(0, i).trim(), b = p.slice(i + len).trim();
+    if (a && b) out.push([a, b]);
+  }
+  return out;
+}
+function hyMtPrompt(text, targetCode, terms, context) {
+  const target = hyMtLangName(targetCode);
+  let sb = "";
+  if (terms && terms.length) {
+    sb += "参考下面的翻译：\n";
+    for (const [a, b] of terms) sb += a + " 翻译成 " + b + "\n";
+  }
+  const ctx = String(context || "").trim();
+  if (ctx) sb += "【背景信息】\n" + ctx + "\n请结合背景信息将以下文本翻译为 " + target + "。\n【待翻译文本】\n" + text;
+  else sb += "将以下文本翻译为 " + target + "，注意只需要输出翻译后的结果，不要额外解释：\n" + text;
+  return sb;
+}
+// 組官方格式 request body。context 只供理解、不重翻；來源省略=自動偵測。
+function buildTranslateBody(kind, model, text, targetCode, glossary, context) {
+  const terms = parseGlossaryPairs(glossary);
+  const ctx = String(context || "").trim();
+  // PLaMo 官方預設 temperature 0；Hy-MT3 官方建議 0.7，字幕穩定採 0（非官方建議值）。
+  const body = { model: String(model || "").trim(), temperature: 0, messages: [] };
+  if (kind === "plamo-cloud") {
+    const kwargs = { target_lang: plamoLang(targetCode) }; // 無 system、省略 source_lang
+    if (ctx) kwargs.context = ctx;
+    if (terms.length) kwargs.glossary = terms.map(([a, b]) => ({ source: a, target: b }));
+    body.chat_template_kwargs = kwargs;
+    body.messages.push({ role: "user", content: String(text || "") });
+  } else if (kind === "plamo-local") {
+    let sys = "[plamo-translate]\ntarget_lang=" + plamoLang(targetCode) + "\n";
+    for (const [a, b] of terms) sys += "glossary=" + a + " => " + b + "\n";
+    if (ctx) sys += "---\n" + ctx;
+    body.messages.push({ role: "system", content: sys.trim() });
+    body.messages.push({ role: "user", content: String(text || "") });
+  } else { // Hy-MT3 官方中文 prompt（雲端/本地相同，語言全稱）
+    body.messages.push({ role: "user", content: hyMtPrompt(String(text || ""), targetCode, terms, ctx) });
+  }
+  return body;
+}
+function contextText(opts) {
+  if (!opts) return "";
+  if (typeof opts.contextText === "string") return opts.contextText;
+  if (Array.isArray(opts.context))
+    return opts.context.map((x) => Array.isArray(x) ? x[0] : x).filter(Boolean).join("\n").slice(-600);
+  return "";
+}
+// 實際②翻譯引擎白話名稱（設定狀態/字幕引擎/退回明示共用同一真相）。
+function translateEngineLabel(s) {
+  s = normalizeSettings(s);
+  if (s.indexTranslateEnabled) return "Bilibili Index-Translate（經 Windows 本地版代理）";
+  const kind = kindOfTranslate(s.translateEndpoint, s.translateModel);
+  const m = s.translateModel || "";
+  if (kind === "plamo-cloud")
+    return s.translateKey ? "PLaMo 3 Translate（" + m + "）" : "PLaMo 範本已套用，未填金鑰（不會送出）";
+  if (kind === "hymt-cloud")
+    return s.translateKey ? "Hy-MT3（" + m + "／" + (normEndpoint(s.translateEndpoint).toLowerCase() === HYMT_ENDPOINT_SG ? "新加坡" : "廣州") + "）"
+      : "Hy-MT3 範本已套用，未填金鑰（不會送出）";
+  if (kind === "plamo-local") return "本地 PLaMo（電腦後端／" + m + "）";
+  if (kind === "hymt-local") return "本地 Hy-MT3（電腦後端／" + m + "）";
+  if (s.backend === "local") return "Windows 本地版";
+  return m ? "雲端/本機 OpenAI 相容（" + m + "）" : "尚未設定";
+}
+function fallbackNoteFor(kind, backendLabel) {
+  const who = kind.startsWith("plamo") ? "PLaMo" : kind.startsWith("hymt") ? "Hy-MT3" : "主翻譯引擎";
+  return who + " 失敗，已退回" + (backendLabel || "原引擎") + "。";
+}
+// HTTP/直連錯誤白話化（不含金鑰、不顯示整段 HTML）；逾時旗標保留。
+function friendlyTranslateError(kind, e) {
+  if (e && e.timeout) return e;
+  const msg = String(e && e.message || e);
+  const who = kind.startsWith("plamo") ? "PLaMo" : kind.startsWith("hymt") ? "Hy-MT3" : "雲端翻譯";
+  const code = Number((msg.match(/HTTP (\d{3})/) || [])[1] || 0);
+  let out = "";
+  if (code === 402 && kind.startsWith("hymt"))
+    out = "HTTP 402：Hy-MT3 模型尚未在騰訊雲控制台開通（或額度不足），已退回原引擎/原文。";
+  else if (code === 401 || code === 403)
+    out = "HTTP " + code + "：" + who + " 金鑰無效或無權限，請檢查金鑰（遮罩欄位）與節點是否對應，已退回原引擎/原文。";
+  else if (code === 404)
+    out = "HTTP 404：" + who + " 端點或模型名不存在，請檢查模型名，已退回原引擎/原文。";
+  else if (code === 429)
+    out = "HTTP 429：" + who + " 請求太頻繁/額度受限，已退回原引擎/原文，稍後再試。";
+  else if (code === 400)
+    out = "HTTP 400：" + who + " 請求參數或模型不支援，請檢查模型名，已退回原引擎/原文。";
+  else if (code >= 500)
+    out = "HTTP " + code + "：" + who + " 服務暫時異常，已退回原引擎/原文，稍後再試。";
+  else if (/failed to fetch|networkerror|load failed/i.test(msg))
+    out = who + " 直連失敗（網路/CORS/WAF 或端點未授權）：請確認已允許插件存取該端點、網路正常，已退回原引擎/原文。";
+  if (!out) return e instanceof Error ? e : new Error(msg);
+  const err = new Error(out); err.friendly = true; return err;
 }
 function indexProxyError(what) {
   return new Error((what || "Bilibili Index-Translate") +
@@ -213,6 +396,8 @@ function backendStatus(s) {
     index: { enabled: !!s.indexTranslateEnabled, visionEnabled: !!s.indexVisionEnabled,
       endpoint: INDEX_TRANSLATE.endpoint, model: INDEX_TRANSLATE.model,
       via: "Windows 本地版代理（/api/extension/translate、/api/ocr）" },
+    translateEngine: translateEngineLabel(s),
+    translateKind: kindOfTranslate(s.translateEndpoint, s.translateModel),
     refine: refineStatus(s) };
 }
 
@@ -220,12 +405,18 @@ function backendStatus(s) {
 function refineStatus(s) {
   s = normalizeSettings(s);
   const enabled = s.refineEnabled !== false;
-  const available = enabled && s.indexTranslateEnabled === true && !!s.localUrl;
+  const kind = kindOfTranslate(s.translateEndpoint, s.translateModel);
+  const tplReady = !s.indexTranslateEnabled && isTextOnlyKind(kind) &&
+    backendReadyFor(s, "openai") && (kind.endsWith("-local") || !!s.translateKey);
+  const available = enabled && ((s.indexTranslateEnabled === true && !!s.localUrl) || tplReady);
   return { enabled, available,
     reason: !enabled ? "雙軌精修已關閉（設定或 popup 可開啟），只顯示快速軌譯文。"
-      : s.indexTranslateEnabled !== true ? "精修不可用：未啟用 Index 範本，只顯示快速軌。"
-      : !s.localUrl ? "精修不可用：未連 Windows 本地版，只顯示快速軌。"
-      : "雙軌精修開啟（文字送 Bilibili）。" };
+      : s.indexTranslateEnabled === true && !s.localUrl ? "精修不可用：未連 Windows 本地版，只顯示快速軌。"
+      : s.indexTranslateEnabled === true ? "雙軌精修開啟（文字送 Bilibili）。"
+      : tplReady ? "雙軌精修開啟（" + translateEngineLabel(s) + "，帶上下文/術語）。"
+      : isTextOnlyKind(kind) && !kind.endsWith("-local") && !s.translateKey
+        ? "精修不可用：" + translateEngineLabel(s) + "，只顯示快速軌。"
+      : "精修不可用：未啟用 Index 範本，只顯示快速軌。" };
 }
 
 // ---------- 簡→繁（與 App/本地版共用規格：目標繁體時轉換，台灣用語優先） ----------
@@ -453,6 +644,12 @@ function recommendPath(s, hasCaptions) {
       reason: backendReadyFor(s, "local")
         ? "已啟用 Index 範本（免金鑰、送 Bilibili、無保證；需本地版代理）。"
         : "已啟用範本但未連 Windows 本地版，此範本不可用。" };
+  const tplKind = kindOfTranslate(s.translateEndpoint, s.translateModel);
+  if (isTextOnlyKind(tplKind) && s.backend === "openai" && backendReadyFor(s, "openai"))
+    return { path: tplKind, label: translateEngineLabel(s),
+      reason: tplKind.endsWith("-local") ? "本地模型經電腦後端翻譯，文字只送你的電腦。"
+        : s.translateKey ? "②文字翻譯直連雲端（非預設、你套用才用），失敗退回原引擎/原文。"
+        : "範本已套用但未填金鑰，填金鑰並連線測試後才會送出。" };
   if (hasCaptions) return { path: "captions", label: "字幕軌翻譯", reason: "影片已有字幕軌，只需翻譯、不需辨識，最快也最省。" };
   if (backendReadyFor(s, "local")) return { path: "local", label: "Windows 本地後端", reason: "已設定本地版位址，音訊不送雲端、無雲端費用。" };
   if (backendReadyFor(s, "openai")) return { path: "openai", label: "雲端 OpenAI 相容服務", reason: "已設定雲端端點；會產生費用，音訊／文字會送到該服務。" };
@@ -552,6 +749,23 @@ const LANG_NAMES = {
 async function translateOpenAI(s, text, targetLang, opts) {
   opts = opts || {};
   if (isIndexEndpoint(s.translateEndpoint)) throw indexProxyError();
+  const tplKind = kindOfTranslate(s.translateEndpoint, s.translateModel);
+  if (isTextOnlyKind(tplKind)) {
+    const tl2 = targetLang || s.targetLang;
+    if (tplKind.endsWith("-cloud") && !s.translateKey)
+      throw new Error(translateEngineLabel(s) + "：請在設定填自己的金鑰（遮罩保存、不匯出），已退回原引擎/原文。");
+    const callTpl = async () => {
+      try {
+        const out = await fetchChat(s, s.translateEndpoint, s.translateKey,
+          buildTranslateBody(tplKind, s.translateModel, text, tl2,
+            opts.glossary != null ? opts.glossary : s.refineGlossary, contextText(opts)),
+          Math.max(s.translateTimeoutSec, 15) * 1000, "翻譯");
+        return String(out || "").trim();
+      } catch (e) { throw friendlyTranslateError(tplKind, e); }
+    };
+    // 簡轉繁把關保留；殘留重送一次官方格式（不強制句尾句點，顯示層 stripTerminalPeriod 處理）
+    return finalizeTraditional(await callTpl(), tl2, callTpl);
+  }
   const tl = targetLang || s.targetLang;
   const target = LANG_NAMES[tl] || tl;
   const purpose = opts.purpose || "subtitle";
@@ -633,7 +847,8 @@ async function translate(s, text, opts) {
       : backendOrder(s);
   }
   if (!order.length) throw new Error("尚未設定後端，請開啟設定選本地版或雲端。插件不能連 Muse。");
-  const t0 = Date.now(); let lastErr = null;
+  const t0 = Date.now(); let lastErr = null, firstErr = null;
+  const tplKind = kindOfTranslate(s.translateEndpoint, s.translateModel);
   for (let i = 0; i < order.length; i++) {
     const backend = order[i];
     DIAG.translate_status = backend + (i ? "（備援）" : "");
@@ -646,7 +861,8 @@ async function translate(s, text, opts) {
             : backend === "local"
             ? await translateLocal(s, text, opts.targetLang, opts.sourceLang)
             : await translateOpenAI(s, text, opts.targetLang,
-              { purpose: opts.purpose || "subtitle", context: opts.context });
+              { purpose: opts.purpose || "subtitle", context: opts.context,
+                contextText: opts.contextText, glossary: opts.glossary });
           attemptErr = null; break;
         } catch (e) {
           attemptErr = e;
@@ -657,10 +873,13 @@ async function translate(s, text, opts) {
       if (attemptErr) throw attemptErr;
       DIAG.last_latency_ms = Date.now() - t0;
       DIAG.last_latency_s = Math.round((Date.now() - t0) / 100) / 10;
-      return { text: out, backend: backend === "index-proxy" ? "index-proxy（Windows 本地版→Bilibili）" : backend,
-               fallbackUsed: i > 0 };
+      const label = backend === "index-proxy" ? "index-proxy（Windows 本地版→Bilibili）"
+        : backend === "openai" && isTextOnlyKind(tplKind) ? translateEngineLabel(s) : backend;
+      return { text: out, backend: label, engine: label, fallbackUsed: i > 0,
+               fallbackNote: i > 0 ? fallbackNoteFor(tplKind, label) +
+                 (firstErr ? "（" + String(firstErr.message || firstErr) + "）" : "") : "" };
     } catch (e) {
-      lastErr = e;
+      lastErr = e; if (!firstErr) firstErr = e;
       if (e && e.timeout) DIAG.translate_timeouts += 1;
       DIAG.last_error = String(e && e.message || e);
       // 逾時跳句不換後端重送，避免字幕更落後；其他失敗才備援
@@ -773,7 +992,8 @@ async function translateBatchExisting(s, list, opts, order) {
     const backend = order[i];
     DIAG.translate_status = backend + (i ? "（備援）" : "") + "聊天批次";
     try {
-      if (backend === "openai" && list.length > 1) {
+      const tplKind = kindOfTranslate(s.translateEndpoint, s.translateModel);
+      if (backend === "openai" && list.length > 1 && !isTextOnlyKind(tplKind)) {
         try {
           const arr = await translateBatchOpenAI(s, list, opts.targetLang);
           return { results: arr.map((t) => ({ ok: true, translated: t })), backend, fallbackUsed: i > 0 };
@@ -788,14 +1008,21 @@ async function translateBatchExisting(s, list, opts, order) {
           const out = backend === "local"
             ? await translateLocal(s, text, opts.targetLang, opts.sourceLang)
             : await translateOpenAI(s, text, opts.targetLang,
-                { purpose: opts.purpose || "chat" });
+                { purpose: opts.purpose || "chat", contextText: opts.contextText,
+                  glossary: opts.glossary });
           results.push({ ok: true, translated: out });
         } catch (e) {
           results.push({ ok: false, error: String(e && e.message || e) });
           lastErr = e;
         }
       }
-      if (results.some((r) => r.ok)) return { results, backend, fallbackUsed: i > 0 };
+      if (results.some((r) => r.ok)) {
+        const label = backend === "openai" && isTextOnlyKind(tplKind) ? translateEngineLabel(s) : backend;
+        const failed = results.filter((r) => !r.ok).length;
+        return { results, backend: label, engine: label, fallbackUsed: i > 0 || failed > 0,
+          fallbackNote: failed ? fallbackNoteFor(tplKind, "原文") + "（" + failed + " 則保留原文）"
+            : i > 0 ? fallbackNoteFor(tplKind, label) : "" };
+      }
       throw lastErr || new Error("聊天翻譯全部失敗");
     } catch (e) {
       lastErr = e;
@@ -817,6 +1044,32 @@ async function refineBatchInner(s, items, opts) {
     return { ok: false, unavailable: true, error: st.reason, results: items.map((it) => ({ id: it.id, ok: false, status: "unavailable", refined: "" })) };
   if (typeof AiltRefine === "undefined")
     return { ok: false, unavailable: true, error: "精修模組未載入，請重新載入插件；目前只顯示快速軌譯文。", results: [] };
+  const tplKind = kindOfTranslate(s.translateEndpoint, s.translateModel);
+  if (!s.indexTranslateEnabled && isTextOnlyKind(tplKind)) {
+    // PLaMo/Hy-MT3 精修：逐句官方格式＋上下文/術語；失敗保留快速譯文。
+    const results = [];
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      const ctx = (opts.context || []).concat(items.slice(Math.max(0, i - 2), i).map((x) => x.orig))
+        .filter(Boolean).join("\n");
+      try {
+        refineState.sentBatches++; refineState.sentItems++;
+        const out = await translateOpenAI(s, it.orig, opts.targetLang,
+          { purpose: "refine", contextText: ctx, glossary: s.refineGlossary || "" });
+        results.push({ id: it.id, ok: true, status: "refined", refined: out });
+        refineState.refinedItems++;
+      } catch (e) {
+        results.push({ id: it.id, ok: false, status: "kept-fast", refined: "",
+          error: String(e && e.message || e) });
+        refineState.keptFast++;
+      }
+    }
+    return { ok: results.some((r) => r.ok), results,
+      backend: translateEngineLabel(s) + " 精修",
+      stats: { sentBatches: refineState.sentBatches, sentItems: refineState.sentItems,
+               refinedItems: refineState.refinedItems, keptFast: refineState.keptFast,
+               failStreak: refineState.failStreak, cooldownUntil: refineState.cooldownUntil } };
+  }
   const now = Date.now();
   if (now < refineState.cooldownUntil)
     return { ok: false, degraded: true,
@@ -924,6 +1177,14 @@ async function composeDraft(s, text, opts) {
   const tone = ["polite", "casual", "fan"].includes(opts.tone) ? opts.tone : s.composeTone;
   const targetLang = opts.targetLang || s.chatSendLang || "ja";
   if (typeof AiltRefine === "undefined") throw new Error("精修模組未載入，請重新載入插件。");
+  const tplKind = kindOfTranslate(s.translateEndpoint, s.translateModel);
+  if (!s.indexTranslateEnabled && isTextOnlyKind(tplKind)) {
+    // 純文字翻譯模型只翻原文，語氣放 context/背景，不把指令當原文翻。
+    const toneLabel = { polite: "禮貌", casual: "口語", fan: "粉絲" }[tone] || tone;
+    const r = await translate(s, text, { targetLang, sourceLang: "zh-TW",
+      purpose: "compose-" + tone, contextText: "直播發言，語氣：" + toneLabel });
+    return { text: r.text.trim(), backend: r.backend, tone, targetLang };
+  }
   const payload = AiltRefine.buildComposePayload(text, tone,
     targetLang === "zh-CN" ? "簡體中文" : (LANG_NAMES[targetLang] || targetLang));
   const r = await translate(s, payload, { targetLang, sourceLang: "zh-TW", purpose: "compose-" + tone });
@@ -969,6 +1230,37 @@ async function transcribeLocal(s, b64, mime, sourceLang, targetLang, segment) {
            translated: await finalizeTraditional((d && (d.translated || d.translation) || "").trim(), targetLang || s.targetLang) };
 }
 
+async function testTemplateChecks(s, kind) {
+  // 分項：端點/金鑰/模型/實際翻譯一句日文→繁中（雲端會產生少量費用）。
+  const checks = [];
+  const who = kind.startsWith("plamo") ? "PLaMo" : "Hy-MT3";
+  const local = kind.endsWith("-local");
+  checks.push({ name: who + "端點", ok: !!s.translateEndpoint,
+    detail: s.translateEndpoint + (local ? "（電腦本地後端，區網）" : "（插件背景直連）") });
+  checks.push({ name: who + "金鑰", ok: local || !!s.translateKey,
+    detail: local ? "本地端點免金鑰（不送雲端金鑰）"
+      : s.translateKey ? "金鑰已填（遮罩保存、不匯出）" : "未填金鑰：填自己的金鑰後再測，不會送出" });
+  const allowed = kind === "plamo-cloud" ? ["plamo-3.0-translate", "plamo-3.0-translate-trial"]
+    : kind === "hymt-cloud" ? ["hy-mt3-pro", "hy-mt3-plus", "hy-mt3-lite"] : null;
+  checks.push({ name: who + "模型",
+    ok: allowed ? allowed.includes(s.translateModel) : !!s.translateModel,
+    detail: s.translateModel + (allowed && !allowed.includes(s.translateModel)
+      ? "（不在範本模型清單：" + allowed.join("／") + "）" : "（範本模型）") });
+  if (!local && !s.translateKey) {
+    checks.push({ name: who + "實翻", ok: false, detail: "未填金鑰，未實際翻譯（不假裝已通）" });
+    return checks;
+  }
+  try {
+    const out = await translateOpenAI(s, "こんにちは、今日の配信も楽しみです。", "zh-TW",
+      { purpose: "subtitle" });
+    checks.push({ name: who + "實翻", ok: !!out,
+      detail: "實翻成功：「" + out + "」" + (local ? "（文字只送你的電腦）" : "（文字已送雲端，少量費用）") });
+  } catch (e) {
+    checks.push({ name: who + "實翻", ok: false,
+      detail: "實翻失敗：" + String(e && e.message || e) });
+  }
+  return checks;
+}
 async function testCloudChecks(s) {
   const checks = [];
   const groups = [
@@ -978,7 +1270,16 @@ async function testCloudChecks(s) {
       key: s.visionKey || s.translateKey, model: s.visionModel || s.translateModel }
   ];
   const cache = {};
+  const tplKind = kindOfTranslate(s.translateEndpoint, s.translateModel);
   for (const g of groups) {
+    if (g.name === "翻譯" && isTextOnlyKind(tplKind)) {
+      checks.push(...await testTemplateChecks(s, tplKind)); continue;
+    }
+    if (g.name === "視覺OCR" && !s.visionEndpoint && !s.visionModel && isTextOnlyKind(tplKind)) {
+      checks.push({ name: "視覺OCR位址", ok: false,
+        detail: TEXT_ONLY_NOTE + "目前未另設視覺端點，圖文不可用（不把圖片送翻譯模型）。" });
+      continue;
+    }
     if (!g.endpoint) { checks.push({ name: g.name + "位址", ok: false, detail: "未填端點" }); continue; }
     if (isIndexEndpoint(g.endpoint)) {
       checks.push({ name: g.name + "位址", ok: !!s.indexTranslateEnabled,
@@ -1078,9 +1379,13 @@ async function testConnection(s, only) {
   if ((!only || only === "openai") && backendReadyFor(s, "openai")) checks = checks.concat(await testCloudChecks(s));
   if (!only && s.indexTranslateEnabled) checks = checks.concat(await testIndexChecks(s));
   if (!checks.length) throw new Error("尚未設定任何後端：請先填本地版位址或雲端端點/模型");
-  const addrOk = checks.filter((c) => /位址$/.test(c.name)).some((c) => c.ok);
+  const addrOk = checks.filter((c) => /(位址|端點)$/.test(c.name)).some((c) => c.ok);
+  const tplKind = kindOfTranslate(s.translateEndpoint, s.translateModel);
   const detail = checks.map((c) => (c.ok ? "✓ " : "✗ ") + c.name + "：" + c.detail).join("\n")
-    + "\n（雲端只查 /models 清單、不實際翻譯，避免測試產生費用；模型不在清單可能是別名。）";
+    + (isTextOnlyKind(tplKind)
+      ? "\n（PLaMo/Hy-MT3 分項含實翻一句日文→繁中；其餘雲端只查 /models 清單。）"
+      : "\n（雲端只查 /models 清單、不實際翻譯，避免測試產生費用；模型不在清單可能是別名。）")
+    + "\n實際②翻譯引擎：" + translateEngineLabel(s);
   return { ok: addrOk, ms: Date.now() - t0, checks, detail, status: backendStatus(s) };
 }
 async function testOllama(url) {
@@ -1114,6 +1419,9 @@ async function ocrImage(s, dataUrl) {
   // 插件不內建 OCR 模型。視覺端點/模型/金鑰可分開設定，留空沿用翻譯設定。
   const endpoint = s.visionEndpoint || s.translateEndpoint;
   if (isIndexEndpoint(endpoint)) throw indexProxyError("Bilibili Index-Translate 圖文");
+  if (!s.visionEndpoint && !s.visionModel &&
+      isTextOnlyKind(kindOfTranslate(s.translateEndpoint, s.translateModel)))
+    throw new Error(TEXT_ONLY_NOTE);
   const model = s.visionModel || s.translateModel;
   const key = s.visionKey || s.translateKey;
   if (!endpoint || !model) {
@@ -1992,15 +2300,18 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const pub = Object.assign({}, s);
         for (const k of SECRET_FIELDS) delete pub[k];
         pub.backendReady = backendReady(s);
+        pub.translateEngine = translateEngineLabel(s);
+        const rs = refineStatus(s);
+        pub.refineAvailable = rs.available; pub.refineReason = rs.reason;
         sendResponse({ ok: true, settings: pub });
       } else if (msg.type === "translate") {
         const t0 = Date.now();
         const r = await translate(s, msg.text, { targetLang: msg.targetLang, sourceLang: msg.sourceLang, purpose: msg.purpose, fastTrack: !!msg.fastTrack });
-        sendResponse({ ok: true, translated: r.text, ms: Date.now() - t0, backend: r.backend, fallbackUsed: r.fallbackUsed, diagnostics: diagSnapshot() });
+        sendResponse({ ok: true, translated: r.text, ms: Date.now() - t0, backend: r.backend, engine: r.engine || r.backend, fallbackUsed: r.fallbackUsed, fallbackNote: r.fallbackNote || "", diagnostics: diagSnapshot() });
       } else if (msg.type === "translateBatch") {
         const t0 = Date.now();
         const r = await translateBatch(s, msg.texts || [], { targetLang: msg.targetLang, sourceLang: msg.sourceLang, purpose: msg.purpose });
-        sendResponse({ ok: true, results: r.results, ms: Date.now() - t0, backend: r.backend, fallbackUsed: r.fallbackUsed, diagnostics: diagSnapshot() });
+        sendResponse({ ok: true, results: r.results, ms: Date.now() - t0, backend: r.backend, engine: r.engine || r.backend, fallbackUsed: r.fallbackUsed, fallbackNote: r.fallbackNote || "", diagnostics: diagSnapshot() });
       } else if (msg.type === "refineBatch") {
         const t0 = Date.now();
         const r = await refineBatch(s, msg.items || [], { targetLang: msg.targetLang, sourceLang: msg.sourceLang, context: msg.context || [] });
@@ -2025,7 +2336,7 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       } else if (msg.type === "recommend") {
         sendResponse({ ok: true, recommend: recommendPath(s, !!msg.hasCaptions), order: backendOrder(s), status: backendStatus(s) });
       } else if (msg.type === "providerPresets") {
-        sendResponse({ ok: true, presets: PROVIDER_PRESETS });
+        sendResponse({ ok: true, presets: PROVIDER_PRESETS, localCatalog: LOCAL_CATALOG, localTemplates: LOCAL_TEMPLATES });
       } else if (msg.type === "listModels") {
         sendResponse({ ok: true, models: await listModels(msg.endpoint, msg.key || "") });
       } else if (msg.type === "testOllama") {
@@ -2167,5 +2478,9 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { INDEX_TRANSLATE, isIndexEndpoint, indexPrompt, parseNumberedBatch, translate, translateOpenAI, translateBatchOpenAI, ocrViaLocalProxy, toTraditional, maybeTraditional, finalizeTraditional, simplifiedResidual, stripTerminalPeriod, SentenceSegmenter, extSegmenter, S2T_DIAG, DIAG, diagSnapshot, fetchJson, TRANSLATE_TIMEOUT_MS, STT_TIMEOUT_MS, recommendPath, backendOrder, backendReadyFor, DEFAULTS, PROVIDER_PRESETS, normalizeSettings, sanitizeExport, mergeImport, backendStatus, parseStreamText, listModels, testConnection, parseBatchJson, translateBatch, TWITCH_PUBLIC_CLIENT_ID, TWITCH_SCOPE, TWITCH_LOGIN_STEPS, maskSecret, twitchGqlBlocked, parseTwitchDirectory, parseTwitchUser, parseTwitchHelix, mergeTwitchResults, twitchDeviceBody, twitchDeviceTokenBody, twitchRefreshBody, classifyTwitchError, twitchSearchGuidance, twitchDirectorySearch, twitchSearch, bilibiliSearch, bilibiliResolve, bilibiliStatus, refineStatus, refineBatch, translateSearchTexts, composeDraft, refineState, biliLoginStatus, biliQrGenerate, biliQrPoll, biliLogout, classifyBiliQrPoll, parseBiliSessionUrl, maskBiliSession, commentsFetch, parseInnertubeComments, parseBiliReplyApi, extractYtInitialData, findCommentsContinuation, twitchAuthStatus, twitchDeviceStart, twitchDevicePoll, twitchLogout };
+  module.exports = { PLAMO_ENDPOINT, HYMT_ENDPOINT_SG, HYMT_ENDPOINT_GZ, TEXT_ONLY_NOTE,
+    LOCAL_CATALOG, LOCAL_TEMPLATES, kindOfTranslate, isTextOnlyKind, isLocalEndpoint,
+    keepKeyFor, plamoLang, hyMtLangName, parseGlossaryPairs, hyMtPrompt, buildTranslateBody,
+    translateEngineLabel, fallbackNoteFor, friendlyTranslateError, testTemplateChecks, ocrImage,
+    INDEX_TRANSLATE, isIndexEndpoint, indexPrompt, parseNumberedBatch, translate, translateOpenAI, translateBatchOpenAI, ocrViaLocalProxy, toTraditional, maybeTraditional, finalizeTraditional, simplifiedResidual, stripTerminalPeriod, SentenceSegmenter, extSegmenter, S2T_DIAG, DIAG, diagSnapshot, fetchJson, TRANSLATE_TIMEOUT_MS, STT_TIMEOUT_MS, recommendPath, backendOrder, backendReadyFor, DEFAULTS, PROVIDER_PRESETS, normalizeSettings, sanitizeExport, mergeImport, backendStatus, parseStreamText, listModels, testConnection, parseBatchJson, translateBatch, TWITCH_PUBLIC_CLIENT_ID, TWITCH_SCOPE, TWITCH_LOGIN_STEPS, maskSecret, twitchGqlBlocked, parseTwitchDirectory, parseTwitchUser, parseTwitchHelix, mergeTwitchResults, twitchDeviceBody, twitchDeviceTokenBody, twitchRefreshBody, classifyTwitchError, twitchSearchGuidance, twitchDirectorySearch, twitchSearch, bilibiliSearch, bilibiliResolve, bilibiliStatus, refineStatus, refineBatch, translateSearchTexts, composeDraft, refineState, biliLoginStatus, biliQrGenerate, biliQrPoll, biliLogout, classifyBiliQrPoll, parseBiliSessionUrl, maskBiliSession, commentsFetch, parseInnertubeComments, parseBiliReplyApi, extractYtInitialData, findCommentsContinuation, twitchAuthStatus, twitchDeviceStart, twitchDevicePoll, twitchLogout };
 }
