@@ -4,7 +4,7 @@
 貼上連結或搜尋，播放同時辨識語音、翻譯、字幕疊加顯示；另有對話翻譯、
 語音翻譯、畫面／截圖／文字翻譯四個入口（順序固定：影片→對話→語音→圖文）。
 
-> 狀態（2026-12-22）：六版皆為 prerelease／preview／unsigned／未公證／
+> 狀態（2026-12-24）：六版皆為 prerelease／preview／unsigned／未公證／
 > XPI 未簽章，**非正式版**。功能矩陣見 [docs/FEATURES.md](docs/FEATURES.md)，
 > 已知問題與待實測見 [docs/ISSUES.md](docs/ISSUES.md)。
 > 「已完成」多為建置／沙盒驗證，待真機／真帳號實測者會明示，不等於已確認可用。
@@ -13,15 +13,20 @@
 
 | 版本 | 目錄 | 目前已發佈 | 本版重點 |
 |---|---|---|---|
-| Android App | `apps/android/` | [v1.6.26 prerelease](https://github.com/JovianPulse/AITranslator/releases/tag/android-v1.6.26)（debug 簽章、arm64-v8a 29,980,875 bytes，四 ABI；解除安裝重裝、設定／模型重置） | App 內說明逐頁精簡（待真機確認）；含 v1.6.25 更新檢查 |
-| Windows 本地版 | `apps/windows/` | [v1.6.19 prerelease](https://github.com/JovianPulse/AITranslator/releases/tag/windows-v1.6.19)（ZIP 717,780 bytes） | 更新檢查＋確認下載覆蓋更新保留 `data/`（已實作待真機複測）；含前版四件修復 |
-| 瀏覽器插件 | `apps/extension/` | [v0.7.8](https://github.com/JovianPulse/AITranslator/releases/tag/extension-v0.7.8)（ZIP／XPI 各 150,679 bytes，XPI 未簽章） | 程式內說明文案精簡（待真瀏覽器確認）；含 v0.7.7 疊加不壓四角／聊天捲動／播放設定 |
-| iOS 原型 | `apps/ios/` | [v0.4.7 unsigned](https://github.com/JovianPulse/AITranslator/releases/tag/ios-v0.4.7)（IPA 870,458 bytes，不能裝真 iPhone；無真機、僅 CI） | 程式內說明精簡（逐頁一句白話、邊界各一句），功能不變（待真機確認） |
-| macOS 版 | `apps/macos/` | [v0.1.8 universal 未公證](https://github.com/JovianPulse/AITranslator/releases/tag/macos-v0.1.8)（DMG 1,998,096 bytes；無真機、僅 CI） | 程式內說明精簡（逐頁一句白話、邊界各一句，功能不變；待真機確認） |
-| Muse 空間版 | 原始碼不在 repo | space-2026.12.21.21 | 疊加按鈕移出播放器四角、直播聊天可捲動看歷史、播放設定面板、介面減雜（已修待真機複測） |
+| Android App | `apps/android/` | [v1.6.27 prerelease](https://github.com/JovianPulse/AITranslator/releases/tag/android-v1.6.27)（debug 簽章、四 ABI；解除安裝重裝、設定／模型重置） | PLaMo 3 Translate／Hy-MT3 雲端範本＋本地模型目錄（CI／mock 驗證，真金鑰待實測）；含 v1.6.26 說明精簡、v1.6.25 更新檢查 |
+| Windows 本地版 | `apps/windows/` | [v1.6.19 prerelease](https://github.com/JovianPulse/AITranslator/releases/tag/windows-v1.6.19)（ZIP 717,780 bytes） | 更新檢查＋確認下載覆蓋更新保留 `data/`（待真機複測）；PLaMo／Hy-MT3＋說明精簡（v1.6.20）**待使用者核准處理程式碼、尚未套用、零變更** |
+| 瀏覽器插件 | `apps/extension/` | [v0.7.9 prerelease](https://github.com/JovianPulse/AITranslator/releases/tag/extension-v0.7.9)（ZIP／XPI，XPI 未簽章） | PLaMo／Hy-MT3 範本＋本地目錄（fixture／mock 驗證，真瀏覽器與真金鑰待實測）；含 v0.7.8 說明精簡 |
+| iOS 原型 | `apps/ios/` | [v0.4.8 unsigned prerelease](https://github.com/JovianPulse/AITranslator/releases/tag/ios-v0.4.8)（不能裝真 iPhone；無真機、僅 CI） | PLaMo／Hy-MT3 範本＋本地目錄（CI／mock 驗證，真金鑰待實測）；含 v0.4.7 說明精簡 |
+| macOS 版 | `apps/macos/` | [v0.1.9 universal 未公證 prerelease](https://github.com/JovianPulse/AITranslator/releases/tag/macos-v0.1.9)（無真機、僅 CI） | PLaMo／Hy-MT3 範本＋本地目錄（CI／mock 驗證，真金鑰待實測）；含 v0.1.8 說明精簡 |
+| Muse 空間版 | 原始碼不在 repo | space-2026.12.22.1（說明精簡版） | PLaMo／Hy-MT3 範本＋本地目錄**尚未套用**，待套用新日期版號；既有功能待真機複測 |
 
 repo 已於 2026-12-21 改公開（切換前全歷史敏感資料掃描乾淨），
-GitHub Actions 標準 runner 不限量；Android v1.6.26 說明精簡已發 prerelease（待真機確認）；v1.6.25 更新檢查＋Windows v1.6.19 已實作待真機複測，插件 v0.7.8 說明精簡已發 prerelease（待真瀏覽器確認）；macOS v0.1.8 說明精簡已發 prerelease（待真機確認）；空間維持 space-2026.12.21.21；iOS v0.4.7 說明精簡已發 unsigned prerelease（待真機確認）；前輪四件修復六版已發，已修待真機複測（iOS／macOS 無真機、僅 CI）。
+GitHub Actions 標準 runner 不限量。本輪（2026-12-24）PLaMo 3 Translate／
+Hy-MT3 已交付 Android v1.6.27、插件 v0.7.9、iOS v0.4.8、macOS v0.1.9
+（皆 prerelease、CI 成功、mock 測試，真金鑰實翻待實測，不宣稱真 API 已通）；
+Windows 維持 v1.6.19（v1.6.20 待使用者明確核准處理程式碼、零變更），
+空間版維持 space-2026.12.22.1（本輪功能待套用）。細節見
+[docs/FEATURES.md](docs/FEATURES.md) 與 [docs/ISSUES.md](docs/ISSUES.md)。
 
 ## 功能總覽
 
@@ -34,6 +39,13 @@ GitHub Actions 標準 runner 不限量；Android v1.6.26 說明精簡已發 prer
 - 翻譯引擎：裝置端（ML Kit 等）、本地模型（Ollama 等）、雲端 OpenAI 相容
   端點、Bilibili Index-Translate 免金鑰一鍵範本（非預設，文字送 Bilibili，
   免費額度與可用性不保證）；繁體中文輸出經簡轉繁與台灣用語把關。
+- PLaMo 3 Translate／Hy-MT3（2026-12-24 查證）：②文字翻譯一鍵雲端範本
+  （PLaMo 預設 `plamo-3.0-translate` 品質級、可選試用版至 2027-01-31；
+  Hy-MT3 預設 `hy-mt3-pro`、新加坡節點優先），自填金鑰遮罩保存、不設預設、
+  不改①辨識，純文字翻譯（圖文只翻 OCR 後文字）；本地模型目錄四級
+  （快速／平衡／品質／旗艦）預設推薦品質級，記憶體不足降級、0.8B 只作
+  低階備選。價格／授權／各版狀態與待實測見 docs/FEATURES.md；
+  Windows／空間版尚未套用，真金鑰與本地 GGUF 實跑待實測。
 - 登入：Google／Twitch 自建 Client ID（附逐步引導精靈，配額與身分屬使用者
   本人）、免登入複製貼上發言、Bilibili QR 掃碼登入（passport 非官方文件
   端點，可能因改版／風控失效；session 加密存使用者裝置、只送 bilibili.com、
@@ -431,3 +443,5 @@ tag 以前綴分版（如 `android-v1.5.9`）。
 - 本輪更新檢查＋下載（2026-12-22）：Android v1.6.25 prerelease（debug 簽章、arm64-v8a 29,991,855 bytes，四 ABI，https://github.com/JovianPulse/AITranslator/releases/tag/android-v1.6.25 ）＋Windows v1.6.19 prerelease（ZIP 717,780 bytes，https://github.com/JovianPulse/AITranslator/releases/tag/windows-v1.6.19 ）已實作待真機複測（判定／頻道／下載細節見功能總覽）；其餘四版維持空間 space-2026.12.21.21、插件 v0.7.7、iOS v0.4.7、macOS v0.1.7，未做更新檢查（空間自動最新不需，插件／macOS／iOS 待補提示＋手動安裝）。
 
 - Android v1.6.26 說明精簡（2026-12-22）：逐頁縮短 App 內說明/提示/設定文案（首屏、對話/語音、圖文、自我測試、播放設定、搜尋、聊天/留言、設定②、引擎①/硬體/模型、雲端進階、登入/B站 QR、更新檢查、模型下載、B站播放說明），過長段落縮成一句白話、重複刪除；必要邊界各一句保留（debug 簽章解除安裝、未知來源授權、畫質自動降檔、登入需 Client ID/B站 QR）。功能/入口/四入口順序不變，首屏減雜不回退。中文文案字面量約 36,442→27,317 字（-24%），≥35 字長文案區塊約 11,013→4,974 字（-52%）。待真機逐頁確認，未宣稱真機確認。
+
+- PLaMo／Hy-MT3 本輪（2026-12-24）：Android v1.6.27、插件 v0.7.9、iOS v0.4.8、macOS v0.1.9 已發 prerelease（CI 成功、mock 測試；簽章維持 debug／XPI 未簽章／unsigned／未公證，安裝影響見上表）；Windows v1.6.19 零變更（v1.6.20 待使用者核准）、空間 space-2026.12.22.1 待套用。真金鑰實翻與本地 GGUF 實跑待實測，未宣稱真 API 已通。
