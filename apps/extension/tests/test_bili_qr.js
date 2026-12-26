@@ -6,7 +6,7 @@ const path = require("path");
 const read = (f) => fs.readFileSync(path.join(__dirname, "..", f), "utf8");
 
 const manifest = JSON.parse(read("manifest.json"));
-assert.strictEqual(manifest.version, "0.7.9");
+assert.strictEqual(manifest.version, "0.7.10");
 assert.ok(manifest.host_permissions.includes("https://passport.bilibili.com/*"));
 assert.ok(!manifest.permissions.includes("cookies"), "不申請 cookies 權限");
 assert.ok(manifest.description.includes("passport.bilibili.com"));
@@ -79,7 +79,7 @@ const bg = require("../background.js");
   const st = await bg.biliLoginStatus();
   assert.strictEqual(st.loggedIn, true);
   assert.strictEqual(st.account, "小明");
-  // generate + poll 成功存 session（遮罩回報、不回傳明文）
+  // generate + poll 成功經 nav 複驗才算登入；不存 session（v0.7.10 清死儲存）
   const gen = await bg.biliQrGenerate();
   assert.strictEqual(gen.ok, true);
   assert.strictEqual(gen.expiresIn, 180);
@@ -87,12 +87,15 @@ const bg = require("../background.js");
   assert.strictEqual(poll.state, "done");
   assert.strictEqual(poll.account, "小明");
   assert.ok(!JSON.stringify(poll).includes("abcd1234wxyz"), "回報不可含 session 明文");
-  assert.strictEqual(store.biliSession.sessdata, "abcd1234wxyz");
+  assert.strictEqual(store.biliSession, undefined, "死儲存應已清除");
   // 匯出不含 session
   const exported = JSON.stringify(bg.sanitizeExport(store.settings));
   assert.ok(!exported.includes("abcd1234wxyz"));
   assert.ok(!exported.includes("biliSession"));
-  // 登出清除儲存
+  // 登出複驗：nav 仍登入不宣稱成功；nav 未登入才算登出
+  const outFail = await bg.biliLogout();
+  assert.strictEqual(outFail.ok, false);
+  fetchMode = "nav-logout";
   const out = await bg.biliLogout();
   assert.strictEqual(out.ok, true);
   assert.ok(removed.includes("biliSession"));

@@ -21,7 +21,7 @@ const jsonRes = (obj, status) => ({ ok: !status || status < 300, status: status 
   text: async () => JSON.stringify(obj) });
 
 (async () => {
-  assert.strictEqual(JSON.parse(read("manifest.json")).version, "0.7.9");
+  assert.strictEqual(JSON.parse(read("manifest.json")).version, "0.7.10");
   // 範本：非預設、只改②、價格/授權/資料各一句標查證日、變體齊
   assert.strictEqual(m.DEFAULTS.providerPreset, "openai");
   const pl = m.PROVIDER_PRESETS.plamo, hy = m.PROVIDER_PRESETS.hymt;

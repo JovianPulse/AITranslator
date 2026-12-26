@@ -156,6 +156,8 @@
   }
 
   function commentKey(c) {
+    // v0.7.10 有留言 id 用 id 去重（同作者同文不同則不誤殺）
+    if (c.id) return c.platform + "|id|" + c.id;
     return [c.platform, c.author, c.timeLabel || "", String(c.text || "").slice(0, 120)].join("|");
   }
   function dedupeComments(list, seenKeys) {
@@ -248,7 +250,10 @@
       e.target.textContent = onlyTranslated ? "顯示原文" : "只看譯文";
     });
     panel.querySelector("#ailt-comments-rescan").addEventListener("click", () => {
+      // v0.7.10 重讀重置：清已見/待翻/列表，避免舊狀態殘留假裝最新
       fallbackTriedFor = "";
+      seenKeys.clear(); pending.length = 0;
+      if (listEl) listEl.innerHTML = "";
       scan(true);
     });
     document.addEventListener("fullscreenchange", applyFullscreen);

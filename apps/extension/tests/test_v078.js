@@ -5,7 +5,7 @@ const fs = require("fs");
 const path = require("path");
 const read = (f) => fs.readFileSync(path.join(__dirname, "..", f), "utf8");
 const manifest = JSON.parse(read("manifest.json"));
-assert.strictEqual(manifest.version, "0.7.9");
+assert.strictEqual(manifest.version, "0.7.10");
 assert.ok(manifest.description.length < 120, "manifest description too long");
 assert.ok(manifest.description.includes("不能連 Muse"));
 assert.ok(manifest.description.includes("非官方文件端點"));

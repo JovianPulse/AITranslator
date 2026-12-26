@@ -2127,9 +2127,52 @@ function parseBiliReplyApi(data) {
     pinned: !!r._pinned
   }));
 }
+// B站留言備援（v0.7.10）：先 WBI 簽名直連（credentials include 用瀏覽器
+// 既有登入/buvid cookie，插件不讀 cookie 值、不申請 cookies 權限）；
+// 412/-352 風控明示，再退 Windows 本地版代理；都失敗白話明示不假造。
+async function fetchBilibiliCommentsDirect(url) {
+  const parsed = typeof AiltBilibili !== "undefined" ? AiltBilibili.parseBilibiliUrl(url) : null;
+  if (!parsed || parsed.kind !== "video")
+    return { ok: false, error: "無法從連結辨識 Bilibili 影片。" };
+  let aid = /^BV/.test(parsed.id) ? "" : parsed.id.replace(/^av/, "");
+  if (!aid) {
+    const v = await fetchRawJson(BILI_API + "/x/web-interface/view?bvid=" +
+      encodeURIComponent(parsed.id), { credentials: "include" }, 15000, "Bilibili 影片資訊");
+    aid = v.data && v.data.data && v.data.data.aid;
+    if (!aid) return { ok: false, error: "查不到影片 aid（HTTP " + v.status +
+      "／code " + (v.data && v.data.code) + "），留言備援無法進行。" };
+  }
+  // 官方匿名 buvid：spi 回應由瀏覽器存 cookie，插件不讀值。
+  try { await fetchRawJson(BILI_API + "/x/frontend/finger/spi",
+    { credentials: "include" }, 10000, "Bilibili buvid"); } catch (e) { /* 失敗不擋 */ }
+  const keys = await biliWbiKeys();
+  const qs = AiltBilibili.encWbi(
+    { type: 1, oid: aid, mode: 3, next: 0, ps: 20, plat: 1 },
+    keys.imgKey, keys.subKey);
+  const r = await fetchRawJson(BILI_API + "/x/v2/reply/main?" + qs,
+    { credentials: "include" }, 15000, "Bilibili 留言");
+  const code = r.data && typeof r.data.code === "number" ? r.data.code : null;
+  if (!r.ok || code !== 0) {
+    if (r.status === 412 || code === -412 || code === -352) biliWbiCache = null;
+    return { ok: false, risk: r.status === 412 || code === -412 || code === -352,
+      error: AiltBilibili.classifyBilibiliError(r.status, code, r.data && r.data.message) };
+  }
+  const comments = parseBiliReplyApi(r.data);
+  if (!comments.length)
+    return { ok: false, error: "B站留言介面回傳沒有可解析的留言（可能無留言或評論關閉）。" };
+  return { ok: true, comments, source: "B站留言 WBI 簽名直連（瀏覽器登入狀態）",
+           sortLabel: "熱門（公開評論介面預設；頁面排序以評論區為準）" };
+}
 async function fetchBilibiliComments(s, url) {
+  let directError = "";
+  try {
+    const direct = await fetchBilibiliCommentsDirect(url);
+    if (direct.ok) return direct;
+    directError = direct.error || "";
+  } catch (e) { directError = String(e && e.message || e); }
   if (!s.localUrl)
-    return { ok: false, error: "B站留言備援需 Windows 本地版代理（插件直連公開評論介面會被 WAF 回 412，不繞風控）。下一步：開啟 Windows 本地版並在插件設定填區網位址/token，或捲動頁面到評論區讀 DOM。" };
+    return { ok: false, error: "B站留言直連失敗：" + directError +
+      " 下一步：捲動頁面到評論區讀 DOM，或開啟 Windows 本地版代理再試。" };
   const parsed = typeof AiltBilibili !== "undefined" ? AiltBilibili.parseBilibiliUrl(url) : null;
   let aid = "", bvid = "";
   if (parsed && parsed.kind === "video") {
@@ -2144,13 +2187,13 @@ async function fetchBilibiliComments(s, url) {
       body: JSON.stringify({ platform: "bilibili", url, bvid, aid, sort: "hot" })
     }, 20000, "Bilibili 留言代理");
   } catch (e) {
-    return { ok: false, error: "Windows 本地版留言代理失敗：" + String(e && e.message || e) +
-      "。下一步：確認本地版已開啟且為支援留言代理的版本，或捲動頁面到評論區讀 DOM。" };
+    return { ok: false, error: "B站留言直連失敗（" + directError + "）；Windows 本地版留言代理也失敗：" +
+      String(e && e.message || e) + "。下一步：捲動頁面到評論區讀 DOM，或確認本地版已開啟。" };
   }
   if (d && d.closed) return { ok: true, closed: true, comments: [] };
   const comments = d && Array.isArray(d.comments) ? d.comments : parseBiliReplyApi(d);
   if (!comments.length)
-    return { ok: false, error: "本地版代理回傳沒有可解析的留言（可能無留言、評論關閉或介面改版）。" };
+    return { ok: false, error: "B站留言直連失敗（" + directError + "）；本地版代理回傳也沒有可解析的留言（可能無留言、評論關閉或介面改版）。" };
   return { ok: true, comments, source: "B站公開評論經 Windows 本地版代理",
            sortLabel: "熱門（公開評論介面預設；頁面排序以評論區為準）" };
 }
@@ -2201,38 +2244,50 @@ async function getBiliSession() {
   const got = await api.storage.local.get("biliSession");
   return (got && got.biliSession) || null;
 }
+async function clearLegacyBiliSession() {
+  // v0.7.10 清死儲存：舊版 biliSession 存了無任何請求使用，與瀏覽器
+  // 登入態可不一致；登入一律以瀏覽器 cookie（nav 複驗）為準。
+  try {
+    if (api.storage.local.remove) await api.storage.local.remove("biliSession");
+    else await api.storage.local.set({ biliSession: null });
+  } catch (err) { /* 清除失敗不擋狀態顯示 */ }
+}
+async function biliNavStatus() {
+  const r = await fetchRawJson(BILI_API + "/x/web-interface/nav",
+    { credentials: "include" }, 15000, "Bilibili 登入狀態");
+  return { nav: r.data && r.data.data, status: r.status, ok: r.ok };
+}
 async function biliLoginStatus() {
+  await clearLegacyBiliSession();
   let nav = null, navError = "";
   try {
-    const r = await fetchRawJson(BILI_API + "/x/web-interface/nav",
-      { credentials: "include" }, 15000, "Bilibili 登入狀態");
-    nav = r.data && r.data.data;
+    const r = await biliNavStatus();
+    nav = r.nav;
     if (!r.ok) navError = "HTTP " + r.status;
   } catch (e) { navError = String(e && e.message || e); }
-  const got = await api.storage.local.get(["biliSession", "biliPageLogin"]);
-  const sess = got && got.biliSession;
+  const got = await api.storage.local.get(["biliPageLogin"]);
   const page = got && got.biliPageLogin;
   const pageFresh = page && page.at && (Date.now() - page.at < 10 * 60 * 1000);
   if (nav && nav.isLogin) {
     return { ok: true, loggedIn: true, source: "browser",
-      account: nav.uname || "", mid: nav.mid || "",
-      sessionMasked: maskBiliSession(sess),
+      account: nav.uname || "", mid: nav.mid || "", sessionMasked: "",
       note: "瀏覽器已登入 Bilibili" + (nav.uname ? "（" + nav.uname + "）" : "") +
         "，不需重複掃碼。官方字幕/留言/彈幕以頁面登入狀態為準。" };
   }
-  if (pageFresh && page.loggedIn) {
+  if (pageFresh && page.loggedIn && !navError) {
     return { ok: true, loggedIn: true, source: "page",
-      account: page.name || "", mid: "", sessionMasked: maskBiliSession(sess),
+      account: page.name || "", mid: "", sessionMasked: "",
       note: "Bilibili 頁面顯示已登入" + (page.name ? "（" + page.name + "）" : "") +
         "，不需重複掃碼。" };
   }
-  return { ok: true, loggedIn: false, source: sess ? "stored-session" : "none",
-    account: (sess && sess.account) || "", mid: (sess && sess.dedeUserId) || "",
-    sessionMasked: maskBiliSession(sess),
-    note: sess
-      ? "插件存有先前掃碼 session（" + maskBiliSession(sess) + "），但瀏覽器目前未偵測到登入狀態；可重新掃碼同步，或先開 Bilibili 頁確認。"
-      : "尚未登入 Bilibili。可掃碼登入，或開官方登入頁自行登入；未登入也可匿名觀看/搜尋。" +
-        (navError ? "（狀態偵測失敗：" + navError + "）" : "") };
+  if (navError) {
+    return { ok: true, loggedIn: false, source: "unknown", account: "", mid: "",
+      sessionMasked: "",
+      note: "登入狀態偵測失敗（" + navError + "），無法確認是否已登入；下一步：開 Bilibili 頁確認，或稍後重新整理狀態。" };
+  }
+  return { ok: true, loggedIn: false, source: "none", account: "", mid: "",
+    sessionMasked: "",
+    note: "尚未登入 Bilibili（瀏覽器未登入）。可掃碼登入，或開官方登入頁自行登入；未登入也可匿名觀看/搜尋。" };
 }
 async function biliQrGenerate() {
   const r = await fetchRawJson(
@@ -2257,39 +2312,47 @@ async function biliQrPoll(qrcodeKey) {
   if (cls.state !== "done")
     return { ok: cls.state !== "error", state: cls.state, code: cls.code, note: cls.label,
              error: cls.state === "error" ? cls.label : "" };
-  const d = (r.data && r.data.data) || {};
-  const sess = parseBiliSessionUrl(d.url) || {};
-  const stored = Object.assign({}, sess, {
-    refreshToken: d.refresh_token || "", savedAt: Date.now(), account: "" });
-  // 取帳號顯示（瀏覽器 cookie 已由 poll 回應同步；失敗不擋登入）
-  try {
-    const navR = await fetchRawJson(BILI_API + "/x/web-interface/nav",
-      { credentials: "include" }, 15000, "Bilibili 登入狀態");
-    const nav = navR.data && navR.data.data;
-    if (nav && nav.isLogin) stored.account = nav.uname || "";
-    if (nav && nav.mid && !stored.dedeUserId) stored.dedeUserId = String(nav.mid);
-  } catch (e) { /* 帳號顯示失敗不擋登入 */ }
-  await api.storage.local.set({ biliSession: stored });
-  return { ok: true, state: "done", code: 0, account: stored.account,
-    sessionMasked: maskBiliSession(stored),
-    note: "掃碼登入成功" + (stored.account ? "（" + stored.account + "）" : "") +
-      "。session 只存插件本機（" + maskBiliSession(stored) +
-      "）、不進匯出、只送 bilibili.com；官方字幕/留言/彈幕以登入狀態為準，發言仍需預覽確認。" };
+  // poll 成功不算登入：nav 複驗瀏覽器真的登入才宣稱成功（防假成功）。
+  // 不保存 session（死儲存已清）；登入靠瀏覽器 cookie 同步。
+  await clearLegacyBiliSession();
+  let nav = null;
+  try { nav = (await biliNavStatus()).nav; } catch (e) { nav = null; }
+  if (!nav || !nav.isLogin) {
+    return { ok: false, state: "unverified", code: 0,
+      error: "掃碼已確認，但瀏覽器登入狀態複驗未通過（nav 未顯示登入），不宣稱登入成功。下一步：重新產生 QR 再掃一次，或開官方登入頁自行登入後重新整理狀態。" };
+  }
+  return { ok: true, state: "done", code: 0, account: nav.uname || "",
+    sessionMasked: "",
+    note: "掃碼登入成功" + (nav.uname ? "（" + nav.uname + "）" : "") +
+      "（已複驗瀏覽器登入狀態）。插件不保存 session、不讀 cookie 值；官方字幕/留言/彈幕以登入狀態為準。" };
 }
 async function biliLogout() {
+  // 登出帶 csrf（bili_jct 由瀏覽器 cookie 自動帶，插件不讀值；
+  // csrf 參數取自頁面狀態不可得時送空，官方可能拒絕，複驗為準）。
   let exited = false;
   try {
     const r = await fetchRawJson("https://passport.bilibili.com/login/exit/v2",
       { method: "POST", credentials: "include",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: "" },
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: "biliCSRF=" },
       10000, "Bilibili 登出");
-    exited = r.ok;
+    exited = r.ok && r.data && r.data.code === 0;
   } catch (e) { exited = false; }
   if (api.storage.local.remove) await api.storage.local.remove(["biliSession", "biliPageLogin"]);
   else await api.storage.local.set({ biliSession: null, biliPageLogin: null });
+  // 複驗：nav 仍顯示登入就不宣稱登出成功。
+  let stillLoggedIn = false, verifyError = "";
+  try {
+    const nav = (await biliNavStatus()).nav;
+    stillLoggedIn = !!(nav && nav.isLogin);
+  } catch (e) { verifyError = String(e && e.message || e); }
+  if (stillLoggedIn) {
+    return { ok: false, exited: false,
+      error: "官方登出未生效，瀏覽器仍顯示已登入（登出需 csrf，插件不讀 cookie 值無法代填）。下一步：到 Bilibili 官方頁自行登出，再回來重新整理狀態。" };
+  }
   return { ok: true, exited,
-    note: "已清除插件本機 Bilibili session" +
-      (exited ? "，並已向 Bilibili 送出登出。" : "（官方登出請求未成功，瀏覽器 cookie 可能仍在；如需完全登出請在 Bilibili 官方頁登出）。") };
+    note: "已登出 Bilibili 並清除插件本機登入狀態" +
+      (verifyError ? "（複驗請求失敗：" + verifyError + "，以官方頁顯示為準）。" : "（已複驗未登入）。") };
 }
 
 api.runtime.onMessage.addListener((msg, sender, sendResponse) => {

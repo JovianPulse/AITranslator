@@ -70,6 +70,9 @@ jobs:
       - name: Fixture test_v079
         working-directory: apps/extension
         run: node tests/test_v079.js
+      - name: Fixture test_v0710
+        working-directory: apps/extension
+        run: node tests/test_v0710.js
       - name: Version
         working-directory: apps/extension
         run: |
@@ -106,11 +109,10 @@ jobs:
             愛翻譯（AI 翻譯）瀏覽器插件 v${{ env.VER }}（prerelease）
 
             ## 本版變更
-            - ②文字翻譯新增 PLaMo 3 Translate（正式版預設、試用版至 2027-01-31）與 Hy-MT3（pro 預設、plus/lite、新加坡優先/廣州）一鍵範本：非預設、只改②不改①辨識、金鑰自填遮罩不匯出、套用讀回、失敗退回原引擎/原文、顯示實際引擎。
-            - 官方 prompt 接字幕/聊天/彈幕/留言/搜尋/精修，簡轉繁把關；純文字，圖文只翻 OCR 後文字。
-            - 本地模型目錄四級＋llama.cpp/Ollama 區網範本（需連電腦後端）；連線測試分項含實翻一句。
+            - B站登入修復：清 session 死儲存（登入以瀏覽器狀態為準、不讀 cookie 值）、掃碼後複驗才算登入、失效偵測、登出複驗。
+            - 留言修復：重讀重置、留言 id 去重、B站留言 WBI 簽名直連（風控明示退 DOM／本地代理）、原文先行譯文後補。
 
             安裝：桌機 Edge／Chrome 解壓 ZIP 後開發者模式「載入未封裝」選資料夾；Firefox 桌面以 about:debugging 暫時載入 XPI。
             簽章／影響：XPI 未簽章，Firefox Android 不能直接安裝（需 AMO 簽章），重啟後暫時載入消失。
-            待實測：真瀏覽器直連與真金鑰實翻、本地後端區網連線（fixture 測試含 test_v079，mock 未宣稱真 API 通）。
+            待實測：真瀏覽器掃碼登入、登出、留言直連（fixture 測試含 test_v0710，mock 未宣稱真帳號通）。
             詳細：[功能矩陣](https://github.com/JovianPulse/AITranslator/blob/main/docs/FEATURES.md)・[已知問題與待辦](https://github.com/JovianPulse/AITranslator/blob/main/docs/ISSUES.md)
