@@ -15,16 +15,15 @@
 |---|---|---|---|
 | Android App | `apps/android/` | [v1.6.28 prerelease](https://github.com/JovianPulse/AITranslator/releases/tag/android-v1.6.28)（arm64 APK 29,997,243 bytes，debug 簽章、versionCode 481–484；解除安裝重裝、設定／模型重置） | B站同機「用 B站 App 確認登入」＋備援、session 套用播放器解除 30 秒試看、失效偵測防假成功、留言 WBI 簽名修 -352、hdslb 字幕放行、留言去重原文先行（CI 全過、真連線留言成功；真帳號同機確認／播逾 30 秒／官方字幕待實測） |
 | Windows 本地版 | `apps/windows/` | [v1.6.21 prerelease](https://github.com/JovianPulse/AITranslator/releases/tag/windows-v1.6.21)（ZIP 740,045 bytes，unsigned 一般打包；覆蓋更新保留 `data/`） | 登入驗證四態防假成功、播放器 iframe 邊界明示＋同瀏覽器登入重載引導、留言原文先行譯文後補、去重獨立捲動、風控明示（418 測試、真連線 YouTube 20 則／B站 19 則；真帳號掃碼／登入後字幕／播逾 30 秒待實測） |
-| 瀏覽器插件 | `apps/extension/` | [v0.7.9 prerelease](https://github.com/JovianPulse/AITranslator/releases/tag/extension-v0.7.9)（ZIP／XPI，XPI 未簽章） | **本輪登入／留言修復未完成**（被系統執行風險檢查攔下、零修改、未發新版，等使用者核准）；維持 PLaMo／Hy-MT3 範本＋本地目錄 |
-| iOS 原型 | `apps/ios/` | [v0.4.8 unsigned prerelease](https://github.com/JovianPulse/AITranslator/releases/tag/ios-v0.4.8)（不能裝真 iPhone；無真機、僅 CI） | **本輪登入／留言修復未完成**（被系統執行風險檢查攔下、零修改、未發新版，等使用者核准）；維持 PLaMo／Hy-MT3 範本＋本地目錄 |
+| 瀏覽器插件 | `apps/extension/` | [v0.7.10 prerelease](https://github.com/JovianPulse/AITranslator/releases/tag/extension-v0.7.10)（ZIP／XPI 各 159,863 bytes，XPI 未簽章） | 登入清死儲存＋複驗、留言重讀重置／id 去重／WBI 直連；真瀏覽器待實測 |
+| iOS 原型 | `apps/ios/` | [v0.4.9 unsigned prerelease](https://github.com/JovianPulse/AITranslator/releases/tag/ios-v0.4.9)（IPA 925,887 bytes，不能裝真 iPhone；無真機、僅 CI） | session 寫播放器 cookie、同機 passport 連結、留言新格式／WBI＋buvid；真機待實測 |
 | macOS 版 | `apps/macos/` | [v0.1.10 universal 未公證 prerelease](https://github.com/JovianPulse/AITranslator/releases/tag/macos-v0.1.10)（DMG 2,140,883 bytes，ad-hoc 未公證、右鍵開啟） | session 寫 WKWebView cookie 套用播放器、nav 驗證失效偵測、留言 WBI 簽名＋buvid 修 -352、hdslb 放行、Google iOS 類型用戶端未真機驗證明示（CI 全過、真連線留言成功；Mac 真機待實測） |
 | Muse 空間版 | 原始碼不在 repo | space-2026.12.26.2 | 本輪登入／留言修復已發佈；跨來源嵌入播放器無法代塞 cookie 等邊界見 docs |
 
 repo 已於 2026-12-21 改公開（切換前全歷史敏感資料掃描乾淨），
 GitHub Actions 標準 runner 不限量。本輪（2026-12-26）登入與留言修復：
 空間 space-2026.12.26.2、Android v1.6.28、Windows v1.6.21、macOS v0.1.10
-已發；插件 v0.7.9 與 iOS v0.4.8 本輪修復被系統執行風險檢查攔下、
-零修改未發新版，等使用者核准，不要寫成已同步。細節見
+、插件 v0.7.10、iOS v0.4.9 六版全齊已發。細節見
 [docs/FEATURES.md](docs/FEATURES.md) 與 [docs/ISSUES.md](docs/ISSUES.md)。
 
 ## 功能總覽
@@ -445,4 +444,4 @@ tag 以前綴分版（如 `android-v1.5.9`）。
 
 - PLaMo／Hy-MT3 本輪（2026-12-24）：六版全齊（Android v1.6.27、Windows v1.6.20、插件 v0.7.9、iOS v0.4.8、macOS v0.1.9、空間 space-2026.12.24.1；CI／mock 驗證，簽章維持 debug／preview 未簽章／XPI 未簽章／unsigned／未公證，安裝影響見上表）。真金鑰實翻與本地 GGUF 實跑待實測，未宣稱真 API 已通。
 
-- 登入與留言修復輪（2026-12-26）：空間 space-2026.12.26.2、Android v1.6.28（arm64 APK 29,997,243 bytes，debug 簽章解除安裝重裝）、Windows v1.6.21（ZIP 740,045 bytes，unsigned、覆蓋保留 `data/`）、macOS v0.1.10（DMG 2,140,883 bytes，ad-hoc 未公證右鍵開啟）已發；插件 v0.7.9、iOS v0.4.8 本輪修復未完成（攔下零修改、待核准）。各版修復與待實測見上表及 docs。
+- 登入與留言修復輪（2026-12-26）：空間 space-2026.12.26.2、Android v1.6.28（arm64 APK 29,997,243 bytes，debug 簽章解除安裝重裝）、Windows v1.6.21（ZIP 740,045 bytes，unsigned、覆蓋保留 `data/`）、macOS v0.1.10（DMG 2,140,883 bytes，ad-hoc 未公證右鍵開啟）、插件 v0.7.10（ZIP／XPI 各 159,863 bytes，XPI 未簽章）、iOS v0.4.9（IPA 925,887 bytes unsigned）已發，六版登入留言修復全齊。各版修復與待實測見上表及 docs。
