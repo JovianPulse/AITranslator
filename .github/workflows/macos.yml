@@ -121,12 +121,12 @@ jobs:
             愛翻譯（AI 翻譯）macOS ${{ github.ref_name }}（prerelease，ad-hoc 簽章、未公證）
 
             ## 本版變更
-            - ②文字翻譯新增 PLaMo 3 Translate（正式/試用至 2027-01-31）與 Hy-MT3（pro/plus/lite、新加坡優先/廣州）一鍵範本：金鑰自填存 Keychain 遮罩、連線測試分項、失敗退回原引擎、停用還原，非預設、不改 ①辨識。
-            - 官方 prompt 格式（chat_template_kwargs／本地 [plamo-translate] system／Hy-MT3 官方中文 prompt），接字幕/聊天/留言/搜尋/發言草稿與雙軌精修；純文字模型圖文只翻 OCR 文字。
-            - 本地模型目錄卡四級（快速/平衡/品質推薦/旗艦，大小/授權/官方來源/推估 RAM），llama.cpp/Ollama localhost 範本＋ollama pull 引導（確認才下載、不打包權重，Hy-MT3 Ollama 未實機驗證）。
-            - 價格/授權/資料送出各一句（2026-12-24 查證）；說明精簡不回退。
+            - B站 QR 登入 session 寫入播放器 WKWebView cookie（只限 .bilibili.com），官方播放器呈登入狀態解除未登入 30 秒試看；登出／失效清除，登入狀態一眼可見。
+            - nav 驗證防假成功：明確失效清 session 引導重登，網路未知明示待再驗不誤判。
+            - B站留言修復：WBI 簽名＋官方匿名 buvid 修 -352 讀不到、-352 刷新重試一次、空頁／需登入／關閉白話明示、原文先顯示譯文後補；已登入用你的帳號讀取。
+            - 官方字幕檔 hdslb 網域放行（session 不送 hdslb）；Google 登入（iOS 類型用戶端）macOS 未真機驗證明示，失敗有免登入複製貼上備援。
 
             安裝：下載 DMG 後把「愛翻譯」拖進 Applications；首次開啟被 Gatekeeper 攔下時在 Finder 對 App 按右鍵→「打開」。
-            簽章／影響：ad-hoc 簽章、未經 Apple 公證（universal）；更新後螢幕錄製／麥克風等權限可能需重新授權。
-            待實測：Mac 真機、真金鑰連線與本地 GGUF 均未實測（僅 CI 建置＋單元測試）。
+            簽章／影響：ad-hoc 簽章、未經 Apple 公證（universal，macOS 13+）；更新後螢幕錄製／麥克風等權限可能需重新授權。
+            待實測：Mac 真機 QR 掃碼、登入後播放與 Google 登入均未實測（僅 CI 建置＋單元測試＋公開留言真連線驗證）。
             詳細：[功能矩陣](https://github.com/JovianPulse/AITranslator/blob/main/docs/FEATURES.md)・[已知問題與待辦](https://github.com/JovianPulse/AITranslator/blob/main/docs/ISSUES.md)

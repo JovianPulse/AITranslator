@@ -228,6 +228,10 @@ public final class BilibiliService {
 
     public func subtitleCues(url: String)
         async throws -> [BilibiliCore.SubtitleCue] {
+        guard BilibiliCore.subtitleFileAllowedHost(url) else {
+            throw TranslationError.network(
+                "官方字幕檔網域不符，已擋下不下載。")
+        }
         let root = try await getJSON(
             url, referer: "https://www.bilibili.com/")
         let cues = BilibiliCore.parseSubtitleBody(root)

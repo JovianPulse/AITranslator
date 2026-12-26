@@ -1,7 +1,11 @@
 import Foundation
 import Combine
 
-// 愛翻譯 macOS v0.1.6 — 影片留言讀取＋翻譯（YouTube／Bilibili）。
+// 愛翻譯 macOS v0.1.10 — B站留言 WBI 簽名＋官方匿名
+// buvid 修 -352（未簽名回 -352、簽名＋buvid code 0，
+// 2026-12-26 真連線驗證，鏡像 Android v1.6.28）、
+// -352 刷新金鑰重試一次、空頁／需登入白話明示。
+// v0.1.6 起影片留言讀取＋翻譯（YouTube／Bilibili）。
 // 與 iOS 版共享邏輯鏡像同步：本檔為純 Foundation 核心＋連線＋
 // ViewModel，iOS 同名檔應保持相同解析／判定邏輯；差異只在介面
 // （macOS 右欄分頁、iOS 影片頁下方區塊）與翻面形態。
@@ -439,6 +443,47 @@ public enum CommentsCore {
         "https://api.bilibili.com/x/v2/reply/reply"
             + "?type=1&oid=\(aid)&root=\(root)&ps=20&pn=\(page)"
     }
+    // WBI 簽名參數（v0.1.10）：留言介面未簽名回 -352。
+    public static func biliCommentsParams(
+        aid: Int64, sort: CommentSort, next: Int,
+        offset: String?) -> [(String, String)] {
+        var params: [(String, String)] = [
+            ("type", "1"), ("oid", String(aid)),
+            ("mode", sort == .hot ? "3" : "2"),
+            ("next", String(next)), ("ps", "20"), ("plat", "1"),
+        ]
+        if let offset, !offset.isEmpty {
+            params.append(("pagination_str",
+                           "{\"offset\":\"\(offset)\"}"))
+        }
+        return params
+    }
+    public static func biliRepliesParams(
+        aid: Int64, root: Int64, page: Int)
+        -> [(String, String)] {
+        [("type", "1"), ("oid", String(aid)),
+         ("root", String(root)), ("ps", "20"),
+         ("pn", String(page))]
+    }
+    // 空頁（非關閉）白話原因，避免留言區空白無說明。
+    public static func emptyReason(platform: String,
+                                   totalCount: Int64) -> String {
+        if totalCount > 0 {
+            return "\(platform) 顯示有 \(totalCount) 則留言，"
+                + "但這次未回傳內容（可能需登入或暫時限制）。"
+                + "下一步：重新載入，或到官方頁面確認；"
+                + "B站可先 QR 掃碼登入再讀。"
+        }
+        return "\(platform) 這次沒有回傳留言（可能已關閉、"
+            + "僅限會員，或暫時限制）。下一步：重新載入，"
+            + "或到官方頁面確認。"
+    }
+    // 留言去重（跨頁／置頂重複只留第一次，原順序）。
+    public static func dedupeComments(
+        _ list: [VideoComment],
+        seen: inout Set<String>) -> [VideoComment] {
+        list.filter { seen.insert($0.id).inserted }
+    }
 
     static func parseBiliItem(_ d: [String: Any],
                               pinned: Bool = false) -> VideoComment? {
@@ -559,6 +604,7 @@ public final class CommentsService {
     public static let shared = CommentsService()
     private let session: URLSession
     private var lastBiliAt: Date?
+    private var mixinCache: (key: String, at: Date)?
     private static let ua =
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) "
         + "AppleWebKit/605.1.15 (KHTML, like Gecko) "
@@ -647,23 +693,52 @@ public final class CommentsService {
     public func bilibiliComments(aid: Int64, sort: CommentSort,
                                  next: Int, offset: String?)
         async throws -> CommentPage {
-        let url = CommentsCore.biliCommentsURL(
-            aid: aid, sort: sort, next: next, offset: offset)
-        let root = try await biliJSON(url, aid: aid)
+        let root = try await biliSignedJSON(
+            base: "https://api.bilibili.com/x/v2/reply/main",
+            params: CommentsCore.biliCommentsParams(
+                aid: aid, sort: sort, next: next, offset: offset),
+            aid: aid)
         return CommentsCore.parseBilibiliComments(root)
     }
     public func bilibiliReplies(aid: Int64, root: Int64,
                                 page: Int)
         async throws -> (comments: [VideoComment],
                          exhausted: Bool) {
-        let url = CommentsCore.biliRepliesURL(
-            aid: aid, root: root, page: page)
-        let json = try await biliJSON(url, aid: aid)
+        let json = try await biliSignedJSON(
+            base: "https://api.bilibili.com/x/v2/reply/reply",
+            params: CommentsCore.biliRepliesParams(
+                aid: aid, root: root, page: page),
+            aid: aid)
         return CommentsCore.parseBilibiliReplies(json)
     }
 
-    private func biliJSON(_ urlString: String, aid: Int64)
+    // 留言 WBI 簽名 GET（v0.1.10）：未簽名回 -352；回 -352
+    // 時刷新金鑰＋buvid 重簽一次，仍失敗白話明示不假造。
+    // 已登入帶 session（只送 bilibili.com）登入讀取。
+    private func biliSignedJSON(base: String,
+                                params: [(String, String)],
+                                aid: Int64)
         async throws -> [String: Any]? {
+        await ensureBuvid()
+        var root = try await biliSignedOnce(
+            base: base, params: params, aid: aid)
+        if (root?["code"] as? NSNumber)?.intValue == -352 {
+            mixinCache = nil
+            await ensureBuvid(force: true)
+            root = try await biliSignedOnce(
+                base: base, params: params, aid: aid)
+        }
+        return try checkBiliRoot(root, aid: aid)
+    }
+
+    private func biliSignedOnce(base: String,
+                                params: [(String, String)],
+                                aid: Int64)
+        async throws -> [String: Any]? {
+        let mixin = try await wbiMixin()
+        let url = BilibiliCore.signedURL(
+            base: base, params: params, mixin: mixin,
+            wts: Int64(Date().timeIntervalSince1970))
         // 限流至少 1.2 秒，避免觸發風控（與 BilibiliService 同）
         if let last = lastBiliAt {
             let wait = 1.2 - Date().timeIntervalSince(last)
@@ -674,23 +749,43 @@ public final class CommentsService {
         }
         lastBiliAt = Date()
         let (code, text) = try await get(
-            urlString,
+            url,
             referer: "https://www.bilibili.com/video/av\(aid)")
-        let root = LiveChatCore.parseJSON(Data(text.utf8))
-        let apiCode = (root?["code"] as? NSNumber)?.intValue
-        let message = (root?["message"] as? String) ?? ""
-        if code == 412 || apiCode == -352 || apiCode == -412 {
+        if code == 412 {
             throw TranslationError.network(
-                "Bilibili 風控擋下留言請求（HTTP \(code)"
-                + (apiCode.map { "／code \($0)" } ?? "")
-                + "），不繞風控；稍等再重新載入。")
+                "Bilibili 風控擋下留言請求（HTTP 412），"
+                + "不繞風控；稍等再重新載入，或到官方頁面看留言。"
+                + "播放與字幕不受影響。")
         }
         if code != 200 {
             throw TranslationError.network(
                 BilibiliCore.classifyError(
-                    httpCode: code, apiCode: apiCode,
-                    message: message)
-                )
+                    httpCode: code, apiCode: nil, message: ""))
+        }
+        return LiveChatCore.parseJSON(Data(text.utf8))
+    }
+
+    private func checkBiliRoot(_ root: [String: Any]?,
+                               aid: Int64)
+        throws -> [String: Any]? {
+        let apiCode = (root?["code"] as? NSNumber)?.intValue
+        let message = (root?["message"] as? String) ?? ""
+        if apiCode == -352 || apiCode == -412 {
+            throw TranslationError.network(
+                "Bilibili 留言驗證未通過（code \(apiCode ?? -352)）："
+                + "已自動更新簽名重試仍失敗，可能是暫時風控。"
+                + "下一步：稍後重新載入，或到官方頁面看留言；"
+                + "播放與字幕不受影響。")
+        }
+        if apiCode == -101 {
+            throw TranslationError.network(
+                BiliSessionStore.isLoggedIn
+                ? "Bilibili 登入可能已失效，留言需重新登入"
+                    + "（code -101）。下一步：到設定重新 QR "
+                    + "掃碼登入後再讀留言。"
+                : "Bilibili 回應需登入才能看這支影片的留言"
+                    + "（code -101）。下一步：到設定 QR 掃碼"
+                    + "登入後再讀，或到官方頁面看留言。")
         }
         if let apiCode, apiCode != 0 {
             // 12002 等留言區關閉類代碼：如實明示不假造
@@ -704,10 +799,53 @@ public final class CommentsService {
             }
             throw TranslationError.network(
                 BilibiliCore.classifyError(
-                    httpCode: code, apiCode: apiCode,
+                    httpCode: 200, apiCode: apiCode,
                     message: message))
         }
         return root
+    }
+
+    private func wbiMixin() async throws -> String {
+        if let cached = mixinCache,
+           Date().timeIntervalSince(cached.at) < 1800 {
+            return cached.key
+        }
+        let (_, text) = try await get(
+            "https://api.bilibili.com/x/web-interface/nav",
+            referer: "https://www.bilibili.com/")
+        let root = LiveChatCore.parseJSON(Data(text.utf8))
+        let wbi = (root?["data"] as? [String: Any])?["wbi_img"]
+            as? [String: Any]
+        let mixin = BilibiliCore.mixinKey(
+            imgKey: BilibiliCore.wbiKey(
+                fromURL: (wbi?["img_url"] as? String) ?? ""),
+            subKey: BilibiliCore.wbiKey(
+                fromURL: (wbi?["sub_url"] as? String) ?? ""))
+        if mixin.isEmpty {
+            throw TranslationError.network(
+                "取得 Bilibili 留言簽名金鑰失敗，稍後重新載入；"
+                + "播放與字幕不受影響。")
+        }
+        mixinCache = (mixin, Date())
+        return mixin
+    }
+
+    // 官方匿名 buvid（finger/spi，一次保存重用；失敗不擋
+    // 留言）。非登入憑證，只送 bilibili.com。
+    private func ensureBuvid(force: Bool = false) async {
+        let defaults = UserDefaults.standard
+        if !force,
+           !(defaults.string(forKey: "biliBuvid3") ?? "").isEmpty {
+            return
+        }
+        guard let (_, text) = try? await get(
+            "https://api.bilibili.com/x/frontend/finger/spi",
+            referer: "https://www.bilibili.com/"),
+              let buvid = BilibiliCore.parseBuvid(
+                LiveChatCore.parseJSON(Data(text.utf8)))
+        else { return }
+        defaults.set(buvid.b3, forKey: "biliBuvid3")
+        defaults.set(buvid.b4, forKey: "biliBuvid4")
     }
 
     private func get(_ urlString: String, referer: String?)
@@ -722,9 +860,24 @@ public final class CommentsService {
         if let referer {
             req.setValue(referer, forHTTPHeaderField: "Referer")
         }
-        // Bilibili 留言：QR 登入 session 只送 bilibili.com
-        if let cookie = BiliSessionStore.cookieHeader(for: url) {
-            req.setValue(cookie, forHTTPHeaderField: "Cookie")
+        // Bilibili 留言：匿名 buvid＋QR 登入 session 只送
+        // bilibili.com（已登入登入讀取）；其他網域不送。
+        if BiliQRCore.isBilibiliHost(url) {
+            var parts: [String] = []
+            let buvid = BilibiliCore.buvidCookieHeader(
+                b3: UserDefaults.standard.string(
+                    forKey: "biliBuvid3") ?? "",
+                b4: UserDefaults.standard.string(
+                    forKey: "biliBuvid4") ?? "")
+            if !buvid.isEmpty { parts.append(buvid) }
+            if let cookie = BiliSessionStore.cookieHeader(
+                for: url) {
+                parts.append(cookie)
+            }
+            if !parts.isEmpty {
+                req.setValue(parts.joined(separator: "; "),
+                             forHTTPHeaderField: "Cookie")
+            }
         }
         do {
             let (data, response) = try await session.data(for: req)
@@ -769,6 +922,8 @@ public final class CommentsViewModel: ObservableObject {
     @Published public var replyLoading: Set<String> = []
     @Published public var hasMore = false
     @Published public var totalText = ""
+    // 原文先顯示、譯文後補：翻譯中明示，不留空白。
+    @Published public var translating = false
 
     private let settings: SettingsStore
     private var platform: CommentsPlatform = .none
@@ -985,7 +1140,9 @@ public final class CommentsViewModel: ObservableObject {
             if comments.isEmpty {
                 statusText = page.disabled
                     ? "沒有留言或留言區已關閉。"
-                    : "目前沒有留言。"
+                    : CommentsCore.emptyReason(
+                        platform: "Bilibili",
+                        totalCount: page.biliAllCount)
             } else {
                 updateStatusAfterLoad()
             }
@@ -999,16 +1156,16 @@ public final class CommentsViewModel: ObservableObject {
 
     private func dedupe(_ list: [VideoComment],
                         append: Bool) -> [VideoComment] {
-        let existing = append
+        var seen = append
             ? Set(comments.map { $0.id }) : Set<String>()
-        var seen = existing
-        return list.filter { seen.insert($0.id).inserted }
+        return CommentsCore.dedupeComments(list, seen: &seen)
     }
 
     private func updateStatusAfterLoad() {
         if comments.isEmpty {
-            statusText = "目前沒有留言（或留言需登入才顯示，"
-                + "App 不登入）；播放與字幕不受影響。"
+            statusText = CommentsCore.emptyReason(
+                platform: "留言", totalCount: 0)
+                + "播放與字幕不受影響。"
             return
         }
         var note = "已載入 \(comments.count) 則留言"
@@ -1129,6 +1286,8 @@ public final class CommentsViewModel: ObservableObject {
     // 無後端只做簡轉繁並在狀態明示（見 updateStatusAfterLoad）。
     private func translateComments(_ list: [VideoComment],
                                    gen g: Int) async {
+        translating = true
+        defer { if g == gen { translating = false } }
         var all: [VideoComment] = []
         for c in list {
             all.append(c)

@@ -1,7 +1,11 @@
 import Foundation
 import Combine
+import WebKit
 
-// 愛翻譯 macOS v0.1.6 — Bilibili QR 掃碼登入。
+// 愛翻譯 macOS v0.1.10 — Bilibili QR 掃碼登入＋session
+// 套用播放器（WKWebView cookie，只限 .bilibili.com）＋
+// nav 驗證防假成功／失效偵測（鏡像 Android v1.6.28）。
+// v0.1.6 起 QR 掃碼登入。
 // 與 iOS 共享邏輯鏡像同步：狀態機／poll 代碼判定／session
 // 解析與儲存為共用邏輯；差異在 QR 顯示形態（mac 顯示 QR
 // 用手機 B站 App 掃；iOS 同機掃碼路徑由 iOS 版說明）。
@@ -22,6 +26,10 @@ public enum BiliQRState: Equatable {
     case scannedWaitingConfirm(secondsLeft: Int)
     case expired
     case success(accountLabel: String)
+    // 已取得憑證但 nav 驗證因網路/風控未完成：不宣稱驗證
+    // 通過，稍後自動再驗（防假成功）。
+    case successUnverified(accountLabel: String)
+    case sessionExpired(accountLabel: String)
     case failed(String)
     case cancelled
 
@@ -42,7 +50,17 @@ public enum BiliQRState: Equatable {
             return "QR 碼已過期（180 秒）。下一步：按"
                 + "「重新產生 QR 碼」再掃一次。"
         case .success(let label):
-            return "Bilibili 已登入（\(label)）。"
+            return "Bilibili 已登入（\(label)）：播放器已套用"
+                + "登入狀態，官方字幕／留言用你的帳號權限。"
+        case .successUnverified(let label):
+            return "已取得 Bilibili 登入憑證（\(label)），帳號"
+                + "驗證暫未完成（網路或風控），稍後自動再驗；"
+                + "播放器已套用登入狀態。"
+        case .sessionExpired(let label):
+            return "Bilibili 登入已失效"
+                + (label.isEmpty ? "" : "（帳號 \(label)）")
+                + "，需重新登入：按「QR 掃碼登入」再掃一次；"
+                + "未登入播 B站影片可能只試看 30 秒。"
         case .failed(let why):
             return "Bilibili 登入失敗：\(why)"
         case .cancelled:
@@ -108,15 +126,11 @@ public enum BiliQRCore {
         public var isUsable: Bool {
             !(fields["SESSDATA"] ?? "").isEmpty
         }
-        // 只送 bilibili.com 的 Cookie 標頭（呼叫端須驗網域）
+        // 只送 bilibili.com 的 Cookie 標頭（呼叫端須驗網域）；
+        // 值含分號／空白／換行者略過，防 cookie 注入。
         public var cookieHeader: String {
-            ["SESSDATA", "bili_jct", "DedeUserID",
-             "DedeUserID__ckMd5", "sid"]
-                .compactMap { key in
-                    guard let v = fields[key], !v.isEmpty
-                    else { return nil }
-                    return "\(key)=\(v)"
-                }
+            BiliQRCore.webViewCookies(self)
+                .map { "\($0.name)=\($0.value)" }
                 .joined(separator: "; ")
         }
         public var maskedAccountLabel: String {
@@ -149,6 +163,72 @@ public enum BiliQRCore {
         return host == "bilibili.com"
             || host.hasSuffix(".bilibili.com")
     }
+
+    // ---------- v0.1.10 nav 驗證／失效判定 ----------
+    public enum NavState: Equatable {
+        case loggedIn   // code 0 且 isLogin
+        case expired    // 明確未登入（-101 或 isLogin=false）
+        case unknown    // 網路／風控等，不能判失效、不誤殺
+    }
+    public static func navState(_ root: [String: Any]?)
+        -> NavState {
+        guard let root,
+              let code = (root["code"] as? NSNumber)?.intValue
+        else { return .unknown }
+        let data = root["data"] as? [String: Any]
+        if code == 0, (data?["isLogin"] as? Bool) == true {
+            return .loggedIn
+        }
+        if code == -101 { return .expired }
+        if code == 0, let data,
+           (data["isLogin"] as? Bool) == false {
+            return .expired
+        }
+        return .unknown
+    }
+    public static func navUname(_ root: [String: Any]?)
+        -> String {
+        guard navState(root) == .loggedIn,
+              let uname = (root?["data"] as? [String: Any])?["uname"]
+                as? String else { return "" }
+        return uname
+    }
+    // 登入狀態一行文案（未登入／已登入／已失效），無假成功。
+    public static func statusLine(loggedIn: Bool,
+                                  expired: Bool,
+                                  uname: String) -> String {
+        if loggedIn {
+            return "Bilibili 已登入"
+                + (uname.isEmpty ? "" : "（帳號 \(uname)）")
+                + "：播放器／官方字幕／留言用你的帳號權限。"
+        }
+        if expired {
+            return "Bilibili 登入已失效"
+                + (uname.isEmpty ? "" : "（帳號 \(uname)）")
+                + "，需重新 QR 掃碼登入；未登入播 B站影片"
+                + "可能只試看 30 秒。"
+        }
+        return "Bilibili 未登入：QR 掃碼登入後播放器解除試看"
+            + "限制、可用官方字幕；不登入也能看公開留言。"
+    }
+
+    public static let sessionCookieNames = [
+        "SESSDATA", "bili_jct", "DedeUserID",
+        "DedeUserID__ckMd5", "sid",
+    ]
+    // session → WKWebView cookie（只限 .bilibili.com 由
+    // BiliWebCookieStore 設定網域）；只輸出已知欄位，
+    // uname 等非 cookie 欄位不外送。
+    public static func webViewCookies(_ session: Session)
+        -> [(name: String, value: String)] {
+        sessionCookieNames.compactMap { name in
+            guard let v = session.fields[name], !v.isEmpty,
+                  !v.contains(";"), !v.contains(" "),
+                  !v.contains("\n"), !v.contains("\r")
+            else { return nil }
+            return (name: name, value: v)
+        }
+    }
 }
 
 // session 儲存：只存 Keychain、不匯出、登出清除。
@@ -180,6 +260,30 @@ public enum BiliSessionStore {
     public static func clear() {
         KeychainStore.save("", account: account)
     }
+    // 失效標記＋上次帳號名（非憑證，只供狀態文案；登出清除）
+    private static let expiredKey = "biliSessionExpired"
+    private static let lastUnameKey = "biliUnameLast"
+    public static var sessionExpired: Bool {
+        UserDefaults.standard.bool(forKey: expiredKey)
+    }
+    public static var lastUname: String {
+        UserDefaults.standard.string(forKey: lastUnameKey) ?? ""
+    }
+    public static func markExpired(uname: String) {
+        UserDefaults.standard.set(true, forKey: expiredKey)
+        if !uname.isEmpty {
+            UserDefaults.standard.set(uname, forKey: lastUnameKey)
+        }
+    }
+    public static func saveLastUname(_ uname: String) {
+        if !uname.isEmpty {
+            UserDefaults.standard.set(uname, forKey: lastUnameKey)
+        }
+    }
+    public static func clearExpiredMark() {
+        UserDefaults.standard.removeObject(forKey: expiredKey)
+        UserDefaults.standard.removeObject(forKey: lastUnameKey)
+    }
     public static var isLoggedIn: Bool { load() != nil }
     // 供 bilibili.com 請求附 Cookie；非 bilibili 網域回 nil
     public static func cookieHeader(for url: URL) -> String? {
@@ -190,11 +294,63 @@ public enum BiliSessionStore {
     }
 }
 
+// session 套用到播放器 WKWebView（v0.1.10）：寫入預設
+// WKWebsiteDataStore 的 httpCookieStore，只限
+// .bilibili.com、Secure、Path=/，官方嵌入／官方頁播放器
+// 呈登入狀態解除未登入 30 秒試看。登出／失效清除。
+// 變更後發通知，播放器重載套用新狀態。
+public enum BiliWebCookieStore {
+    public static let changedNotification =
+        Notification.Name("biliSessionChanged")
+
+    @MainActor
+    public static func applyCurrent() async {
+        guard let session = BiliSessionStore.load() else {
+            await clear()
+            return
+        }
+        let store = WKWebsiteDataStore.default().httpCookieStore
+        for cookie in BiliQRCore.webViewCookies(session) {
+            let props: [HTTPCookiePropertyKey: Any] = [
+                .name: cookie.name,
+                .value: cookie.value,
+                .domain: ".bilibili.com",
+                .path: "/",
+                .secure: "TRUE",
+                .expires: Date().addingTimeInterval(
+                    180 * 24 * 3600),
+            ]
+            if let httpCookie = HTTPCookie(properties: props) {
+                await store.setCookie(httpCookie)
+            }
+        }
+        NotificationCenter.default.post(
+            name: changedNotification, object: nil)
+    }
+
+    @MainActor
+    public static func clear() async {
+        let store = WKWebsiteDataStore.default().httpCookieStore
+        let cookies = await store.allCookies()
+        for cookie in cookies
+        where BiliQRCore.sessionCookieNames.contains(cookie.name)
+            && (cookie.domain == "bilibili.com"
+                || cookie.domain.hasSuffix(".bilibili.com")) {
+            await store.deleteCookie(cookie)
+        }
+        NotificationCenter.default.post(
+            name: changedNotification, object: nil)
+    }
+}
+
 @MainActor
 public final class BiliQRLogin: ObservableObject {
     @Published public var state: BiliQRState = .idle
     @Published public var qrURL: String = ""
     @Published public var accountName: String = ""
+    @Published public var sessionExpired: Bool =
+        BiliSessionStore.sessionExpired
+    private var lastVerifiedAt: Date?
 
     private let session: URLSession
     private var task: Task<Void, Never>?
@@ -222,9 +378,24 @@ public final class BiliQRLogin: ObservableObject {
     }
 
     public func refreshAccountState() {
+        sessionExpired = BiliSessionStore.sessionExpired
         if isLoggedIn {
-            state = .success(accountLabel: accountLabel)
-            Task { await fetchAccountName() }
+            if accountName.isEmpty {
+                accountName = BiliSessionStore.lastUname
+            }
+            if !state.isBusy {
+                state = .success(accountLabel: accountLabel)
+            }
+            Task {
+                await BiliWebCookieStore.applyCurrent()
+                await verifySession(force: false)
+            }
+        } else if sessionExpired {
+            if !state.isBusy {
+                state = .sessionExpired(
+                    accountLabel: BiliSessionStore.lastUname)
+            }
+            Task { await BiliWebCookieStore.clear() }
         } else if !state.isBusy {
             state = .idle
         }
@@ -250,8 +421,11 @@ public final class BiliQRLogin: ObservableObject {
     public func logout() {
         cancel()
         BiliSessionStore.clear()
+        BiliSessionStore.clearExpiredMark()
+        sessionExpired = false
         accountName = ""
         state = .idle
+        Task { await BiliWebCookieStore.clear() }
     }
 
     private func runFlow() async {
@@ -304,12 +478,23 @@ public final class BiliQRLogin: ObservableObject {
                         return
                     }
                     qrURL = ""
-                    state = .success(
-                        accountLabel: sess.maskedAccountLabel)
-                    await fetchAccountName()
-                    if !accountName.isEmpty {
+                    BiliSessionStore.clearExpiredMark()
+                    sessionExpired = false
+                    await BiliWebCookieStore.applyCurrent()
+                    // 防假成功：nav 驗證帳號；明確失效不宣稱
+                    // 成功，網路未知保留憑證並明示待再驗。
+                    let nav = await verifySession(force: true)
+                    if nav == .expired {
+                        state = .failed(
+                            "掃碼完成但帳號驗證未通過（登入未"
+                            + "生效）。下一步：重新產生 QR "
+                            + "再確認。")
+                    } else if nav == .unknown {
+                        state = .successUnverified(
+                            accountLabel: sess.maskedAccountLabel)
+                    } else {
                         state = .success(
-                            accountLabel: accountName)
+                            accountLabel: accountLabel)
                     }
                     return
                 }
@@ -367,31 +552,57 @@ public final class BiliQRLogin: ObservableObject {
         return (outcome, sess)
     }
 
-    // 帳號顯示：nav 只送 bilibili.com、帶 Keychain session
-    private func fetchAccountName() async {
+    // 帳號驗證（nav，只送 bilibili.com、帶 Keychain
+    // session）：明確失效才清 session＋播放器 cookie 並
+    // 引導重登；網路／風控未知不誤判失效。5 分鐘內不重複
+    // 驗（force 除外）。
+    @discardableResult
+    public func verifySession(force: Bool) async
+        -> BiliQRCore.NavState {
+        guard isLoggedIn else {
+            return sessionExpired ? .expired : .unknown
+        }
+        if !force, let last = lastVerifiedAt,
+           Date().timeIntervalSince(last) < 300 {
+            return .loggedIn
+        }
         guard let url = URL(string:
             "https://api.bilibili.com/x/web-interface/nav"),
               let cookie = BiliSessionStore.cookieHeader(
-                for: url) else { return }
+                for: url) else { return .unknown }
         var req = URLRequest(url: url)
         req.setValue(Self.ua, forHTTPHeaderField: "User-Agent")
         req.setValue(cookie, forHTTPHeaderField: "Cookie")
         guard let (data, response) = try? await session
             .data(for: req),
               (response as? HTTPURLResponse)?.statusCode == 200,
-              let json = LiveChatCore.parseJSON(data),
-              let d = json["data"] as? [String: Any],
-              (d["isLogin"] as? Bool) == true,
-              let uname = d["uname"] as? String,
-              !uname.isEmpty else {
-            // session 可能已過期：引導重登、不假裝有效
-            if isLoggedIn {
-                state = .failed(
-                    "登入可能已過期，請重新 QR 掃碼登入。")
+              let json = LiveChatCore.parseJSON(data)
+        else { return .unknown }
+        switch BiliQRCore.navState(json) {
+        case .loggedIn:
+            lastVerifiedAt = Date()
+            let uname = BiliQRCore.navUname(json)
+            if !uname.isEmpty { accountName = uname }
+            BiliSessionStore.clearExpiredMark()
+            BiliSessionStore.saveLastUname(accountName)
+            sessionExpired = false
+            if !state.isBusy {
+                state = .success(accountLabel: accountLabel)
             }
-            return
+            return .loggedIn
+        case .expired:
+            let label = accountName.isEmpty
+                ? BiliSessionStore.lastUname : accountName
+            BiliSessionStore.clear()
+            BiliSessionStore.markExpired(uname: label)
+            sessionExpired = true
+            accountName = ""
+            state = .sessionExpired(accountLabel: label)
+            await BiliWebCookieStore.clear()
+            return .expired
+        case .unknown:
+            return .unknown
         }
-        accountName = uname
     }
 
     private func getJSON(_ urlString: String)

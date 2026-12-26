@@ -640,7 +640,7 @@ public enum ChatAuthCore {
     // 回呼（無 secret）；桌面類型＋loopback 是 Windows／Android 版
     // 的路，填到本版會登入失敗。macOS 不是選「桌面應用程式」。
     public static var googleClientTypeNote: String {
-        "Google 用戶端選「iOS」類型、Bundle ID 填 \(bundleId)；不要選「桌面應用程式」。"
+        "Google 用戶端選「iOS」類型、Bundle ID 填 \(bundleId)；不要選「桌面應用程式」。macOS 用 iOS 類型用戶端尚未真機驗證，登入失敗請用免登入複製貼上備援。"
     }
 
     // ---------- 登入入口狀態（v0.1.6 盤點：無死按鈕） ----------

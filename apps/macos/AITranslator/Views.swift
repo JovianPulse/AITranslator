@@ -25,7 +25,7 @@ import UniformTypeIdentifiers
 // 不用捲到「關於」才看得到。
  var appVersionText: String {
     let v = Bundle.main.infoDictionary?[
-        "CFBundleShortVersionString"] as? String ?? "0.1.9"
+        "CFBundleShortVersionString"] as? String ?? "0.1.10"
     return "愛翻譯 macOS v\(v)（ad-hoc 簽章、未公證）"
 }
 
@@ -103,6 +103,8 @@ final class PlayerBridge {
     weak var webView: WKWebView?
     // 已載入 embed HTML：版面切換重用 WKWebView 時避免重載播放器。
     var lastHTML: String = ""
+    // 目前 embed HTML（B站登入狀態變更時重載套用 cookie）。
+    var currentHTML: String = ""
     var onLoginRedirect: (() -> Void)?
     func currentTimeSeconds() async -> Double? {
         guard let webView else { return nil }
@@ -148,6 +150,9 @@ struct WebEmbedView: NSViewRepresentable {
             return existing
         }
         let config = WKWebViewConfiguration()
+        // 預設 data store：B站 session cookie 寫入此 store
+        // （BiliWebCookieStore），播放器呈登入狀態。
+        config.websiteDataStore = .default()
         config.mediaTypesRequiringUserActionForPlayback = []
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
@@ -158,17 +163,52 @@ struct WebEmbedView: NSViewRepresentable {
     func updateNSView(_ webView: WKWebView, context: Context) {
         bridge.webView = webView
         webView.navigationDelegate = context.coordinator
+        bridge.currentHTML = html
         if bridge.lastHTML != html {
             bridge.lastHTML = html
-            webView.loadHTMLString(
-                html, baseURL: URL(string: "https://localhost/"))
+            if html.contains("bilibili.com") {
+                // 載入 B站播放器前先套 session cookie（已登入
+                // 解除 30 秒試看；未登入清除殘留），再載入。
+                Task { @MainActor in
+                    await BiliWebCookieStore.applyCurrent()
+                    if bridge.currentHTML == html {
+                        webView.loadHTMLString(
+                            html,
+                            baseURL: URL(
+                                string: "https://localhost/"))
+                    }
+                }
+            } else {
+                webView.loadHTMLString(
+                    html, baseURL: URL(string: "https://localhost/"))
+            }
         }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(bridge: bridge) }
     final class Coordinator: NSObject, WKNavigationDelegate {
         let bridge: PlayerBridge
-        init(bridge: PlayerBridge) { self.bridge = bridge }
+        private var observer: NSObjectProtocol?
+        init(bridge: PlayerBridge) {
+            self.bridge = bridge
+            // B站登入／登出／失效後重載播放器套用新 cookie 狀態
+            observer = NotificationCenter.default.addObserver(
+                forName: BiliWebCookieStore.changedNotification,
+                object: nil, queue: .main) { [weak bridge] _ in
+                guard let bridge, let webView = bridge.webView,
+                      bridge.currentHTML.contains("bilibili.com")
+                else { return }
+                bridge.lastHTML = bridge.currentHTML
+                webView.loadHTMLString(
+                    bridge.currentHTML,
+                    baseURL: URL(string: "https://localhost/"))
+            }
+        }
+        deinit {
+            if let observer {
+                NotificationCenter.default.removeObserver(observer)
+            }
+        }
         // Bilibili 登入導向攔截：不在播放器裡開登入視窗。
         func webView(_ webView: WKWebView,
                      decidePolicyFor navigationAction: WKNavigationAction,

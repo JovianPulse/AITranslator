@@ -1,4 +1,6 @@
-# 愛翻譯 macOS 版 v0.1.9
+# 愛翻譯 macOS 版 v0.1.10
+
+0.1.10 B站登入與留言修復：QR session 寫入 WKWebView cookie（只限 .bilibili.com）套用播放器解除 30 秒試看、登出／失效清除；nav 驗證防假成功、失效偵測引導重登；B站留言 WBI 簽名＋官方匿名 buvid 修 -352（真連線驗證）、-352 刷新重試、空頁／需登入明示、原文先顯示譯文後補；官方字幕檔 hdslb 網域放行（不送 session）；Google iOS 類型用戶端未真機驗證明示。CI 建置＋單元測試，真機掃碼／登入後播放待實測。
 
 0.1.9 PLaMo 3 Translate／Hy-MT3：②文字翻譯一鍵雲端範本（PLaMo 預設 `plamo-3.0-translate` 品質級、可選 trial 至 2027-01-31；Hy-MT3 預設 `hy-mt3-pro`、新加坡優先、台灣註冊付款不保證）＋本地模型目錄四級（預設推薦品質級 PLaMo 8B／Hy-MT3 7B GGUF，記憶體不足降級、0.8B 低階備選；llama.cpp／Ollama 本地端點範本，Hy-MT3 Ollama 未實機驗證）；非預設、不改①辨識、金鑰自填遮罩不匯出、套用讀回、連線測試分項、失敗退回原引擎、純文字（圖文只翻 OCR 後文字）。價格／授權 2026-12-24 查證，詳見 docs/FEATURES.md。CI／mock 驗證，真金鑰與本地 GGUF 待實測，未宣稱真 API 已通；universal 未公證、無真機。
 

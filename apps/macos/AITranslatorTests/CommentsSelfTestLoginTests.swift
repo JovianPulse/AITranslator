@@ -334,6 +334,92 @@ final class BiliQRTests: XCTestCase {
         XCTAssertFalse(BiliQRCore.isBilibiliHost(
             URL(string: "https://example.com/x")!))
     }
+    func testNavStateAndStatusLine() {
+        // 明確失效才判 expired，網路/風控未知不誤殺
+        XCTAssertEqual(BiliQRCore.navState(
+            ["code": 0, "data": ["isLogin": true,
+                                 "uname": "測試帳號"]]),
+            .loggedIn)
+        XCTAssertEqual(BiliQRCore.navUname(
+            ["code": 0, "data": ["isLogin": true,
+                                 "uname": "測試帳號"]]),
+            "測試帳號")
+        XCTAssertEqual(BiliQRCore.navState(["code": -101]),
+                       .expired)
+        XCTAssertEqual(BiliQRCore.navState(
+            ["code": 0, "data": ["isLogin": false]]),
+            .expired)
+        XCTAssertEqual(BiliQRCore.navState(["code": -352]),
+                       .unknown)
+        XCTAssertEqual(BiliQRCore.navState(nil), .unknown)
+        XCTAssertTrue(BiliQRCore.statusLine(
+            loggedIn: false, expired: true, uname: "甲")
+            .contains("已失效"))
+        XCTAssertTrue(BiliQRCore.statusLine(
+            loggedIn: true, expired: false, uname: "甲")
+            .contains("已登入"))
+        XCTAssertTrue(BiliQRState.sessionExpired(
+            accountLabel: "甲").statusText.contains("重新"))
+        XCTAssertTrue(BiliQRState.successUnverified(
+            accountLabel: "甲").statusText.contains("驗證暫未完成"))
+    }
+    func testWebViewCookiesSanitized() {
+        let sess = BiliQRCore.Session(fields: [
+            "SESSDATA": "fake-session", "bili_jct": "fake;jct",
+            "DedeUserID": "12345678", "uname": "不該外送",
+        ], refreshToken: "fake")
+        let cookies = BiliQRCore.webViewCookies(sess)
+        XCTAssertEqual(cookies.map { $0.name },
+                       ["SESSDATA", "DedeUserID"])
+        XCTAssertFalse(sess.cookieHeader.contains("uname"))
+        XCTAssertFalse(sess.cookieHeader.contains("fake;jct"))
+    }
+    func testBiliCommentSigningParamsAndBuvid() {
+        let params = CommentsCore.biliCommentsParams(
+            aid: 170001, sort: .hot, next: 0, offset: "abc")
+        let dict = Dictionary(uniqueKeysWithValues: params)
+        XCTAssertEqual(dict["oid"], "170001")
+        XCTAssertEqual(dict["mode"], "3")
+        XCTAssertEqual(dict["pagination_str"],
+                       "{\"offset\":\"abc\"}")
+        let signed = BilibiliCore.signedURL(
+            base: "https://api.bilibili.com/x/v2/reply/main",
+            params: params, mixin: String(repeating: "a",
+                                           count: 32),
+            wts: 1700000000)
+        XCTAssertTrue(signed.contains("w_rid="))
+        XCTAssertTrue(signed.contains("wts=1700000000"))
+        let buvid = BilibiliCore.parseBuvid(
+            ["data": ["b_3": "fake3", "b_4": "fake4"]])
+        XCTAssertEqual(buvid?.b3, "fake3")
+        XCTAssertEqual(BilibiliCore.buvidCookieHeader(
+            b3: "fake3", b4: "fake4"),
+            "buvid3=fake3; buvid4=fake4")
+        XCTAssertNil(BilibiliCore.parseBuvid(
+            ["data": ["b_3": "bad;value"]]))
+        XCTAssertTrue(BilibiliCore.subtitleFileAllowedHost(
+            "https://aisubtitle.hdslb.com/bfs/subtitle/x.json"))
+        XCTAssertFalse(BilibiliCore.subtitleFileAllowedHost(
+            "https://evil-hdslb.com/x.json"))
+        XCTAssertFalse(BilibiliCore.subtitleFileAllowedHost(
+            "http://aisubtitle.hdslb.com/x.json"))
+    }
+    func testCommentDedupeAndEmptyReason() {
+        var seen = Set<String>()
+        let a = VideoComment(id: "1", text: "甲")
+        let b = VideoComment(id: "2", text: "乙")
+        XCTAssertEqual(CommentsCore.dedupeComments(
+            [a, b, a], seen: &seen).count, 2)
+        // 跨頁重複只留第一次
+        XCTAssertEqual(CommentsCore.dedupeComments(
+            [b], seen: &seen).count, 0)
+        XCTAssertTrue(CommentsCore.emptyReason(
+            platform: "Bilibili", totalCount: 10)
+            .contains("未回傳"))
+        XCTAssertTrue(CommentsCore.emptyReason(
+            platform: "Bilibili", totalCount: 0)
+            .contains("已關閉"))
+    }
     func testSessionStoreSaveClear() {
         BiliSessionStore.clear()
         XCTAssertFalse(BiliSessionStore.isLoggedIn)

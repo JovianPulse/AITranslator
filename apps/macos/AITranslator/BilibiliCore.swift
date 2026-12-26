@@ -1191,7 +1191,46 @@ public enum BilibiliCore {
         #endif
     }
     public static var loginBoundaryNote: String {
-        "QR 掃碼登入（非官方文件端點、非 OAuth，可能風控）；不要求你貼 SESSDATA，session 只存 Keychain。會員／地區／付費不繞過。"
+        "QR 掃碼登入（非官方文件端點、非 OAuth，可能風控）；不要求你貼 SESSDATA，session 只存 Keychain、只送 bilibili.com。會員／地區／付費不繞過。"
+    }
+
+    // 官方字幕檔網域放行（v0.1.10，鏡像 Android v1.6.28）：
+    // player/v2 的 subtitle_url 在 aisubtitle.hdslb.com 等
+    // hdslb CDN；只准 https＋hdslb.com／bilibili.com，
+    // session cookie 不送 hdslb（只送 bilibili.com）。
+    public static func subtitleFileAllowedHost(_ urlString: String)
+        -> Bool {
+        guard let url = URL(string: urlString),
+              url.scheme?.lowercased() == "https",
+              let host = url.host?.lowercased() else { return false }
+        return host == "hdslb.com" || host.hasSuffix(".hdslb.com")
+            || host == "bilibili.com"
+            || host.hasSuffix(".bilibili.com")
+    }
+
+    // finger/spi 匿名 buvid3/buvid4（v0.1.10）：留言介面除
+    // WBI 簽名外檢查此官方發給瀏覽器的裝置 cookie，缺了回
+    // -352（2026-12-26 真連線：未簽名 -352、簽名 code 0、
+    // 簽名＋buvid code 0 取得留言）。非登入憑證、不偽造
+    // session；只送 bilibili.com。
+    public static func parseBuvid(_ root: [String: Any]?)
+        -> (b3: String, b4: String)? {
+        guard let d = root?["data"] as? [String: Any] else {
+            return nil
+        }
+        let b3 = (d["b_3"] as? String) ?? ""
+        var b4 = (d["b_4"] as? String) ?? ""
+        if b3.isEmpty || b3.contains(";") || b3.contains(" ") {
+            return nil
+        }
+        if b4.contains(";") || b4.contains(" ") { b4 = "" }
+        return (b3: b3, b4: b4)
+    }
+    public static func buvidCookieHeader(b3: String, b4: String)
+        -> String {
+        if b3.isEmpty { return "" }
+        return "buvid3=\(b3)"
+            + (b4.isEmpty ? "" : "; buvid4=\(b4)")
     }
     // 播放器內若導向 Bilibili 登入頁（passport／login），App 攔下
     // 不在播放器裡開登入視窗（登入 session 也解鎖不了官方字幕軌，

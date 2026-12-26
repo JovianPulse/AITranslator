@@ -62,7 +62,7 @@ struct CommentsView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            BoundaryNote(text: "留言唯讀、不登入；Twitch 不適用。")
+            BoundaryNote(text: "留言唯讀；B站已登入用你的帳號讀取、未登入讀公開留言；Twitch 不適用影片留言。")
         }
     }
 }
@@ -76,7 +76,7 @@ struct CommentRow: View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
                 Text(comment.author).font(.caption.bold())
-                    .lineLimit(1)
+                    .fixedSize(horizontal: false, vertical: true)
                 if comment.pinned {
                     Text("📌 置頂").font(.caption2)
                         .foregroundColor(.orange)
@@ -95,6 +95,11 @@ struct CommentRow: View {
             if vm.displayMode != 1 || translated == nil {
                 Text(comment.text).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+            if vm.displayMode != 2, translated == nil,
+               vm.translating {
+                Text("譯文翻譯中…（先顯示原文）")
+                    .font(.caption2).foregroundColor(.secondary)
             }
             if vm.displayMode != 2, let translated,
                translated != comment.text {
@@ -295,6 +300,13 @@ struct LoginSectionView: View {
                     Button("取消登入") { auth.cancelLogin() }
                 }
                 Button("測試連線") {
+                    if let problem = ChatAuthCore.clientIdProblem(
+                        platform: platform,
+                        clientId: clientId.wrappedValue) {
+                        auth.statusText = problem
+                        wizardPlatform = platform
+                        return
+                    }
                     auth.statusText = "測試連線中…"
                     Task {
                         let r = await auth.testConnection(platform)
@@ -347,6 +359,7 @@ struct LoginSectionView: View {
                     + ((error as? LocalizedError)?
                         .errorDescription
                        ?? error.localizedDescription)
+                    + "備援：免登入複製貼上發言照常可用。"
             }
         }
     }
@@ -560,9 +573,16 @@ struct BiliQRLoginView: View {
                 Spacer()
                 Text(qr.isLoggedIn
                      ? "已登入（\(qr.accountLabel)）"
-                     : "未登入")
+                     : (qr.sessionExpired
+                        ? "登入已失效，需重登" : "未登入"))
                     .font(.caption).foregroundColor(.secondary)
             }
+            Text(BiliQRCore.statusLine(
+                loggedIn: qr.isLoggedIn,
+                expired: qr.sessionExpired,
+                uname: qr.isLoggedIn ? qr.accountLabel : ""))
+                .font(.footnote).foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             Text("用手機 B站 App 掃碼登入（QR 180 秒過期）。")
                 .font(.footnote).foregroundColor(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -585,9 +605,11 @@ struct BiliQRLoginView: View {
                 } else if qr.state.isBusy {
                     Button("取消登入") { qr.cancel() }
                 } else {
-                    Button(qr.state == .expired
-                           ? "重新產生 QR 碼"
-                           : "QR 掃碼登入") { qr.start() }
+                    Button(qr.sessionExpired
+                           ? "登入已失效，重新掃碼登入"
+                           : (qr.state == .expired
+                              ? "重新產生 QR 碼"
+                              : "QR 掃碼登入")) { qr.start() }
                         .buttonStyle(.borderedProminent)
                 }
                 Button("在 Bilibili 官方頁面開啟") {
@@ -598,7 +620,7 @@ struct BiliQRLoginView: View {
                 }
             }
             if qr.isLoggedIn {
-                Text("以「\(qr.accountLabel)」預覽發言，App 不自動送出。")
+                Text("播放器已套用登入狀態；以「\(qr.accountLabel)」預覽發言，App 不自動送出。")
                     .font(.footnote)
                     .foregroundColor(.secondary)
                     .fixedSize(horizontal: false,
