@@ -268,4 +268,27 @@ final class SelfTestCoreTests: XCTestCase {
             XCTAssertFalse(c.keywords.isEmpty)
         }
     }
+
+    // v0.4.9 YouTube 新格式 commentEntityPayload 不空白
+    func testYtEntityPayload() {
+        let resp: [String: Any] = ["frameworkUpdates": [
+            "entityBatchUpdate": ["mutations": [[
+                "entityKey": "K1",
+                "payload": ["commentEntityPayload": [
+                    "key": "K1",
+                    "properties": ["commentId": "C1",
+                        "content": ["content": "新格式留言"],
+                        "publishedTime": "1 天前"],
+                    "author": ["displayName": "@甲"],
+                    "toolbar": ["likeCountNotliked": "12",
+                                "replyCount": "3"],
+                ]],
+            ]]],
+        ]]
+        let page = CommentsCore.parseYtComments(resp)
+        XCTAssertEqual(page.comments.count, 1)
+        XCTAssertEqual(page.comments.first?.text, "新格式留言")
+        XCTAssertEqual(page.comments.first?.author, "@甲")
+        XCTAssertEqual(page.comments.first?.replyCount, 3)
+    }
 }

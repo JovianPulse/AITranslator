@@ -1224,6 +1224,37 @@ public enum BilibiliCore {
         let path = url.path.lowercased()
         return path.contains("/login") || path.contains("signin")
     }
+    // 官方字幕檔網域放行（v0.4.9 鏡像 macOS v0.1.10）：
+    // subtitle_url 在 aisubtitle.hdslb.com 等 CDN；只准
+    // https＋hdslb.com／bilibili.com，session 不送 hdslb。
+    public static func subtitleFileAllowedHost(_ urlString: String)
+        -> Bool {
+        guard let url = URL(string: urlString),
+              url.scheme?.lowercased() == "https",
+              let host = url.host?.lowercased() else { return false }
+        return host == "hdslb.com" || host.hasSuffix(".hdslb.com")
+            || host == "bilibili.com"
+            || host.hasSuffix(".bilibili.com")
+    }
+    public static func isBilibiliHost(_ url: URL) -> Bool {
+        guard let host = url.host?.lowercased() else { return false }
+        return host == "bilibili.com" || host.hasSuffix(".bilibili.com")
+    }
+    // finger/spi 匿名 buvid（v0.4.9）：留言介面除 WBI 簽名外
+    // 檢查此官方裝置 cookie，缺了回 -352。非登入憑證。
+    public static func parseBuvid(_ root: [String: Any]?)
+        -> (b3: String, b4: String)? {
+        guard let d = root?["data"] as? [String: Any] else { return nil }
+        let b3 = (d["b_3"] as? String) ?? ""
+        var b4 = (d["b_4"] as? String) ?? ""
+        if b3.isEmpty || b3.contains(";") || b3.contains(" ") { return nil }
+        if b4.contains(";") || b4.contains(" ") { b4 = "" }
+        return (b3: b3, b4: b4)
+    }
+    public static func buvidCookieHeader(b3: String, b4: String) -> String {
+        if b3.isEmpty { return "" }
+        return "buvid3=\(b3)" + (b4.isEmpty ? "" : "; buvid4=\(b4)")
+    }
     public static var loginRedirectPrompt: String {
         "已攔下不在播放器裡登入。"
         + "到「設定 → Bilibili」QR 掃碼登入後重新載入"

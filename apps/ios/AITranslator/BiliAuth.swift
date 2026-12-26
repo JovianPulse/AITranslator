@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import WebKit
 
 // 愛翻譯 iOS v0.4.5 — Bilibili QR 掃碼登入。
 // 流程：passport QR generate（180 秒有效）→顯示 QR→poll
@@ -115,6 +116,16 @@ public enum BiliAuthCore {
             if !sid.isEmpty { parts.append("sid=\(sid)") }
             return parts.joined(separator: "; ")
         }
+        // 播放器 WKWebView cookie（v0.4.9 鏡像 macOS）
+        public var webViewCookies: [(name: String, value: String)] {
+            var out: [(String, String)] = [("SESSDATA", sessdata)]
+            if !biliJct.isEmpty { out.append(("bili_jct", biliJct)) }
+            if !dedeUserId.isEmpty { out.append(("DedeUserID", dedeUserId)) }
+            if !sid.isEmpty { out.append(("sid", sid)) }
+            return out.filter { !$0.1.isEmpty }
+        }
+        public static let cookieNames: Set<String> =
+            ["SESSDATA", "bili_jct", "DedeUserID", "sid"]
         public func toJSONData() -> Data? {
             let dict: [String: Any] = [
                 "sessdata": sessdata, "biliJct": biliJct,
@@ -188,6 +199,43 @@ public enum BiliAuthCore {
         + "不繞會員／地區／付費。"
 }
 
+// session 套用到播放器 WKWebView（v0.4.9）：寫入預設
+// WKWebsiteDataStore，只限 .bilibili.com、Secure、Path=/，
+// 解除未登入 30 秒試看。登出／失效清除並發通知重載。
+public enum BiliWebCookieStore {
+    public static let changedNotification =
+        Notification.Name("biliSessionChanged")
+    @MainActor
+    public static func apply(session: BiliAuthCore.Session) async {
+        let store = WKWebsiteDataStore.default().httpCookieStore
+        for cookie in session.webViewCookies {
+            let props: [HTTPCookiePropertyKey: Any] = [
+                .name: cookie.name, .value: cookie.value,
+                .domain: ".bilibili.com", .path: "/",
+                .secure: "TRUE",
+                .expires: Date().addingTimeInterval(180 * 24 * 3600),
+            ]
+            if let httpCookie = HTTPCookie(properties: props) {
+                await store.setCookie(httpCookie)
+            }
+        }
+        NotificationCenter.default.post(
+            name: changedNotification, object: nil)
+    }
+    @MainActor
+    public static func clear() async {
+        let store = WKWebsiteDataStore.default().httpCookieStore
+        for cookie in await store.allCookies()
+        where BiliAuthCore.Session.cookieNames.contains(cookie.name)
+            && (cookie.domain == "bilibili.com"
+                || cookie.domain.hasSuffix(".bilibili.com")) {
+            await store.deleteCookie(cookie)
+        }
+        NotificationCenter.default.post(
+            name: changedNotification, object: nil)
+    }
+}
+
 @MainActor
 public final class BiliAuthService: ObservableObject {
     public static let shared = BiliAuthService()
@@ -213,9 +261,12 @@ public final class BiliAuthService: ObservableObject {
         config.httpCookieAcceptPolicy = .never
         config.timeoutIntervalForRequest = 20
         session = URLSession(configuration: config)
-        if isLoggedIn {
+        if let saved = loadSession() {
             statusText = "Bilibili 已登入（session 存 Keychain）。"
-            Task { await refreshAccount() }
+            Task {
+                await BiliWebCookieStore.apply(session: saved)
+                await refreshAccount()
+            }
         }
     }
 
@@ -247,6 +298,7 @@ public final class BiliAuthService: ObservableObject {
         qrContent = ""
         statusText = "Bilibili 已登出，保存的 session 已清除（Keychain）。"
         objectWillChange.send()
+        Task { await BiliWebCookieStore.clear() }
     }
 
     // 只供 bilibili.com 請求使用；呼叫端不得顯示或記錄此值
@@ -344,11 +396,23 @@ public final class BiliAuthService: ObservableObject {
                         statusText = state.label
                         return
                     }
+                    // v0.4.9 poll 成功先 nav 複驗才宣稱登入（防假成功）
+                    let verified = await refreshAccount()
+                    guard verified else {
+                        KeychainStore.save(
+                            "", account: Self.keychainAccount)
+                        await BiliWebCookieStore.clear()
+                        state = .failed("掃碼已確認，但登入複驗未通過"
+                            + "（nav 未顯示登入），未宣稱登入成功。"
+                            + "請重新產生 QR 碼再試。")
+                        statusText = state.label
+                        return
+                    }
+                    await BiliWebCookieStore.apply(session: biliSession)
                     state = .success
                     qrContent = ""
-                    statusText = "Bilibili 登入成功，session 已存 "
-                        + "Keychain（不顯示、不匯出）。"
-                    await refreshAccount()
+                    statusText = "Bilibili 登入成功（已複驗），session 已存 "
+                        + "Keychain 並套用到播放器（不顯示、不匯出）。"
                     return
                 }
             }
@@ -366,10 +430,11 @@ public final class BiliAuthService: ObservableObject {
     }
 
     // 帳號顯示＋過期檢查：nav isLogin 為 false 時明示過期引導重登
-    public func refreshAccount() async {
+    @discardableResult
+    public func refreshAccount() async -> Bool {
         guard let cookie = cookieHeader() else {
             accountName = ""
-            return
+            return false
         }
         do {
             let (data, _) = try await get(
@@ -384,17 +449,21 @@ public final class BiliAuthService: ObservableObject {
                 statusText = accountName.isEmpty
                     ? "Bilibili 已登入。"
                     : "Bilibili 已登入：\(accountName)"
+                return true
             } else {
                 accountName = ""
                 statusText = "Bilibili 登入已過期，請重新掃碼登入"
                     + "（舊 session 已清除）。"
                 KeychainStore.save("", account: Self.keychainAccount)
                 objectWillChange.send()
+                await BiliWebCookieStore.clear()
+                return false
             }
         } catch {
             // 查不到帳號不清除 session、不假裝過期
             statusText = "Bilibili 已登入（帳號資訊暫時查不到，"
                 + "不影響已保存的登入）。"
+            return true
         }
     }
 
@@ -403,7 +472,7 @@ public final class BiliAuthService: ObservableObject {
                      cookie: String? = nil)
         async throws -> (Data, URLResponse) {
         guard let url = URL(string: urlString),
-              url.host?.hasSuffix("bilibili.com") == true else {
+              BilibiliCore.isBilibiliHost(url) else {
             throw TranslationError.network(
                 "Bilibili 登入請求位址不正確，已中止（session 只送 bilibili.com）。")
         }

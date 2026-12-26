@@ -227,6 +227,10 @@ public final class BilibiliService {
 
     public func subtitleCues(url: String)
         async throws -> [BilibiliCore.SubtitleCue] {
+        guard BilibiliCore.subtitleFileAllowedHost(url) else {
+            throw TranslationError.network(
+                "官方字幕檔位址不在允許網域（hdslb.com／bilibili.com），已中止抓取。")
+        }
         let root = try await getJSON(
             url, referer: "https://www.bilibili.com/")
         let cues = BilibiliCore.parseSubtitleBody(root)
@@ -241,24 +245,75 @@ public final class BilibiliService {
     // x/v2/reply?type=1&oid=aid&sort=2熱門/0最新&pn 分頁；
     // 回覆串 x/v2/reply/reply?root=rpid。免登入、不送 Cookie；
     // 412 風控白話退路（不影響播放），留言關閉如實明示。
+    // v0.4.9 鏡像 macOS：留言 WBI 簽名＋buvid（未簽名回 -352），
+    // 已登入帶 session 登入讀取；-352 刷新金鑰重簽一次。
     public func comments(aid: Int64, bvid: String?,
                          sort: CommentSort, page: Int)
         async throws -> CommentPage {
-        let url = "https://api.bilibili.com/x/v2/reply?type=1"
-            + "&oid=\(aid)&sort=\(sort.biliSortValue)"
-            + "&pn=\(max(1, page))&ps=20"
-        let root = try await commentJSON(url, bvid: bvid)
+        let mode = sort == .top ? 3 : 2
+        let next = max(0, page - 1)
+        let root = try await signedCommentJSON(
+            base: "https://api.bilibili.com/x/v2/reply/main",
+            params: [("type", "1"), ("oid", String(aid)),
+                     ("mode", String(mode)), ("next", String(next)),
+                     ("ps", "20"), ("plat", "1")], bvid: bvid)
         return CommentsCore.parseBiliComments(root, page: page)
     }
 
     public func commentReplies(aid: Int64, bvid: String?,
                                root rootId: Int64, page: Int)
         async throws -> CommentPage {
-        let url = "https://api.bilibili.com/x/v2/reply/reply?type=1"
-            + "&oid=\(aid)&root=\(rootId)"
-            + "&pn=\(max(1, page))&ps=20"
-        let root = try await commentJSON(url, bvid: bvid)
+        let root = try await signedCommentJSON(
+            base: "https://api.bilibili.com/x/v2/reply/reply",
+            params: [("type", "1"), ("oid", String(aid)),
+                     ("root", String(rootId)), ("ps", "20"),
+                     ("pn", String(max(1, page)))], bvid: bvid)
         return CommentsCore.parseBiliReplies(root, page: page)
+    }
+
+    private var buvidCache: String = ""
+    private func ensureBuvid(force: Bool = false) async {
+        if !force && !buvidCache.isEmpty { return }
+        let saved3 = UserDefaults.standard.string(forKey: "biliBuvid3") ?? ""
+        let saved4 = UserDefaults.standard.string(forKey: "biliBuvid4") ?? ""
+        if !force && !saved3.isEmpty {
+            buvidCache = BilibiliCore.buvidCookieHeader(b3: saved3, b4: saved4)
+            return
+        }
+        if let root = try? await getJSON(
+            "https://api.bilibili.com/x/frontend/finger/spi",
+            referer: "https://www.bilibili.com/", allowApiError: true),
+           let buvid = BilibiliCore.parseBuvid(root) {
+            UserDefaults.standard.set(buvid.b3, forKey: "biliBuvid3")
+            UserDefaults.standard.set(buvid.b4, forKey: "biliBuvid4")
+            buvidCache = BilibiliCore.buvidCookieHeader(
+                b3: buvid.b3, b4: buvid.b4)
+        }
+    }
+
+    private func signedCommentJSON(
+        base: String, params: [(String, String)], bvid: String?)
+        async throws -> [String: Any]? {
+        await ensureBuvid()
+        do {
+            return try await signedCommentOnce(
+                base: base, params: params, bvid: bvid)
+        } catch {
+            // -352/風控：刷新金鑰＋buvid 重簽一次，仍失敗白話明示
+            mixinCache = nil
+            await ensureBuvid(force: true)
+            return try await signedCommentOnce(
+                base: base, params: params, bvid: bvid)
+        }
+    }
+    private func signedCommentOnce(
+        base: String, params: [(String, String)], bvid: String?)
+        async throws -> [String: Any]? {
+        let mixin = try await wbiMixin()
+        let url = BilibiliCore.signedURL(
+            base: base, params: params, mixin: mixin,
+            wts: Int64(Date().timeIntervalSince1970))
+        return try await commentJSON(url, bvid: bvid)
     }
 
     private func commentJSON(_ url: String, bvid: String?)
@@ -354,7 +409,7 @@ public final class BilibiliService {
                           referer: String, cookie: String)
         async throws -> [String: Any]? {
         guard let url = URL(string: urlString),
-              url.host?.hasSuffix("bilibili.com") == true else {
+              BilibiliCore.isBilibiliHost(url) else {
             throw TranslationError.network(
                 "發言請求位址不正確，已中止（session 只送 bilibili.com）。")
         }
@@ -442,10 +497,17 @@ public final class BilibiliService {
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         // QR 登入 session 只送 bilibili.com、只用於官方字幕軌
         // 與留言（useSession 明確開啟才帶，不顯示不記錄值）
-        if useSession,
-           url.host?.hasSuffix("bilibili.com") == true,
-           let cookie = BiliAuthService.shared.cookieHeader() {
-            req.setValue(cookie, forHTTPHeaderField: "Cookie")
+        if BilibiliCore.isBilibiliHost(url) {
+            var parts: [String] = []
+            if useSession,
+               let cookie = BiliAuthService.shared.cookieHeader() {
+                parts.append(cookie)
+            }
+            if !buvidCache.isEmpty { parts.append(buvidCache) }
+            if !parts.isEmpty {
+                req.setValue(parts.joined(separator: "; "),
+                             forHTTPHeaderField: "Cookie")
+            }
         }
         let data: Data
         let response: URLResponse

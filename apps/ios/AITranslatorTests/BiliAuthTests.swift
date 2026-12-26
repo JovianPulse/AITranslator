@@ -86,6 +86,29 @@ final class BiliAuthTests: XCTestCase {
         XCTAssertTrue(auth.statusText.contains("已清除"))
     }
 
+    // v0.4.9 播放器 cookie 欄位＋host 檢查＋hdslb 放行＋buvid
+    func testWebViewCookiesAndHosts() {
+        var s = BiliAuthCore.Session()
+        s.sessdata = "fake"; s.biliJct = "j"; s.dedeUserId = "1"
+        XCTAssertEqual(s.webViewCookies.map { $0.name },
+                       ["SESSDATA", "bili_jct", "DedeUserID"])
+        XCTAssertTrue(BilibiliCore.isBilibiliHost(
+            URL(string: "https://api.bilibili.com/x")!))
+        XCTAssertFalse(BilibiliCore.isBilibiliHost(
+            URL(string: "https://evilbilibili.com/x")!))
+        XCTAssertTrue(BilibiliCore.subtitleFileAllowedHost(
+            "https://aisubtitle.hdslb.com/a.json"))
+        XCTAssertFalse(BilibiliCore.subtitleFileAllowedHost(
+            "https://evilhdslb.com/a.json"))
+        XCTAssertFalse(BilibiliCore.subtitleFileAllowedHost(
+            "http://aisubtitle.hdslb.com/a.json"))
+        let buvid = BilibiliCore.parseBuvid(
+            ["data": ["b_3": "B3", "b_4": "B4"]])
+        XCTAssertEqual(buvid?.b3, "B3")
+        XCTAssertEqual(BilibiliCore.buvidCookieHeader(b3: "B3", b4: "B4"),
+                       "buvid3=B3; buvid4=B4")
+    }
+
     func testRiskNoteMentionsUnofficialEndpoint() {
         XCTAssertTrue(BiliAuthCore.riskNote
             .contains("非官方文件端點"))

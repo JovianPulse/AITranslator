@@ -50,7 +50,7 @@ import UIKit
 // （v0.4.6，與 macOS 鏡像）；設定頁頂部與關於區都顯示。
 var appVersionText: String {
     let version = Bundle.main.infoDictionary?[
-        "CFBundleShortVersionString"] as? String ?? "0.4.8"
+        "CFBundleShortVersionString"] as? String ?? "0.4.9"
     let build = Bundle.main.infoDictionary?[
         "CFBundleVersion"] as? String ?? ""
     return "愛翻譯（AI 翻譯）iOS v\(version)"
@@ -4404,7 +4404,7 @@ struct SettingsView: View {
                     BoundaryNote(text: BilibiliCore.loginBoundaryNote)
                 }
                 Section("邊界與版本") {
-                    BoundaryNote(text: appVersionText + "（v0.4.8：新增 PLaMo 3 Translate／Hy-MT3 範本與本地模型目錄；詳細見 docs/FEATURES.md。）未簽章版無法直接裝真 iPhone。")
+                    BoundaryNote(text: appVersionText + "（v0.4.9：新增 PLaMo 3 Translate／Hy-MT3 範本與本地模型目錄；詳細見 docs/FEATURES.md。）未簽章版無法直接裝真 iPhone。")
                     BoundaryNote(text: "會員限定／私人聊天讀不到，不繞 DRM、會員或地區限制。")
                     BoundaryNote(text: "未簽章 IPA 無法裝真 iPhone，需 Apple Developer 簽章／TestFlight；僅模擬器與單元測試，未真機實測。")
                 }
@@ -4633,18 +4633,21 @@ struct BiliQrLoginView: View {
     }
 
     private func openBiliApp() {
-        // 同機路徑①：嘗試跳 B站 App；打不開明示改走②③
-        if let url = URL(string: "bilibili://"),
-           UIApplication.shared.canOpenURL(url) {
-            UIApplication.shared.open(url) { ok in
-                Task { @MainActor in
-                    saveStatus = ok
-                        ? "已開啟 B站 App：請用掃一掃掃 QR（或掃相簿裡儲存的 QR 圖）並確認登入，再回到本 App。"
-                        : "打不開 B站 App，請改用②儲存 QR 圖掃相簿，或③另一裝置掃。"
-                }
+        // 同機路徑①（v0.4.9）：開 QR 內容的 passport 連結帶
+        // qrcode_key 跳 B站 App 確認（舊版只開裸 bilibili://
+        // 沒帶 QR 內容，跳過去也確認不了）；打不開明示改走②③
+        let target = auth.qrContent.isEmpty
+            ? "https://passport.bilibili.com/login" : auth.qrContent
+        guard let url = URL(string: target) else {
+            saveStatus = "QR 連結格式不正確，請改用②儲存 QR 圖到相簿掃描，或③另一裝置掃上方 QR。"
+            return
+        }
+        UIApplication.shared.open(url) { ok in
+            Task { @MainActor in
+                saveStatus = ok
+                    ? "已開啟 B站確認登入：請在 B站 App 按確認，再回到本 App（180 秒內有效）。"
+                    : "打不開 B站 App，請改用②儲存 QR 圖掃相簿，或③另一裝置掃。"
             }
-        } else {
-            saveStatus = "這台裝置打不開 B站 App（可能未安裝），請改用②儲存 QR 圖到相簿掃描，或③另一裝置掃上方 QR。"
         }
     }
 

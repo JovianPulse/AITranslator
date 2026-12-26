@@ -182,6 +182,11 @@ public enum CommentsCore {
         var page = CommentPage()
         guard let root = response else { return page }
         var seen = Set<String>()
+        // v0.4.9 新格式：frameworkUpdates 的 commentEntityPayload
+        // （舊版只解析 commentRenderer，新格式留言全空白）
+        for c in entityComments(root) where seen.insert(c.id).inserted {
+            page.comments.append(c)
+        }
         collectYtComments(root, inReplies: false,
                           page: &page, seen: &seen)
         if page.comments.isEmpty {
@@ -249,6 +254,40 @@ public enum CommentsCore {
                                   page: &page, seen: &seen)
             }
         }
+    }
+
+    // 新格式 entity payload 解析（鏡像 macOS entityMap）
+    static func entityComments(
+        _ root: [String: Any]) -> [VideoComment] {
+        var out: [VideoComment] = []
+        guard let fw = dict(root["frameworkUpdates"]),
+              let batch = dict(fw["entityBatchUpdate"]),
+              let mutations = arr(batch["mutations"]) else { return out }
+        for m in mutations {
+            guard let md = dict(m),
+                  let payload = dict(md["payload"]),
+                  let ep = dict(payload["commentEntityPayload"])
+            else { continue }
+            let props = dict(ep["properties"]) ?? [:]
+            let author = dict(ep["author"]) ?? [:]
+            let toolbar = dict(ep["toolbar"]) ?? [:]
+            var c = VideoComment()
+            c.id = str(props["commentId"])
+            if c.id.isEmpty { c.id = str(ep["key"]) }
+            c.author = str(author["displayName"])
+            if let content = dict(props["content"]) {
+                c.text = str(content["content"])
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            c.timeText = str(props["publishedTime"])
+            c.likeText = str(toolbar["likeCountNotliked"])
+            c.replyCount = Int(str(toolbar["replyCount"])
+                .replacingOccurrences(of: ",", with: "")) ?? 0
+            c.pinned = (props["isPinned"] as? Bool) ?? false
+            if c.id.isEmpty { c.id = c.author + "|" + c.text }
+            if !c.text.isEmpty || !c.author.isEmpty { out.append(c) }
+        }
+        return out
     }
 
     static func parseYtCommentRenderer(
