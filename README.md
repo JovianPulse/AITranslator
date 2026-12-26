@@ -4,7 +4,7 @@
 貼上連結或搜尋，播放同時辨識語音、翻譯、字幕疊加顯示；另有對話翻譯、
 語音翻譯、畫面／截圖／文字翻譯四個入口（順序固定：影片→對話→語音→圖文）。
 
-> 狀態（2026-12-24）：六版皆為 prerelease／preview／unsigned／未公證／
+> 狀態（2026-12-26）：六版皆為 prerelease／preview／unsigned／未公證／
 > XPI 未簽章，**非正式版**。功能矩陣見 [docs/FEATURES.md](docs/FEATURES.md)，
 > 已知問題與待實測見 [docs/ISSUES.md](docs/ISSUES.md)。
 > 「已完成」多為建置／沙盒驗證，待真機／真帳號實測者會明示，不等於已確認可用。
@@ -13,19 +13,18 @@
 
 | 版本 | 目錄 | 目前已發佈 | 本版重點 |
 |---|---|---|---|
-| Android App | `apps/android/` | [v1.6.27 prerelease](https://github.com/JovianPulse/AITranslator/releases/tag/android-v1.6.27)（debug 簽章、四 ABI；解除安裝重裝、設定／模型重置） | PLaMo 3 Translate／Hy-MT3 雲端範本＋本地模型目錄（CI／mock 驗證，真金鑰待實測）；含 v1.6.26 說明精簡、v1.6.25 更新檢查 |
-| Windows 本地版 | `apps/windows/` | [v1.6.20 prerelease](https://github.com/JovianPulse/AITranslator/releases/tag/windows-v1.6.20)（ZIP 732,947 bytes，preview 未簽章；覆蓋更新保留 `data/`） | PLaMo／Hy-MT3 範本＋本地目錄＋說明精簡（mock 驗證，真金鑰／GGUF／真機待實測）；含 v1.6.19 更新檢查 |
-| 瀏覽器插件 | `apps/extension/` | [v0.7.9 prerelease](https://github.com/JovianPulse/AITranslator/releases/tag/extension-v0.7.9)（ZIP／XPI，XPI 未簽章） | PLaMo／Hy-MT3 範本＋本地目錄（fixture／mock 驗證，真瀏覽器與真金鑰待實測）；含 v0.7.8 說明精簡 |
-| iOS 原型 | `apps/ios/` | [v0.4.8 unsigned prerelease](https://github.com/JovianPulse/AITranslator/releases/tag/ios-v0.4.8)（不能裝真 iPhone；無真機、僅 CI） | PLaMo／Hy-MT3 範本＋本地目錄（CI／mock 驗證，真金鑰待實測）；含 v0.4.7 說明精簡 |
-| macOS 版 | `apps/macos/` | [v0.1.9 universal 未公證 prerelease](https://github.com/JovianPulse/AITranslator/releases/tag/macos-v0.1.9)（無真機、僅 CI） | PLaMo／Hy-MT3 範本＋本地目錄（CI／mock 驗證，真金鑰待實測）；含 v0.1.8 說明精簡 |
-| Muse 空間版 | 原始碼不在 repo | space-2026.12.24.1 | PLaMo／Hy-MT3 範本＋本地目錄（伺服器代連、金鑰只存伺服器遮罩）；真金鑰與真機待實測 |
+| Android App | `apps/android/` | [v1.6.28 prerelease](https://github.com/JovianPulse/AITranslator/releases/tag/android-v1.6.28)（arm64 APK 29,997,243 bytes，debug 簽章、versionCode 481–484；解除安裝重裝、設定／模型重置） | B站同機「用 B站 App 確認登入」＋備援、session 套用播放器解除 30 秒試看、失效偵測防假成功、留言 WBI 簽名修 -352、hdslb 字幕放行、留言去重原文先行（CI 全過、真連線留言成功；真帳號同機確認／播逾 30 秒／官方字幕待實測） |
+| Windows 本地版 | `apps/windows/` | [v1.6.21 prerelease](https://github.com/JovianPulse/AITranslator/releases/tag/windows-v1.6.21)（ZIP 740,045 bytes，unsigned 一般打包；覆蓋更新保留 `data/`） | 登入驗證四態防假成功、播放器 iframe 邊界明示＋同瀏覽器登入重載引導、留言原文先行譯文後補、去重獨立捲動、風控明示（418 測試、真連線 YouTube 20 則／B站 19 則；真帳號掃碼／登入後字幕／播逾 30 秒待實測） |
+| 瀏覽器插件 | `apps/extension/` | [v0.7.9 prerelease](https://github.com/JovianPulse/AITranslator/releases/tag/extension-v0.7.9)（ZIP／XPI，XPI 未簽章） | **本輪登入／留言修復未完成**（被系統執行風險檢查攔下、零修改、未發新版，等使用者核准）；維持 PLaMo／Hy-MT3 範本＋本地目錄 |
+| iOS 原型 | `apps/ios/` | [v0.4.8 unsigned prerelease](https://github.com/JovianPulse/AITranslator/releases/tag/ios-v0.4.8)（不能裝真 iPhone；無真機、僅 CI） | **本輪登入／留言修復未完成**（被系統執行風險檢查攔下、零修改、未發新版，等使用者核准）；維持 PLaMo／Hy-MT3 範本＋本地目錄 |
+| macOS 版 | `apps/macos/` | [v0.1.10 universal 未公證 prerelease](https://github.com/JovianPulse/AITranslator/releases/tag/macos-v0.1.10)（DMG 2,140,883 bytes，ad-hoc 未公證、右鍵開啟） | session 寫 WKWebView cookie 套用播放器、nav 驗證失效偵測、留言 WBI 簽名＋buvid 修 -352、hdslb 放行、Google iOS 類型用戶端未真機驗證明示（CI 全過、真連線留言成功；Mac 真機待實測） |
+| Muse 空間版 | 原始碼不在 repo | space-2026.12.26.2 | 本輪登入／留言修復已發佈；跨來源嵌入播放器無法代塞 cookie 等邊界見 docs |
 
 repo 已於 2026-12-21 改公開（切換前全歷史敏感資料掃描乾淨），
-GitHub Actions 標準 runner 不限量。本輪（2026-12-24）PLaMo 3 Translate／
-Hy-MT3 六版全齊：Android v1.6.27、Windows v1.6.20、插件 v0.7.9、
-iOS v0.4.8、macOS v0.1.9、空間 space-2026.12.24.1
-（皆 prerelease／preview、CI／mock 驗證，真金鑰實翻待實測，不宣稱真 API 已通）。
-細節見
+GitHub Actions 標準 runner 不限量。本輪（2026-12-26）登入與留言修復：
+空間 space-2026.12.26.2、Android v1.6.28、Windows v1.6.21、macOS v0.1.10
+已發；插件 v0.7.9 與 iOS v0.4.8 本輪修復被系統執行風險檢查攔下、
+零修改未發新版，等使用者核准，不要寫成已同步。細節見
 [docs/FEATURES.md](docs/FEATURES.md) 與 [docs/ISSUES.md](docs/ISSUES.md)。
 
 ## 功能總覽
@@ -445,3 +444,5 @@ tag 以前綴分版（如 `android-v1.5.9`）。
 - Android v1.6.26 說明精簡（2026-12-22）：逐頁縮短 App 內說明/提示/設定文案（首屏、對話/語音、圖文、自我測試、播放設定、搜尋、聊天/留言、設定②、引擎①/硬體/模型、雲端進階、登入/B站 QR、更新檢查、模型下載、B站播放說明），過長段落縮成一句白話、重複刪除；必要邊界各一句保留（debug 簽章解除安裝、未知來源授權、畫質自動降檔、登入需 Client ID/B站 QR）。功能/入口/四入口順序不變，首屏減雜不回退。中文文案字面量約 36,442→27,317 字（-24%），≥35 字長文案區塊約 11,013→4,974 字（-52%）。待真機逐頁確認，未宣稱真機確認。
 
 - PLaMo／Hy-MT3 本輪（2026-12-24）：六版全齊（Android v1.6.27、Windows v1.6.20、插件 v0.7.9、iOS v0.4.8、macOS v0.1.9、空間 space-2026.12.24.1；CI／mock 驗證，簽章維持 debug／preview 未簽章／XPI 未簽章／unsigned／未公證，安裝影響見上表）。真金鑰實翻與本地 GGUF 實跑待實測，未宣稱真 API 已通。
+
+- 登入與留言修復輪（2026-12-26）：空間 space-2026.12.26.2、Android v1.6.28（arm64 APK 29,997,243 bytes，debug 簽章解除安裝重裝）、Windows v1.6.21（ZIP 740,045 bytes，unsigned、覆蓋保留 `data/`）、macOS v0.1.10（DMG 2,140,883 bytes，ad-hoc 未公證右鍵開啟）已發；插件 v0.7.9、iOS v0.4.8 本輪修復未完成（攔下零修改、待核准）。各版修復與待實測見上表及 docs。
