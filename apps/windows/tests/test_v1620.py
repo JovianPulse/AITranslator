@@ -35,9 +35,9 @@ def chat_reply(text):
 
 class TestVersionAndTemplates(unittest.TestCase):
     def test_version_changelog(self):
-        self.assertEqual(app.VERSION, "1.6.20")
-        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.20")
-        j = " ".join(app.CHANGELOG[0]["items"])
+        self.assertEqual(app.VERSION, "1.6.21")
+        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.21")
+        j = " ".join(app.CHANGELOG[1]["items"])  # v1.6.20 條目
         for k in ("PLaMo", "Hy-MT3", "本地翻譯模型目錄", "說明精簡",
                   "純文字", "待實測"):
             self.assertIn(k, j)

@@ -14,9 +14,14 @@ from pathlib import Path
 BASE = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("AILT_DATA_DIR", BASE / "data"))
 TOOLS = BASE / "tools"
-VERSION = "1.6.20"
+VERSION = "1.6.21"
 SETTINGS_VERSION = 6
 CHANGELOG = [
+    {"version": "1.6.21", "date": "2026-12-26",
+     "items": ["B站登入不再假成功：掃碼取得 session 後先向 Bilibili 驗證帳號（isLogin＋帳號名）才顯示登入成功；驗證不過清除 session 引導重掃，網路/風控驗證不到明示「未確認」不冒充已登入。登入狀態分已登入（帳號）/未登入/已失效需重登/未確認，載入影片與開啟頁面自動驗證（60 秒快取），失效自動清除；發留言/彈幕或讀留言/字幕軌回 -101（未登入）同樣清除並引導重登。session 照舊 DPAPI 加密只存本機、遮罩、登出清除、不進匯出/log/聊天。",
+               "播放器與 QR 登入分開講清：QR session 只用於官方字幕軌/留言/彈幕等程式呼叫，跨來源嵌入 iframe 塞不了 cookie、不假裝已登入播放器。播放器跳登入或 30 秒試看時，介面引導同一瀏覽器先開 bilibili.com 登入再按「重載播放器」（第三方 cookie 可能仍被瀏覽器擋下）、或在播放器降 480P/360P、或官方頁播放；新增「開啟 bilibili.com 登入」與「重載播放器」按鈕。",
+               "留言顯示修復：原文先顯示、譯文後補（新增 /api/comments/translate，翻譯慢/失敗不擋原文）；長留言不再截斷 500 字翻譯；空白留言不顯示空列、載入更多與回覆串去重、防連按重複請求；留言區獨立捲動（overscroll 隔離）、長字串換行不重疊、排序切換自動重載；無留言/關閉在清單區明示不留空白。B站留言已登入帶 session 讀取，session 失效自動退匿名並明示；412/風控明示並引導登入後再讀或官方頁，不繞風控。插件代理 POST /api/extension/comments 形狀不變。",
+               "Google/Twitch 入口盤點：無死按鈕（90 個 onclick 皆有處理函式）；YouTube/Google 直接發言未內建明示＋複製貼上/開官方備援，Twitch 官方登入逐步引導（自建 Client ID、裝置代碼）與失敗白話重試維持。真帳號掃碼、登入後官方字幕與播放超過 30 秒待使用者實測，不宣稱真機確認。"]},
     {"version": "1.6.20", "date": "2026-12-24",
      "items": ["②文字翻譯新增 PLaMo 3 Translate／Hy-MT3 一鍵範本（預設品質級、自填金鑰遮罩保存、非預設、不改①辨識；價格／授權／資料送出各一句，失敗退回原引擎並明示實際引擎）。",
                "新增本地翻譯模型目錄四級（預設推薦品質級 8B／7B、記憶體不足降級、0.8B 低階備選）＋llama.cpp／Ollama 本地端點範本；權重確認後才從官方連結下載，不打包。",
@@ -7858,7 +7863,13 @@ BILI_LOGIN_NOTE = ("Bilibili 登入用 QR 掃碼（手機 B站 App 掃描確認�
                    "passport 為非官方文件端點、可能失效；會員/地區/付費"
                    "只用帳號本身權限，不繞過。官方嵌入播放器若跳出登入"
                    "提示，可關閉提示繼續匿名播放（畫質與官方字幕軌可能"
-                   "受限）。")
+                   "受限）。注意：QR 登入只套用到本程式的官方字幕軌/"
+                   "留言/彈幕呼叫，不會套用到嵌入播放器（跨來源 iframe "
+                   "塞不了 cookie，本程式不假裝已登入播放器）。播放器"
+                   "跳登入或 30 秒試看時：同一瀏覽器先開 bilibili.com "
+                   "登入再按「重載播放器」（第三方 cookie 可能仍被瀏覽器"
+                   "擋下）、或在播放器降 480P/360P、或按「在 Bilibili "
+                   "開啟」官方頁播放。")
 
 class BilibiliError(RuntimeError):
     def __init__(self, message, kind="error", code=None):
@@ -8663,8 +8674,14 @@ def bilibili_subtitle_tracks(bvid, cid, aid=None):
         params["bvid"] = bvid
     elif aid:
         params["aid"] = aid
+    had_cookie = bool(bilibili_cookie_header())
     resp = _bili_signed_json("https://api.bilibili.com/x/player/wbi/v2",
                              params, cookie=bilibili_cookie_header())
+    if resp.get("code") == -101 and had_cookie:
+        _bili_session_clear()
+        raise BilibiliError("Bilibili 登入已失效（code -101），session "
+                            "已清除。下一步：重新掃碼登入後再查官方"
+                            "字幕軌。", "forbidden", code=-101)
     err = _bili_api_error(resp, "字幕軌查詢")
     if err:
         raise err
@@ -9040,18 +9057,35 @@ def bilibili_qr_poll():
                "saved_at": time.time(), "uname": "", "mid": ""}
     storage = _bili_session_save(session)
     _bili_qr_pending.update(key="", expires_at=0)
+    # 取得 session 不等於登入成功：先向 Bilibili 驗證帳號才回 done，
+    # 驗證不過清除、不假成功（v1.6.21 修假成功）。
     account = bilibili_account(force=True)
-    if account.get("uname"):
-        session["uname"] = account["uname"]
-        session["mid"] = account.get("mid") or ""
-        _bili_session_save(session)
+    if account.get("logged_in") is False:
+        _bili_session_clear()
+        return {"status": "error", "code": code,
+                "message": "掃碼完成但 Bilibili 不認這組登入 session"
+                           "（可能已失效或被風控），已清除。下一步："
+                           "重新產生 QR 再掃一次；仍失敗請到官方頁"
+                           "登入觀看。",
+                "auth": bilibili_auth_status()}
+    if account.get("logged_in") is not True:
+        return {"status": "unverified", "code": code,
+                "message": "已取得登入 session，但帳號驗證未完成（"
+                           + (account.get("error") or "網路/風控") +
+                           "），不宣稱登入成功。下一步：按「重新確認"
+                           "登入狀態」；仍未確認請登出後重新掃碼。",
+                "storage": storage, "auth": bilibili_auth_status()}
+    session["uname"] = account.get("uname") or ""
+    session["mid"] = account.get("mid") or ""
+    _bili_session_save(session)
     return {"status": "done", "code": 0,
             "message": "Bilibili 登入成功"
                        + (f"（{account['uname']}）" if account.get("uname")
                           else "")
-                       + "：官方字幕軌、留言/彈幕發言可用；session "
+                       + "：官方字幕軌、留言/彈幕發言可用（嵌入播放器"
+                         "不受 QR 登入影響，見下方說明）；session "
                          "只存這台電腦，只送 bilibili.com。",
-            "storage": storage, "auth": bilibili_auth_status()}
+            "storage": storage, "auth": bilibili_auth_status(verify=True)}
 
 def bilibili_account(force=False):
     cookie = bilibili_cookie_header()
@@ -9073,7 +9107,8 @@ def bilibili_auth_status(verify=False):
     session = _bili_session_load()
     if not session:
         return {"logged_in": False, "uname": "", "mid": "",
-                "storage": "", "expired": False,
+                "storage": "", "expired": False, "state": "logged_out",
+                "verified": False,
                 "note": "尚未登入 Bilibili：掃碼登入後可用官方 CC/AI "
                         "字幕軌與留言/彈幕發言；不登入也能匿名播放、"
                         "搜尋、讀留言與彈幕。"}
@@ -9085,24 +9120,39 @@ def bilibili_auth_status(verify=False):
         pass
     status = {"logged_in": True, "uname": session.get("uname") or "",
               "mid": session.get("mid") or "", "expired": False,
+              "state": "unverified", "verified": False,
               "storage": ("Windows DPAPI 加密" if storage == "dpapi"
                           else "本機檔案（權限限制，非 Windows 無 DPAPI）"),
               "note": "session 只存這台電腦、不進設定匯出、只送 "
                       "bilibili.com；會員/地區/付費只用帳號本身權限，"
                       "不繞過。"}
     if verify:
+        cached = _bili_auth_cache.get("status")
+        if cached and time.time() - _bili_auth_cache.get("at", 0) < 60 \
+                and cached.get("mid") == status["mid"]:
+            return dict(cached)
         account = bilibili_account(force=True)
         if account.get("logged_in") is False:
             _bili_session_clear()
             return {"logged_in": False, "uname": "", "mid": "",
-                    "storage": "", "expired": True,
-                    "note": "Bilibili 登入已過期，session 已清除。"
+                    "storage": "", "expired": True, "state": "expired",
+                    "verified": True,
+                    "note": "Bilibili 登入已失效，session 已清除。"
                             "下一步：重新掃碼登入。"}
-        if account.get("uname"):
-            status["uname"] = account["uname"]
-            status["mid"] = account["mid"]
-        if account.get("error"):
-            status["note"] += "（" + account["error"] + "）"
+        if account.get("logged_in") is True:
+            status["state"] = "logged_in"
+            status["verified"] = True
+            if account.get("uname"):
+                status["uname"] = account["uname"]
+                status["mid"] = account["mid"]
+            _bili_auth_cache.update(at=time.time(), status=dict(status))
+        elif account.get("error"):
+            # 驗證不到（網路/風控）：不冒充已登入，也不清除 session
+            status["note"] = ("登入狀態未確認（" + account["error"] +
+                              "）。下一步：按「重新確認登入狀態」；"
+                              "若持續未確認，登出後重新掃碼登入。")
+    else:
+        status["note"] += "（尚未向 Bilibili 驗證，開啟影片頁會自動確認。）"
     return status
 
 def bilibili_logout():
@@ -9145,10 +9195,16 @@ def _bili_post_form(url, fields):
                             "本程式不繞風控。下一步：稍後再試，或到"
                             "官方頁發言。", "risk")
     try:
-        return json.loads(body.decode("utf-8", "replace"))
+        resp = json.loads(body.decode("utf-8", "replace"))
     except Exception:
         raise BilibiliError("Bilibili 發言回應不是 JSON（介面可能已變更）",
                             "parse")
+    if resp.get("code") == -101:  # 帳號未登入：session 已失效
+        _bili_session_clear()
+        raise BilibiliError("Bilibili 登入已失效（code -101），session "
+                            "已清除。下一步：重新掃碼登入後再發言。",
+                            "forbidden", code=-101)
+    return resp
 
 def bilibili_post_comment(aid, message, root_id=""):
     message = (message or "").strip()
@@ -9249,9 +9305,11 @@ def parse_youtube_comments(data):
             rc = int(str(toolbar.get("replyCount") or "0").replace(",", ""))
         except Exception:
             rc = 0
+        _txt = ((props.get("content") or {}).get("content") or "").strip()
+        if not _txt:
+            continue  # 空白留言不顯示空列
         comments.append(_comment_item(
-            cid, author.get("displayName") or "",
-            ((props.get("content") or {}).get("content") or ""),
+            cid, author.get("displayName") or "", _txt,
             props.get("publishedTime") or "",
             toolbar.get("likeCountNotliked")
             or toolbar.get("likeCountLiked") or "",
@@ -9266,6 +9324,9 @@ def parse_youtube_comments(data):
             published, _e3 = _yt_runs(
                 (r.get("publishedTimeText") or {}).get("runs"))
             likes, _e4 = _yt_runs((r.get("voteCount") or {}).get("runs"))
+            if not (text or "").strip() or r["commentId"] in seen:
+                continue
+            seen.add(r["commentId"])
             comments.append(_comment_item(
                 r["commentId"], author, text, published, likes,
                 pinned=bool(r.get("pinnedCommentBadge"))))
@@ -9374,11 +9435,11 @@ def parse_bilibili_comments(data):
     comments, seen = [], set()
     for r in data.get("top_replies") or []:
         item = _bili_comment_item(r, pinned=True)
-        if item["id"] not in seen:
+        if item["text"] and item["id"] not in seen:
             seen.add(item["id"]); comments.append(item)
     for r in data.get("replies") or []:
         item = _bili_comment_item(r)
-        if item["id"] not in seen:
+        if item["text"] and item["id"] not in seen:
             seen.add(item["id"]); comments.append(item)
     cursor = data.get("cursor") or {}
     return {"comments": comments,
@@ -9395,10 +9456,30 @@ def bilibili_comments(aid, sort="hot", next_cursor=None, ps=20, use_cookie=True)
               "ps": max(1, min(int(ps or 20), 30)), "plat": 1}
     if next_cursor is not None:
         params["next"] = next_cursor
-    resp = _bili_signed_json(
-        "https://api.bilibili.com/x/v2/reply/wbi/main", params,
-        cookie=bilibili_cookie_header() if use_cookie else "")
+    had_cookie = bool(use_cookie and bilibili_cookie_header())
+    try:
+        resp = _bili_signed_json(
+            "https://api.bilibili.com/x/v2/reply/wbi/main", params,
+            cookie=bilibili_cookie_header() if use_cookie else "")
+    except BilibiliError as e:
+        if e.kind == "risk" and not had_cookie:
+            raise BilibiliError(
+                str(e) + " 下一步：掃碼登入 Bilibili 後改以登入身分"
+                "讀留言，或到官方頁看留言；本程式不繞風控。",
+                "risk", code=e.code)
+        raise
     code = resp.get("code")
+    if code == -101 and had_cookie:
+        # session 已失效：清除後退匿名讀一次，不假裝登入讀取
+        _bili_session_clear()
+        page = bilibili_comments(aid, sort=sort,
+                                 next_cursor=next_cursor, ps=ps,
+                                 use_cookie=False)
+        page["note"] = ("Bilibili 登入已失效（session 已清除），"
+                        "本次改匿名讀留言。下一步：重新掃碼登入。"
+                        + (page.get("note") or ""))
+        page["auth_expired"] = True
+        return page
     if code == -403:
         raise BilibiliError("Bilibili 留言介面拒絕請求（code -403，"
                             "可能需登入或風控）。下一步：稍後再試，"
@@ -9416,16 +9497,30 @@ def bilibili_comments(aid, sort="hot", next_cursor=None, ps=20, use_cookie=True)
 def bilibili_comment_replies(aid, root_id, pn=1, ps=20, use_cookie=True):
     if not aid or not root_id:
         raise ValueError("缺少留言串資訊，請重新載入留言")
+    had_cookie = bool(use_cookie and bilibili_cookie_header())
     resp = _bili_signed_json(
         "https://api.bilibili.com/x/v2/reply/reply",
         {"type": 1, "oid": int(aid), "root": int(root_id),
          "ps": max(1, min(int(ps or 20), 30)), "pn": max(1, int(pn or 1))},
         cookie=bilibili_cookie_header() if use_cookie else "")
+    if resp.get("code") == -101 and had_cookie:
+        _bili_session_clear()
+        page = bilibili_comment_replies(aid, root_id, pn=pn, ps=ps,
+                                        use_cookie=False)
+        page["note"] = ("Bilibili 登入已失效（session 已清除），"
+                        "本次改匿名讀回覆。下一步：重新掃碼登入。"
+                        + (page.get("note") or ""))
+        page["auth_expired"] = True
+        return page
     err = _bili_api_error(resp, "留言回覆查詢")
     if err:
         raise err
     data = resp.get("data") or {}
-    comments = [_bili_comment_item(r) for r in data.get("replies") or []]
+    comments, _seen = [], set()
+    for r in data.get("replies") or []:
+        _it = _bili_comment_item(r)
+        if _it["text"] and _it["id"] not in _seen:
+            _seen.add(_it["id"]); comments.append(_it)
     page_info = data.get("page") or {}
     total = page_info.get("count") or len(comments)
     return {"comments": comments, "total": total,
@@ -9461,7 +9556,7 @@ def translate_comments(comments, cfg, target_lang="zh-TW", chat_fn=None):
             c["translated"] = finalize_traditional(text, target)
             info["converted"] += 1
             continue
-        wanted.setdefault(text[:500], []).append(i)
+        wanted.setdefault(text, []).append(i)  # 長留言不截斷翻譯
     sig = (cfg.get("cloud_endpoint"), cloud_model_for(cfg, "translate"),
            cfg.get("translate_provider"), cfg.get("translate_model"))
     to_send = []
@@ -9517,7 +9612,8 @@ def translate_comments(comments, cfg, target_lang="zh-TW", chat_fn=None):
     return out, info
 
 def video_comments(platform, cfg, url="", sort="hot", token="",
-                   next_cursor=None, api_key="", client_version=""):
+                   next_cursor=None, api_key="", client_version="",
+                   translate=True):
     platform = (platform or "").lower()
     if platform == "twitch":
         return {"platform": "twitch", "comments": [], "status": "na",
@@ -9541,9 +9637,18 @@ def video_comments(platform, cfg, url="", sort="hot", token="",
         return {"platform": platform, "comments": [], "status": "na",
                 "note": "此平台不支援留言讀取（支援 YouTube 與 Bilibili "
                         "影片；Twitch 請用聊天室翻譯）。"}
-    comments, tinfo = translate_comments(page.get("comments") or [], cfg)
-    page["comments"] = comments
-    page["translate"] = tinfo
+    if translate:
+        comments, tinfo = translate_comments(
+            page.get("comments") or [], cfg)
+        page["comments"] = comments
+        page["translate"] = tinfo
+    else:
+        # 原文先顯示：譯文由 /api/comments/translate 後補，
+        # 翻譯慢/失敗不擋原文（v1.6.21）
+        page["translate"] = {"translated": 0, "converted": 0,
+                             "cache_hits": 0, "engine": "", "error": "",
+                             "note": "原文已載入，譯文翻譯中…",
+                             "pending": True}
     page["platform"] = platform
     return page
 
@@ -9906,7 +10011,9 @@ body.fs-zoom-lock{overflow:hidden}
 #playerStage{position:absolute;inset:0;transition:transform .35s ease}
 #player{height:100%}
 /* 翻面/退出/字幕鈕都在 #fsDock 內（右側中段），不再各自壓角落 */
-.comment{padding:10px 6px;border-bottom:1px solid #2a3752;word-break:break-word}
+.comment{padding:10px 6px;border-bottom:1px solid #2a3752;word-break:break-word;overflow-wrap:anywhere}
+#commentsList{max-height:520px;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;touch-action:pan-y;scrollbar-gutter:stable}
+.comment .ctext{white-space:pre-wrap;overflow-wrap:anywhere}
 .comment .meta{font-size:.85em;color:var(--mut);margin-bottom:2px}
 .comment .author{color:#8fc3ff;font-weight:600}
 .comment .pin{background:#7a4b00;border-radius:6px;padding:1px 6px;font-size:12px;color:#ffd98a}
@@ -10062,7 +10169,12 @@ input,select,textarea{scroll-margin-bottom:45vh;font-size:16px}
      <div id="biliQrMsg" class="mut" role="status"></div>
      <button class="ghost" onclick="biliQrStart()">重新產生 QR</button>
     </div>
-    <p class="mut">掃碼登入用途：官方 CC/AI 字幕軌、留言/彈幕發言（預覽確認才送出）。passport 為非官方文件端點、可能失效；session 以 Windows DPAPI 加密只存這台電腦、不進設定匯出、只送 bilibili.com；不要求貼 SESSDATA、不讀瀏覽器 Cookie。會員/地區/付費只用帳號本身權限，不繞過。</p>
+    <p class="mut">掃碼登入用途：官方 CC/AI 字幕軌、留言/彈幕發言（預覽確認才送出）。passport 為非官方文件端點、可能失效；session 以 Windows DPAPI 加密只存這台電腦、不進設定匯出、只送 bilibili.com；不要求貼 SESSDATA、不讀瀏覽器 Cookie。會員/地區/付費只用帳號本身權限，不繞過。<b>QR 登入不會套用到嵌入播放器</b>（跨來源 iframe 塞不了 cookie）；播放器跳登入或 30 秒試看：同一瀏覽器先開 bilibili.com 登入再按「重載播放器」（第三方 cookie 可能仍被擋）、或在播放器降 480P/360P、或官方頁播放。</p>
+    <div class="row">
+     <button class="ghost" onclick="window.open('https://www.bilibili.com/','_blank','noopener')">開啟 bilibili.com 登入（同一瀏覽器）</button>
+     <button class="ghost" onclick="reloadBiliPlayer()">重載播放器</button>
+     <button class="ghost" onclick="loadBiliAuth(true)">重新確認登入狀態</button>
+    </div>
     <label>發彈幕（需登入，先預覽確認才送出）</label>
     <div class="row"><input id="biliDanmakuText" placeholder="要發的彈幕內容（以目前計時位置送出）">
     <button class="ghost" onclick="biliDanmakuPreview()">預覽確認發彈幕</button></div>
@@ -10169,7 +10281,7 @@ input,select,textarea{scroll-margin-bottom:45vh;font-size:16px}
   <h3 style="margin-top:0">影片留言（YouTube / Bilibili）</h3>
   <p class="mut">留言譯文走目前引擎，原文/譯文可切換；留言關閉不假造、不讀 Cookie，Twitch 請用聊天室翻譯。</p>
   <div class="row">
-   <div><label>排序</label><select id="commentsSort"><option value="hot">熱門</option><option value="new">最新</option></select></div>
+   <div><label>排序</label><select id="commentsSort" onchange="if(commentsState.items.length||commentsState.url)loadComments(true)"><option value="hot">熱門</option><option value="new">最新</option></select></div>
    <button onclick="loadComments(true)">載入留言</button>
    <button class="ghost" id="commentsLangBtn" onclick="toggleCommentsLang()">顯示：譯文</button>
   </div>
@@ -10691,7 +10803,7 @@ async function init(){loadUpdateStatus();const s=await api('/api/status');cfg=s.
  renderSearchHistory(h.history);
  if(s.pipeline&&s.pipeline.diagnostics)document.getElementById('diag').textContent=s.pipeline.diagnostics.summary;
  if(s.features)renderFeatureStatus(s.features);
- if(s.features&&s.features.bilibili_auth)renderBiliAuth(s.features.bilibili_auth);else loadBiliAuth(false);
+ if(s.features&&s.features.bilibili_auth)renderBiliAuth(s.features.bilibili_auth);loadBiliAuth(true);
  document.getElementById('chatMode').value=cfg.chat_translate_mode||'auto';
  document.getElementById('chatLangs').value=cfg.chat_translate_langs||'ja,en,ko';
  document.getElementById('chatOnlyTranslated').value=cfg.chat_only_translated?'1':'0';
@@ -11083,7 +11195,7 @@ function renderBiliBar(info){biliInfo=info;const bar=document.getElementById('bi
  if(pm)pm.innerHTML=pb.level==='blocked'
   ?'<span class="err">'+escapeHtml(pb.message||'')+'</span> 下一步：'+escapeHtml(pb.next_step||'')
   :pb.level==='warn'?escapeHtml(pb.message||'')+' 下一步：'+escapeHtml(pb.next_step||''):'';
- renderMicSubPanel(info);renderBiliClock();loadBiliAuth(false)}
+ renderMicSubPanel(info);renderBiliClock();loadBiliAuth(true)}
 function openBiliOfficial(){const u=(biliInfo&&(biliInfo.open_url||biliInfo.canonical_url))||currentUrl
   ||document.getElementById('url').value.trim();
  if(!u){alert('還沒有載入 Bilibili 影片：請先在上方貼上 Bilibili 連結並載入，或搜尋點選影片，再按官方開啟。');
@@ -12215,7 +12327,8 @@ async function cancelSelftest(){
  }catch(e){alert('取消失敗：'+e.message)}}
 
 /* v1.6.17 影片留言讀取＋翻譯 */
-let commentsState={platform:'',url:'',sort:'hot',token:'',nextCursor:null,
+let commentsLoading=false;
+let commentsState={platform:'',url:'',sort:'hot',token:'',nextCursor:null,emptyNote:'',
  apiKey:'',clientVersion:'',aid:null,showTranslated:true,items:[]};
 function commentsPlatform(url){
  if(/youtube\.com|youtu\.be/i.test(url))return 'youtube';
@@ -12230,7 +12343,7 @@ function commentHtml(c,idx){
   +(c.time_label?' · '+escapeHtml(c.time_label):'')
   +(c.likes!==''&&c.likes!=null?' · 👍 '+escapeHtml(String(c.likes)):'')
   +(c.reply_count?' · '+c.reply_count+' 則回覆':'')+'</div>'
-  +'<div>'+escapeHtml(main||'')+'</div>';
+  +'<div class="ctext">'+escapeHtml(main||'')+'</div>';
  if(showTr&&c.text&&c.text!==c.translated)h+='<div class="orig">原文：'+escapeHtml(c.text)+'</div>';
  if(!commentsState.showTranslated&&c.translated)h+='<div class="orig">譯文：'+escapeHtml(c.translated)+'</div>';
  if((c.reply_count>0||c.replies_token||c.root_id)&&idx!=null)
@@ -12238,18 +12351,35 @@ function commentHtml(c,idx){
    +'<div class="replies hidden" id="commentReplies'+idx+'"></div>';
  return h+'</div>'}
 function renderComments(){
- document.getElementById('commentsList').innerHTML=
-  commentsState.items.map((c,i)=>commentHtml(c,i)).join('');
+ document.getElementById('commentsList').innerHTML=commentsState.items.length?
+  commentsState.items.map((c,i)=>commentHtml(c,i)).join('')
+  :'<div class="mut" style="padding:10px 6px">'+escapeHtml(commentsState.emptyNote||'目前沒有留言可顯示。')+'</div>';
  document.getElementById('commentsLangBtn').textContent=
   '顯示：'+(commentsState.showTranslated?'譯文':'原文')}
 function toggleCommentsLang(){
  commentsState.showTranslated=!commentsState.showTranslated;renderComments()}
 async function loadComments(reset){
+ if(commentsLoading)return;commentsLoading=true;
+ try{await loadCommentsInner(reset)}finally{commentsLoading=false}}
+async function translateCommentsLater(items){
+ if(!items||!items.length)return;
+ try{const d=await api('/api/comments/translate',{method:'POST',
+   body:JSON.stringify({comments:items.map(c=>({id:c.id,text:c.text}))})});
+  const byId={};(d.comments||[]).forEach(c=>{byId[c.id]=c.translated||''});
+  let changed=false;
+  commentsState.items.forEach(c=>{if(byId[c.id]&&c.translated!==byId[c.id]){c.translated=byId[c.id];changed=true}});
+  commentsState.items.forEach(c=>{(c._replies||[]).forEach(r=>{if(byId[r.id]){r.translated=byId[r.id];changed=true}})});
+  if(changed)renderComments();
+  const st=document.getElementById('commentsStatus');
+  if(d.translate&&d.translate.note)st.textContent=st.textContent.replace(/原文已載入，譯文翻譯中… ?/,'')+' '+d.translate.note;
+ }catch(e){const st=document.getElementById('commentsStatus');
+  st.textContent=st.textContent.replace(/原文已載入，譯文翻譯中… ?/,'')+' 譯文補翻失敗（'+e.message+'），原文保留，可重新載入留言再試。'}}
+async function loadCommentsInner(reset){
  const st=document.getElementById('commentsStatus');
  const url=document.getElementById('url').value.trim()||currentUrl;
  if(reset){commentsState={platform:commentsPlatform(url),url,
    sort:document.getElementById('commentsSort').value,token:'',
-   nextCursor:null,apiKey:'',clientVersion:'',aid:null,
+   nextCursor:null,apiKey:'',clientVersion:'',aid:null,emptyNote:'',
    showTranslated:commentsState.showTranslated,items:[]};
   document.getElementById('commentsList').innerHTML=''}
  if(!url){st.innerHTML='<span class="err">還沒有載入影片：請先在上方貼上 YouTube/Bilibili 連結並載入，再讀留言。</span>';
@@ -12258,11 +12388,11 @@ async function loadComments(reset){
   st.textContent='Twitch 沒有影片留言區，不適用留言讀取；直播聊天請用上方聊天室翻譯。';return}
  if(!commentsState.platform){
   st.innerHTML='<span class="err">辨識不到平台：留言支援 YouTube 與 Bilibili 影片連結。</span>';return}
- st.textContent='讀取留言中…（翻譯走目前引擎，批次處理可能要幾秒）';
+ st.textContent='讀取留言中…（原文先顯示，譯文後補）';
  try{const d=await api('/api/comments',{method:'POST',body:JSON.stringify({
    platform:commentsState.platform,url:commentsState.url,sort:commentsState.sort,
    token:reset?'':commentsState.token,
-   next_cursor:reset?null:commentsState.nextCursor,
+   next_cursor:reset?null:commentsState.nextCursor,translate:false,
    api_key:commentsState.apiKey,client_version:commentsState.clientVersion})});
   const page=d.page||{};
   commentsState.token=page.next_token||'';
@@ -12270,8 +12400,11 @@ async function loadComments(reset){
   commentsState.apiKey=page.api_key||commentsState.apiKey;
   commentsState.clientVersion=page.client_version||commentsState.clientVersion;
   if(page.aid)commentsState.aid=page.aid;
-  commentsState.items=commentsState.items.concat(page.comments||[]);
-  renderComments();
+  const _seen=new Set(commentsState.items.map(c=>c.id));
+  const _new=(page.comments||[]).filter(c=>c.text&&!_seen.has(c.id));
+  commentsState.items=commentsState.items.concat(_new);
+  commentsState.emptyNote=page.note||'目前沒有讀到留言（可能尚無留言，或留言區已關閉/審核中）。';
+  renderComments();translateCommentsLater(_new);
   const total=page.total_label||(page.all_count!=null?'共 '+page.all_count+' 則':'');
   st.textContent=(page.note||('已載入 '+commentsState.items.length+' 則留言'+(total?'（'+total+'）':'')+'。'))
    +((page.translate&&page.translate.note)?' '+page.translate.note:'');
@@ -12288,10 +12421,12 @@ async function loadCommentReplies(idx,btn){
  try{const d=await api('/api/comments/replies',{method:'POST',body:JSON.stringify({
    platform:commentsState.platform,token:c.replies_token||'',
    api_key:commentsState.apiKey,client_version:commentsState.clientVersion,
-   aid:commentsState.aid,root_id:c.root_id||c.id})});
-  const page=d.page||{};c._replies=page.comments||[];
+   aid:commentsState.aid,root_id:c.root_id||c.id,translate:false})});
+  const page=d.page||{};const _rs=new Set();c._replies=(page.comments||[]).filter(r=>r.text&&!_rs.has(r.id)&&_rs.add(r.id));
   box.innerHTML=c._replies.length?c._replies.map(r=>commentHtml(r,null)).join('')
    :'<span class="mut">'+escapeHtml(page.note||'這串目前沒有可讀的回覆。')+'</span>';
+  if(c._replies.length)translateCommentsLater(c._replies).then(()=>{
+   if(!box.classList.contains('hidden'))box.innerHTML=c._replies.map(r=>commentHtml(r,null)).join('')});
  }catch(e){box.innerHTML='<span class="err">回覆讀取失敗：'+escapeHtml(e.message)+'。下一步：稍後再展開一次。</span>'}}
 async function commentPostPreview(){
  const msg=document.getElementById('commentPostMsg');
@@ -12311,10 +12446,13 @@ let biliQrTimer=null,biliQrDeadline=0;
 function renderBiliAuth(a){
  if(!a)return;
  const st=document.getElementById('biliAuthStatus');
- st.textContent=a.logged_in?('Bilibili 已登入'+(a.uname?'（'+a.uname+'）':'')
-   +'：官方 CC/AI 字幕軌、留言/彈幕發言可用。session 保存：'+(a.storage||'本機')+'。'+(a.note||''))
+ const state=a.state||(a.logged_in?'unverified':'logged_out');
+ st.textContent=state==='logged_in'?('Bilibili 已登入'+(a.uname?'（'+a.uname+'）':'')
+   +'：官方 CC/AI 字幕軌、留言/彈幕發言可用（嵌入播放器不受 QR 登入影響）。session 保存：'+(a.storage||'本機')+'。'+(a.note||''))
+  :state==='expired'?('Bilibili 登入已失效，需重新掃碼登入。'+(a.note||''))
+  :state==='unverified'?('Bilibili 登入狀態未確認（不宣稱已登入）：'+(a.note||'按「重新確認登入狀態」。'))
   :(a.note||'尚未登入 Bilibili：掃碼登入後可用官方字幕軌與留言/彈幕發言；不登入也能匿名播放、搜尋、讀留言與彈幕。');
- document.getElementById('biliLogoutBtn').classList.toggle('hidden',!a.logged_in);
+ document.getElementById('biliLogoutBtn').classList.toggle('hidden',!(a.logged_in||a.state==='unverified'));
  document.getElementById('biliQrBtn').textContent=a.logged_in?'重新掃碼登入 Bilibili':'QR 掃碼登入 Bilibili'}
 async function loadBiliAuth(verify){
  try{const d=await api('/api/bilibili/auth/status'+(verify?'?verify=1':''));
@@ -12341,9 +12479,14 @@ async function biliQrPoll(){
   if(poll.status==='done'){clearInterval(biliQrTimer);
    document.getElementById('biliQrArea').classList.add('hidden');
    renderBiliAuth(poll.auth);loadBiliAuth(true)}
-  else if(poll.status==='expired'||poll.status==='error'||poll.status==='idle'){
-   clearInterval(biliQrTimer)}
+  else if(poll.status==='expired'||poll.status==='error'||poll.status==='idle'||poll.status==='unverified'){
+   clearInterval(biliQrTimer);if(poll.auth)renderBiliAuth(poll.auth);loadBiliAuth(true)}
  }catch(e){msg.innerHTML='<span class="err">登入狀態查詢失敗（'+escapeHtml(e.message)+'）：下一輪自動重試；若持續失敗，請重新產生 QR。</span>'}}
+async function reloadBiliPlayer(){
+ if(!biliInfo){alert('還沒有載入 Bilibili 影片：請先貼上連結載入，再重載播放器。');return}
+ try{await reloadBiliEmbed();
+  document.getElementById('biliSubMsg').textContent='播放器已重載（以目前計時位置）。若仍跳登入/30 秒試看：確認同一瀏覽器已登入 bilibili.com，或在播放器降 480P/360P，或改官方頁播放。'}
+ catch(e){alert('重載播放器失敗：'+e.message+'。下一步：稍後再按一次，或官方頁播放。')}}
 async function biliLogout(){
  if(!confirm('登出 Bilibili？本機 session 會清除，回到匿名模式（播放/搜尋/留言/彈幕照常）。'))return;
  try{const d=await api('/api/bilibili/auth/logout',{method:'POST',body:'{}'});
@@ -12878,7 +13021,8 @@ def make_handler(app):
                 if u.path == "/api/selftest/status":
                     return self._json({"ok": True, "selftest": selftest_snapshot()})
                 if u.path == "/api/bilibili/auth/status":
-                    verify = (qs.get("verify") or ["0"])[0] in ("1", "true")
+                    # 預設驗證（60 秒快取）：失效不假裝已登入
+                    verify = (qs.get("verify") or ["1"])[0] in ("1", "true")
                     return self._json({"ok": True,
                                        "auth": bilibili_auth_status(verify=verify)})
                 if u.path == "/api/bridge/export":
@@ -13358,7 +13502,17 @@ def make_handler(app):
                         token=body.get("token") or "",
                         next_cursor=body.get("next_cursor"),
                         api_key=body.get("api_key") or "",
-                        client_version=body.get("client_version") or "")})
+                        client_version=body.get("client_version") or "",
+                        translate=body.get("translate") is not False)})
+                if u.path == "/api/comments/translate":
+                    _items = body.get("comments") or []
+                    if not isinstance(_items, list):
+                        raise ValueError("comments 必須是陣列")
+                    _items = [c for c in _items[:60]
+                              if isinstance(c, dict)]
+                    _out, _tinfo = translate_comments(_items, cfg)
+                    return self._json({"ok": True, "comments": _out,
+                                       "translate": _tinfo})
                 if u.path == "/api/comments/replies":
                     platform = (body.get("platform") or "").lower()
                     if platform == "youtube":
@@ -13371,9 +13525,14 @@ def make_handler(app):
                             pn=body.get("pn") or 1)
                     else:
                         raise ValueError("此平台不支援留言回覆串")
-                    comments, tinfo = translate_comments(
-                        page.get("comments") or [], cfg)
-                    page["comments"] = comments; page["translate"] = tinfo
+                    if body.get("translate") is not False:
+                        comments, tinfo = translate_comments(
+                            page.get("comments") or [], cfg)
+                        page["comments"] = comments
+                        page["translate"] = tinfo
+                    else:
+                        page["translate"] = {"note": "原文已載入，譯文翻譯中…",
+                                             "pending": True}
                     page["platform"] = platform
                     return self._json({"ok": True, "page": page})
                 if u.path == "/api/comments/post":

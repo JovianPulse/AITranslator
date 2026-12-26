@@ -13,8 +13,8 @@ class TestV1616(unittest.TestCase):
         app.clear_stt_failure_cooldown()
 
     def test_version_changelog(self):
-        self.assertEqual(app.VERSION, "1.6.20")
-        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.20")
+        self.assertEqual(app.VERSION, "1.6.21")
+        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.21")
         j = " ".join(next(c for c in app.CHANGELOG if c["version"] == "1.6.16")["items"])  # v1.6.16 條目
         for k in ("tensor(int64)", "粵語", "whisper.cpp", "-l",
                   "自動退", "實際使用的辨識引擎", "診斷詳情", "對方"):

@@ -75,12 +75,12 @@ jobs:
             愛翻譯（AI 翻譯）Windows 本地版 ${{ github.ref_name }}（preview prerelease）
 
             ## 本版變更
-            - ②文字翻譯新增 PLaMo 3 Translate／Hy-MT3 一鍵範本（預設品質級、自填金鑰遮罩保存、非預設、不改①辨識；失敗退回原引擎並明示）。
-            - 新增本地翻譯模型目錄四級（預設推薦品質級 8B／7B、記憶體不足降級）＋llama.cpp／Ollama 本地端點範本；權重確認後才從官方連結下載，不打包。
-            - 兩者純文字翻譯：圖文先 OCR 只翻文字；官方 prompt、簡轉繁把關、不強制句尾句點。
-            - 說明精簡：程式內長說明縮成一句白話、邊界各一句，功能不刪。
+            - B站登入不再假成功：掃碼後先驗證帳號才顯示成功，失效自動清除引導重登；狀態分已登入（帳號）／未登入／已失效／未確認。session 照舊 DPAPI 加密只存本機、登出清除。
+            - 播放器邊界講清：QR 登入不套用到嵌入播放器（跨來源塞不了 cookie）；30 秒試看引導同瀏覽器先登入 bilibili.com 再重載播放器、或降 480P／360P、或官方頁播放。
+            - 留言修復：原文先顯示、譯文後補；長留言不截斷、去重、防連按、獨立捲動、排序自動重載；B站已登入帶 session 讀、失效退匿名明示、412 引導；插件留言代理形狀不變。
+            - Google／Twitch 入口盤點無死按鈕：直接發言未內建明示＋複製貼上備援，Twitch 登入逐步引導維持。
 
             安裝：下載 ZIP（需 Python 3.10+）解壓後雙擊 `AILiveTranslate/start.bat`，瀏覽器開 `http://127.0.0.1:8772`，黑色視窗不要關。
-            簽章／影響：preview 未簽章、未正式發布；覆蓋更新保留 `data/` 設定與金鑰，ffmpeg（LGPL）與 yt-dlp 不內建、由元件頁觸發下載。
-            待實測：真金鑰實翻（兩供應商）、本地 GGUF 實跑與 Windows 真機（mock 驗證，不宣稱真 API 已通）。
+            簽章／影響：preview 未簽章（unsigned）、一般 Python ZIP（原始碼可見，靠 EULA）；覆蓋更新保留 `data/` 設定／金鑰／登入，ffmpeg（LGPL）與 yt-dlp 不內建、確認才下載。
+            待實測：真帳號掃碼登入、登入後官方字幕軌、嵌入播放超過 30 秒與 Windows 真機。
             詳細：[功能矩陣](https://github.com/JovianPulse/AITranslator/blob/main/docs/FEATURES.md)・[已知問題與待辦](https://github.com/JovianPulse/AITranslator/blob/main/docs/ISSUES.md)

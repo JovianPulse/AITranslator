@@ -36,11 +36,11 @@ class FakeResp:
 
 class TestVersion(unittest.TestCase):
     def test_version_changelog(self):
-        self.assertEqual(app.VERSION, "1.6.20")
-        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.20")
-        # v1.6.19 更新檢查條目在 CHANGELOG[1]（[0] 為 v1.6.20）
-        self.assertEqual(app.CHANGELOG[1]["version"], "1.6.19")
-        j = " ".join(app.CHANGELOG[1]["items"])
+        self.assertEqual(app.VERSION, "1.6.21")
+        self.assertEqual(app.CHANGELOG[0]["version"], "1.6.21")
+        # v1.6.19 更新檢查條目在 CHANGELOG[2]（[0] 為 v1.6.21）
+        self.assertEqual(app.CHANGELOG[2]["version"], "1.6.19")
+        j = " ".join(app.CHANGELOG[2]["items"])
         for k in ("自動檢查更新", "windows-v", "ETag", "暫時查不到",
                   "確認才下載", "備份", "保留"):
             self.assertIn(k, j)
@@ -258,7 +258,7 @@ class TestEndpoints(unittest.TestCase):
                     f"http://127.0.0.1:{port}/api/update/status", timeout=5) as r:
                 d = json.loads(r.read())
             self.assertIn("update", d)
-            self.assertEqual(d["update"]["current_version"], "1.6.20")
+            self.assertEqual(d["update"]["current_version"], "1.6.21")
         finally:
             server.shutdown()
 
