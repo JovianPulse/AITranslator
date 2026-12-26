@@ -124,6 +124,107 @@ public final class BiliQrCore {
         return sb.toString();
     }
 
+    // ---------- v1.6.28 session 套用播放器＋失效判定 ----------
+    public static final int NAV_LOGGED_IN = 1;
+    public static final int NAV_EXPIRED = 2;   // 明確未登入/失效
+    public static final int NAV_UNKNOWN = 3;   // 網路/風控等，不能判失效
+
+    /** nav 回應判定：只有明確 -101/未登入才算失效，其餘未知不誤殺。 */
+    public static int navState(JSONObject root) {
+        if (root == null) return NAV_UNKNOWN;
+        int code = root.optInt("code", -999);
+        JSONObject data = root.optJSONObject("data");
+        if (code == 0 && data != null
+                && data.optBoolean("isLogin", false))
+            return NAV_LOGGED_IN;
+        if (code == -101) return NAV_EXPIRED;
+        if (code == 0 && data != null
+                && data.has("isLogin")
+                && !data.optBoolean("isLogin", true))
+            return NAV_EXPIRED;
+        return NAV_UNKNOWN;
+    }
+
+    private static final String[] SESSION_NAMES = {"SESSDATA", "bili_jct",
+            "DedeUserID", "DedeUserID__ckMd5", "sid"};
+
+    /**
+     * session → WebView CookieManager 字串（只限 .bilibili.com）。
+     * 只輸出已知欄位，uname 等非 cookie 欄位不外送；值含分號/空白
+     * 者略過（防 cookie 注入）。
+     */
+    public static java.util.List<String> webViewCookieStrings(
+            Map<String, String> cookies) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        if (cookies == null) return out;
+        for (String name : SESSION_NAMES) {
+            String v = cookies.get(name);
+            if (v == null || v.isEmpty()) continue;
+            if (v.contains(";") || v.contains(" ") || v.contains("\n"))
+                continue;
+            out.add(name + "=" + v
+                    + "; Domain=.bilibili.com; Path=/; Secure");
+        }
+        return out;
+    }
+
+    /** 登出/失效時清除 WebView 內 B站 cookie 的過期字串。 */
+    public static java.util.List<String> webViewCookieClearStrings() {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        for (String name : SESSION_NAMES)
+            out.add(name + "=; Domain=.bilibili.com; Path=/; Secure"
+                    + "; Expires=Thu, 01 Jan 1970 00:00:00 GMT");
+        return out;
+    }
+
+    /**
+     * 解析 Cookie 標頭字串（官方登入頁 WebView 登入後由
+     * CookieManager 取回）→ session 欄位。只取已知名稱。
+     */
+    public static Map<String, String> parseCookieHeader(String header) {
+        Map<String, String> out = new LinkedHashMap<>();
+        if (header == null) return out;
+        for (String part : header.split(";")) {
+            String p = part.trim();
+            int eq = p.indexOf('=');
+            if (eq <= 0) continue;
+            String name = p.substring(0, eq).trim();
+            String value = p.substring(eq + 1).trim();
+            for (String w : SESSION_NAMES)
+                if (w.equals(name) && !value.isEmpty()
+                        && !"deleted".equals(value))
+                    out.put(name, value);
+        }
+        return out;
+    }
+
+    /** 同機跳 B站 App 的 QR 連結檢查：只准 passport.bilibili.com。 */
+    public static boolean isPassportQrUrl(String url) {
+        if (url == null) return false;
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile(
+                "^https://([^/:?#]+)", java.util.regex.Pattern.CASE_INSENSITIVE)
+                .matcher(url.trim());
+        return m.find()
+                && "passport.bilibili.com".equalsIgnoreCase(m.group(1));
+    }
+
+    /** 登入狀態一行文案（未登入/已登入帳號/已失效需重登），無假成功。 */
+    public static String statusText(boolean loggedIn, boolean expired,
+                                    String uname) {
+        String name = uname == null ? "" : uname.trim();
+        if (loggedIn)
+            return "Bilibili 已登入"
+                    + (name.isEmpty() ? "" : "（帳號 " + name + "）")
+                    + "：播放器/官方字幕/留言發言用你的帳號權限。";
+        if (expired)
+            return "Bilibili 登入已失效"
+                    + (name.isEmpty() ? "" : "（帳號 " + name + "）")
+                    + "，需重新登入：按「Bilibili QR 登入」同機確認，"
+                    + "未登入播 B站影片可能只試看 30 秒。";
+        return "Bilibili 未登入：登入後播放器解除試看限制、"
+                + "可用官方字幕與留言發言；不登入也能看公開留言。";
+    }
+
     /** nav 回應是否已登入＋帳號名稱；未登入回 null。 */
     public static String parseNavUname(JSONObject root) {
         if (root == null || root.optInt("code", -1) != 0) return null;

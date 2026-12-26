@@ -58,6 +58,7 @@ import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.view.View;
 import android.view.ViewGroup;
+import android.webkit.CookieManager;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -3610,6 +3611,12 @@ public class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        // v1.6.28：回 App 時把 B站登入套用到播放器並驗證是否失效
+        // （同機跳 B站 App 確認後回來，QR 輪詢自動完成登入）。
+        if (prefs != null && biliLoggedIn()) {
+            applyBiliCookiesToWebView();
+            verifyBiliSession(false, null);
+        }
         // 從「安裝未知來源」授權設定回來：已授權就提示繼續安裝
         if (prefs != null
                 && prefs.getBoolean("updateAwaitingInstallPerm", false)) {
@@ -4719,7 +4726,7 @@ public class MainActivity extends Activity {
         // Keystore 加密存本機，不進匯出/log/診斷）
         oauthSection.addView(label("Bilibili 登入（QR 掃碼）"));
         TextView biliQrGuide = infoText();
-        biliQrGuide.setText("QR 登入後可用官方字幕與發言（只用你的帳號權限）。");
+        biliQrGuide.setText("登入後播放器解除 30 秒試看、可用官方字幕與發言（只用你的帳號權限）。同機按「用 B站 App 確認登入」即可，不用掃自己螢幕。");
         oauthSection.addView(biliQrGuide);
         LinearLayout biliQrRow = new LinearLayout(this);
         Button biliQrLogin = btn("Bilibili QR 掃碼登入");
@@ -8822,7 +8829,9 @@ public class MainActivity extends Activity {
                     })
                     .setNeutralButton("開啟引導精靈",
                             (d, w) -> openChatAuthWizard(platform))
-                    .setNegativeButton("先用免登入複製貼上", null)
+                    .setNegativeButton("先用免登入複製貼上", (d, w) ->
+                            toast("免登入路徑：發言框輸入中文→"
+                                    + "「複製並開啟官方 App」貼上送出"))
                     .show();
         });
     }
@@ -10035,6 +10044,7 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) {}
     }
     private void loadBiliEmbed(BilibiliCore.Ref ref) {
+        applyBiliCookiesToWebView();
         biliMode = "embed";
         updateBiliBarButtons();
         // 桌面 UA 相容模式（使用者 2026-12-21 同意）：僅 Bilibili
@@ -10061,6 +10071,7 @@ public class MainActivity extends Activity {
      *  不讀/傳 Cookie、不偽造指紋、不繞地區/會員/付費；若官方頁要求
      *  登入或跳官方 App，攔截跳轉並保留「在 Bilibili 開啟」後路。 */
     private void loadBiliOfficialPage(BilibiliCore.Ref ref, String reason) {
+        applyBiliCookiesToWebView();
         biliMode = "official";
         updateBiliBarButtons();
         setWebDesktopUa(true);
@@ -10356,6 +10367,22 @@ public class MainActivity extends Activity {
                 "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 "
                         + "(KHTML, like Gecko) Chrome/120.0.6099.43 Mobile Safari/537.36");
         c.setRequestProperty("Referer", "https://www.bilibili.com/");
+        // v1.6.28：只對 bilibili.com 官方網域帶 cookie：匿名
+        // buvid（官方 finger/spi 發給瀏覽器，留言 -352 必需）＋
+        // 已登入時自己的 session；其他網域不送。
+        if (BilibiliCore.allowedHost(url)) {
+            StringBuilder cookie = new StringBuilder(
+                    BilibiliCore.buvidCookieHeader(
+                            prefs.getString("biliBuvid3", ""),
+                            prefs.getString("biliBuvid4", "")));
+            Map<String, String> session = biliSession();
+            if (session != null) {
+                if (cookie.length() > 0) cookie.append("; ");
+                cookie.append(BiliQrCore.cookieHeader(session));
+            }
+            if (cookie.length() > 0)
+                c.setRequestProperty("Cookie", cookie.toString());
+        }
         int code = c.getResponseCode();
         InputStream in = code >= 200 && code < 300
                 ? c.getInputStream() : c.getErrorStream();
@@ -13374,6 +13401,8 @@ public class MainActivity extends Activity {
     private volatile boolean commentsLoading = false;
     private boolean commentsLoadedOnce = false;
     private final ArrayList<CommentRow> commentRows = new ArrayList<>();
+    private final java.util.HashSet<String> commentSeenIds =
+            new java.util.HashSet<>(); // v1.6.28 跨頁去重
     private final LinkedHashMap<String, String> commentsCache =
             new LinkedHashMap<>();
 
@@ -13517,6 +13546,7 @@ public class MainActivity extends Activity {
         commentsNextToken = ""; commentsHotToken = ""; commentsNewToken = "";
         commentsBiliOffset = ""; commentsBiliAid = 0;
         commentRows.clear();
+        commentSeenIds.clear();
         if (commentsList != null) commentsList.removeAllViews();
         if (commentsMoreBtn != null) commentsMoreBtn.setVisibility(View.GONE);
         String status;
@@ -13525,7 +13555,7 @@ public class MainActivity extends Activity {
                     + "（免登入公開留言；留言關閉/會員限定會明示）。";
         else if (bili != null && !bili.isLive())
             status = "Bilibili 留言：展開後讀取熱門留言並翻譯"
-                    + "（公開評論介面，匿名唯讀，不讀 Cookie）。";
+                    + "（公開評論介面；已登入時用你的帳號權限讀取）。";
         else if (twCh != null)
             status = "Twitch 沒有影片留言區（留言不適用）："
                     + "即時聊天在上方聊天室面板翻譯。";
@@ -13647,6 +13677,46 @@ public class MainActivity extends Activity {
         return CommentsCore.parseYouTubeNext(new JSONObject(r[1]));
     }
 
+    /** 取匿名 buvid（官方 finger/spi，一次保存重用；失敗不擋留言）。 */
+    private void ensureBiliBuvid() {
+        if (!prefs.getString("biliBuvid3", "").isEmpty()) return;
+        try {
+            HttpURLConnection c = open(
+                    "https://api.bilibili.com/x/frontend/finger/spi",
+                    "GET", 15000);
+            c.setRequestProperty("User-Agent",
+                    "Mozilla/5.0 (Linux; Android 13; Pixel 7) "
+                            + "AppleWebKit/537.36 (KHTML, like Gecko) "
+                            + "Chrome/120.0.6099.43 Mobile Safari/537.36");
+            c.setRequestProperty("Referer", "https://www.bilibili.com/");
+            InputStream in = c.getInputStream();
+            ByteArrayOutputStream o = new ByteArrayOutputStream();
+            byte[] b = new byte[8192]; int n;
+            while ((n = in.read(b)) > 0 && o.size() < 200000)
+                o.write(b, 0, n);
+            String[] buvid = BilibiliCore.parseBuvid(new JSONObject(
+                    new String(o.toByteArray(), StandardCharsets.UTF_8)));
+            if (buvid != null)
+                prefs.edit().putString("biliBuvid3", buvid[0])
+                        .putString("biliBuvid4", buvid[1]).apply();
+        } catch (Exception ignored) {}
+    }
+
+    /**
+     * 留言 WBI 簽名 GET（v1.6.28）：回 -352 時刷新金鑰重簽一次，
+     * 仍 -352 交呼叫端白話明示，不假造留言。
+     */
+    private JSONObject biliCommentsSignedGet(String base,
+            LinkedHashMap<String, String> params) throws Exception {
+        ensureBiliBuvid();
+        JSONObject root = biliSignedGet(base, params);
+        if (root.optInt("code", 0) == -352) {
+            wbiMixin = ""; wbiMixinAt = 0;
+            root = biliSignedGet(base, params);
+        }
+        return root;
+    }
+
     private CommentsCore.Page fetchBilibiliComments(boolean firstPage)
             throws Exception {
         if (commentsBiliAid == 0) {
@@ -13680,20 +13750,21 @@ public class MainActivity extends Activity {
                         + "留言無法讀取（播放與字幕不受影響）。"
                         + "下一步：按「在官方開啟」到官方頁看留言。");
         }
-        StringBuilder url = new StringBuilder(
-                "https://api.bilibili.com/x/v2/reply/main?type=1&oid=")
-                .append(commentsBiliAid)
-                .append("&mode=").append(commentsSort == 0 ? 3 : 2)
-                .append("&ps=20");
+        // v1.6.28：留言介面需 WBI 簽名，未簽名回 -352。
+        LinkedHashMap<String, String> params = new LinkedHashMap<>();
+        params.put("type", "1");
+        params.put("oid", String.valueOf(commentsBiliAid));
+        params.put("mode", commentsSort == 0 ? "3" : "2");
+        params.put("ps", "20");
         if (!firstPage && !commentsBiliOffset.isEmpty()) {
             String pagination = new JSONObject()
                     .put("offset", commentsBiliOffset).toString();
-            url.append("&pagination_str=")
-                    .append(URLEncoder.encode(pagination, "UTF-8"));
+            params.put("pagination_str", pagination);
         }
         JSONObject root;
         try {
-            root = biliGetJson(url.toString());
+            root = biliCommentsSignedGet(
+                    "https://api.bilibili.com/x/v2/reply/main", params);
         } catch (Exception e) {
             int http = e.getMessage() != null
                     && e.getMessage().contains("412") ? 412 : 0;
@@ -13723,10 +13794,12 @@ public class MainActivity extends Activity {
         commentsBiliOffset = page.nextOffset;
         if (firstPage) {
             commentRows.clear();
+            commentSeenIds.clear();
             commentsList.removeAllViews();
         }
         ArrayList<CommentRow> added = new ArrayList<>();
-        for (CommentsCore.Comment c : page.comments) {
+        for (CommentsCore.Comment c
+                : CommentsCore.dedupe(page.comments, commentSeenIds)) {
             CommentRow row = new CommentRow();
             row.c = c;
             row.replyNextToken = c.replyContinuation;
@@ -13743,6 +13816,14 @@ public class MainActivity extends Activity {
                         ? CommentsCore.formatCount(page.totalCount) + " 則留言"
                         : "")
                 : page.countText;
+        if (commentRows.isEmpty()) {
+            // v1.6.28：空頁明示原因，不留空白留言區
+            commentsStatus.setText(CommentsCore.emptyReason(
+                    commentsYtId != null ? "YouTube" : "Bilibili",
+                    page.totalCount));
+            commentsMoreBtn.setVisibility(View.GONE);
+            return;
+        }
         commentsStatus.setText((commentsYtId != null
                 ? "YouTube 留言" : "Bilibili 留言")
                 + (count.isEmpty() ? "" : "（" + count + "）")
@@ -13839,13 +13920,18 @@ public class MainActivity extends Activity {
                     page = ytCommentsNext(row.replyNextToken);
                     row.replyNextToken = page.nextContinuation;
                 } else {
-                    String url = "https://api.bilibili.com/x/v2/reply/reply"
-                            + "?type=1&oid=" + commentsBiliAid
-                            + "&root=" + row.c.rpid
-                            + "&ps=20&pn=" + row.replyPage;
+                    LinkedHashMap<String, String> rparams =
+                            new LinkedHashMap<>();
+                    rparams.put("type", "1");
+                    rparams.put("oid", String.valueOf(commentsBiliAid));
+                    rparams.put("root", String.valueOf(row.c.rpid));
+                    rparams.put("ps", "20");
+                    rparams.put("pn", String.valueOf(row.replyPage));
                     JSONObject root;
                     try {
-                        root = biliGetJson(url);
+                        root = biliCommentsSignedGet(
+                                "https://api.bilibili.com/x/v2/reply/reply",
+                                rparams);
                     } catch (Exception e) {
                         int http = e.getMessage() != null
                                 && e.getMessage().contains("412") ? 412 : 0;
@@ -14133,24 +14219,126 @@ public class MainActivity extends Activity {
 
     private void refreshBiliQrStatus() {
         ui.post(() -> {
-            String uname = biliUname();
-            String text = biliLoggedIn()
-                    ? "Bilibili 已登入" + (uname.isEmpty() ? "" : "（帳號 "
-                            + uname + "）")
-                            + "：可用官方字幕軌、留言/彈幕發言（預覽確認）。"
-                    : "Bilibili 未登入：QR 掃碼登入後可用官方字幕軌、"
-                            + "留言/彈幕發言；不登入也能看公開留言與彈幕翻譯。";
-            if (biliQrStatus != null) biliQrStatus.setText(text);
+            boolean loggedIn = biliLoggedIn();
+            boolean expired = !loggedIn
+                    && prefs.getBoolean("biliSessionExpired", false);
+            String uname = loggedIn ? biliUname()
+                    : prefs.getString("biliUnameLast", "");
+            if (biliQrStatus != null)
+                biliQrStatus.setText(
+                        BiliQrCore.statusText(loggedIn, expired, uname));
             if (biliQrBtn != null)
-                biliQrBtn.setText(biliLoggedIn()
+                biliQrBtn.setText(loggedIn
                         ? "B站帳號：" + (uname.isEmpty() ? "已登入" : uname)
+                        : expired ? "B站登入已失效，點此重登"
                         : "B站 QR 登入");
         });
     }
 
     private void logoutBili() {
-        prefs.edit().remove("secure_bili_session").apply();
-        toast("Bilibili 已登出，session 已從本機清除");
+        prefs.edit().remove("secure_bili_session")
+                .remove("biliSessionExpired").remove("biliUnameLast")
+                .apply();
+        clearBiliCookiesFromWebView();
+        toast("Bilibili 已登出，session 與播放器 cookie 已清除");
+        refreshBiliQrStatus();
+    }
+
+    // v1.6.28：session 套用到播放器 WebView（只限 .bilibili.com），
+    // 官方頁/嵌入播放器呈登入狀態，解除未登入 30 秒試看/登入牆。
+    // 登入成功、App 啟動、每次載入 B站播放器前呼叫；登出/失效清除。
+    private void applyBiliCookiesToWebView() {
+        Map<String, String> session = biliSession();
+        if (session == null) return;
+        ui.post(() -> {
+            try {
+                CookieManager cm = CookieManager.getInstance();
+                cm.setAcceptCookie(true);
+                if (web != null)
+                    cm.setAcceptThirdPartyCookies(web, true);
+                for (String cookie
+                        : BiliQrCore.webViewCookieStrings(session)) {
+                    cm.setCookie("https://www.bilibili.com", cookie);
+                    cm.setCookie("https://player.bilibili.com", cookie);
+                }
+                cm.flush();
+            } catch (Exception ignored) {}
+        });
+    }
+
+    private void clearBiliCookiesFromWebView() {
+        ui.post(() -> {
+            try {
+                CookieManager cm = CookieManager.getInstance();
+                for (String cookie
+                        : BiliQrCore.webViewCookieClearStrings()) {
+                    cm.setCookie("https://www.bilibili.com", cookie);
+                    cm.setCookie("https://player.bilibili.com", cookie);
+                }
+                cm.flush();
+            } catch (Exception ignored) {}
+        });
+    }
+
+    private volatile long biliVerifyAt = 0;
+
+    /**
+     * 帳號驗證（nav）：明確失效才清 session＋標已失效引導重登；
+     * 網路/風控未知不誤判。背景執行，5 分鐘內不重複驗。
+     * onDone(state) 在背景執行緒回呼（可為 null）。
+     */
+    private void verifyBiliSession(boolean force,
+                                   java.util.function.IntConsumer onDone) {
+        if (!biliLoggedIn()) {
+            if (onDone != null) onDone.accept(BiliQrCore.NAV_EXPIRED);
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (!force && now - biliVerifyAt < 300000) {
+            if (onDone != null) onDone.accept(BiliQrCore.NAV_UNKNOWN);
+            return;
+        }
+        biliVerifyAt = now;
+        new Thread(() -> {
+            int state = BiliQrCore.NAV_UNKNOWN;
+            try {
+                BiliResp r = biliSessionRequest("GET",
+                        "https://api.bilibili.com/x/web-interface/nav",
+                        null);
+                JSONObject root = new JSONObject(r.body);
+                state = BiliQrCore.navState(root);
+                if (state == BiliQrCore.NAV_LOGGED_IN) {
+                    String uname = BiliQrCore.parseNavUname(root);
+                    if (uname != null && !uname.isEmpty()
+                            && !uname.equals(biliUname())) {
+                        String raw = secureGet("bili_session");
+                        if (raw != null) {
+                            JSONObject store = new JSONObject(raw);
+                            store.put("uname", uname);
+                            securePut("bili_session", store.toString());
+                        }
+                    }
+                    prefs.edit().remove("biliSessionExpired").apply();
+                    applyBiliCookiesToWebView();
+                } else if (state == BiliQrCore.NAV_EXPIRED) {
+                    markBiliSessionExpired();
+                }
+            } catch (Exception ignored) {
+                state = BiliQrCore.NAV_UNKNOWN;
+            }
+            refreshBiliQrStatus();
+            if (onDone != null) onDone.accept(state);
+        }, "bili-verify").start();
+    }
+
+    private void markBiliSessionExpired() {
+        String uname = biliUname();
+        prefs.edit().remove("secure_bili_session")
+                .putBoolean("biliSessionExpired", true)
+                .putString("biliUnameLast", uname).apply();
+        clearBiliCookiesFromWebView();
+        ui.post(() -> toast("Bilibili 登入已失效，請重新登入"
+                + "（未登入播 B站影片可能只試看 30 秒）"));
         refreshBiliQrStatus();
     }
 
@@ -14253,8 +14441,19 @@ public class MainActivity extends Activity {
         title.setTypeface(Typeface.DEFAULT_BOLD);
         box.addView(title);
         TextView guide = infoText(); guide.setTextColor(C_TEXT);
-        guide.setText("同支手機：跳 B站 App 或存相簿掃描；也可另一裝置掃碼。QR 有效 180 秒。");
+        guide.setText("同支手機不用掃自己螢幕：①按下方「用 B站 App 確認登入」"
+                + " ②在 B站 App 按確認 ③回本 App 自動完成。QR 有效 180 秒。");
         box.addView(guide);
+        Button sameDeviceBtn = btn("用 B站 App 確認登入");
+        stylePrimary(sameDeviceBtn);
+        sameDeviceBtn.setMinHeight(dp(56));
+        sameDeviceBtn.setOnClickListener(v -> openBiliAppForQr());
+        LinearLayout.LayoutParams sdLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        sdLp.topMargin = dp(10); sdLp.bottomMargin = dp(10);
+        sameDeviceBtn.setLayoutParams(sdLp);
+        box.addView(sameDeviceBtn);
         android.widget.ImageView qrView = new android.widget.ImageView(this);
         qrView.setImageBitmap(biliQrBitmap);
         qrView.setBackgroundColor(Color.WHITE);
@@ -14270,21 +14469,30 @@ public class MainActivity extends Activity {
         box.addView(status);
         TextView countdown = infoText(); countdown.setTextColor(C_ACCENT);
         box.addView(countdown);
+        TextView backupGuide = infoText();
+        backupGuide.setText("備援一：存 QR 到相簿→開 B站 App「掃一掃」→相簿選這張圖。"
+                + "備援二：另一台裝置開 B站 App 掃上方 QR。");
+        box.addView(backupGuide);
+        LinearLayout backupRow = new LinearLayout(this);
+        Button saveBtn = btn("存 QR 到相簿掃描");
+        saveBtn.setOnClickListener(v -> saveQrToGallery());
+        Button officialBtn = btn("改用 B站官方登入頁");
+        officialBtn.setOnClickListener(v -> openBiliOfficialLogin());
+        for (Button b : new Button[]{saveBtn, officialBtn}) {
+            b.setMinWidth(0); b.setMinHeight(dp(52)); b.setTextSize(13);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            lp.setMarginEnd(dp(8)); lp.topMargin = dp(8);
+            b.setLayoutParams(lp);
+            backupRow.addView(b);
+        }
+        box.addView(backupRow);
+        ScrollView qrScroll = new ScrollView(this);
+        qrScroll.addView(box);
         AlertDialog dialog = new AlertDialog.Builder(this)
-                .setView(box)
-                .setPositiveButton("開 B站 App 確認",
-                        (d, w) -> { openBiliAppForQr(); })
-                .setNeutralButton("存到相簿",
-                        (d, w) -> saveQrToGallery())
+                .setView(qrScroll)
                 .setNegativeButton("取消", (d, w) -> biliQrGen++)
                 .create();
-        // 按鈕不關閉對話框（還要等掃碼結果）
-        dialog.setOnShowListener(d -> {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-                    .setOnClickListener(v -> openBiliAppForQr());
-            dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
-                    .setOnClickListener(v -> saveQrToGallery());
-        });
         dialog.setCanceledOnTouchOutside(false);
         dialog.show();
         final long generatedAt = System.currentTimeMillis();
@@ -14350,22 +14558,54 @@ public class MainActivity extends Activity {
                                 : cookies.entrySet())
                             store.put(e.getKey(), e.getValue());
                         securePut("bili_session", store.toString());
-                        String uname = fetchBiliUname();
+                        // v1.6.28 防假成功：先以 nav 驗證帳號，
+                        // 明確失效不宣稱成功；網路未知保留憑證並明示。
+                        String uname = "";
+                        int navState = BiliQrCore.NAV_UNKNOWN;
+                        try {
+                            BiliResp nav = biliSessionRequest("GET",
+                                    "https://api.bilibili.com"
+                                            + "/x/web-interface/nav", null);
+                            JSONObject navRoot = new JSONObject(nav.body);
+                            navState = BiliQrCore.navState(navRoot);
+                            String u = BiliQrCore.parseNavUname(navRoot);
+                            if (u != null) uname = u;
+                        } catch (Exception ignored) {}
+                        if (navState == BiliQrCore.NAV_EXPIRED) {
+                            prefs.edit().remove("secure_bili_session")
+                                    .apply();
+                            ui.post(() -> status.setText(
+                                    "掃碼完成但帳號驗證未通過（登入未生效）。"
+                                            + "下一步：重新產生 QR 再確認，"
+                                            + "或改用 B站官方登入頁。"));
+                            return;
+                        }
                         if (!uname.isEmpty()) {
                             store.put("uname", uname);
                             securePut("bili_session", store.toString());
                         }
+                        prefs.edit().remove("biliSessionExpired")
+                                .remove("biliUnameLast").apply();
+                        biliVerifyAt = System.currentTimeMillis();
+                        applyBiliCookiesToWebView();
+                        final String fUname = uname;
+                        final boolean verified =
+                                navState == BiliQrCore.NAV_LOGGED_IN;
                         biliQrGen++;
                         ui.post(() -> {
                             dialog.dismiss();
-                            toast("Bilibili 登入成功"
-                                    + (uname.isEmpty() ? ""
-                                            : "（帳號 " + uname + "）"));
+                            toast(verified
+                                    ? "Bilibili 登入成功"
+                                            + (fUname.isEmpty() ? ""
+                                                    : "（帳號 " + fUname + "）")
+                                    : "已取得 Bilibili 登入憑證，帳號驗證"
+                                            + "暫未完成（網路），稍後自動再驗");
                             refreshBiliQrStatus();
                             setStatus("Bilibili 已登入"
-                                    + (uname.isEmpty() ? ""
-                                            : "（帳號 " + uname + "）")
-                                    + "：可用官方字幕軌、留言/彈幕發言"
+                                    + (fUname.isEmpty() ? ""
+                                            : "（帳號 " + fUname + "）")
+                                    + "：播放器已套用登入狀態，"
+                                    + "可用官方字幕軌、留言/彈幕發言"
                                     + "（預覽確認才送）。");
                         });
                         return;
@@ -14385,19 +14625,142 @@ public class MainActivity extends Activity {
     }
 
     private void openBiliAppForQr() {
+        if (!BiliQrCore.isPassportQrUrl(biliQrUrl)) {
+            toast("QR 連結異常，請重新產生；或改存相簿掃描");
+            return;
+        }
+        // 主路徑：指定 B站 App 接 passport 連結確認（同機免掃碼）
         try {
             Intent intent = new Intent(Intent.ACTION_VIEW,
                     Uri.parse(biliQrUrl));
             intent.setPackage("tv.danmaku.bili");
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             startActivity(intent);
-            toast("已嘗試跳 Bilibili App 確認登入；"
-                    + "若 App 未接手，請改存相簿掃描或另一裝置掃碼");
+            toast("在 B站 App 按確認登入後，回本 App 自動完成");
+            return;
+        } catch (Exception ignored) {}
+        // 備援：不指定套件，讓系統選能開此連結的 App
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW,
+                    Uri.parse(biliQrUrl));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+            toast("請選 Bilibili App 開啟並確認登入，再回本 App");
         } catch (Exception e) {
             toast("跳 B站 App 失敗（未安裝或不支援此連結）："
-                    + "請改「存到相簿」用掃一掃相簿掃描，"
-                    + "或用另一台裝置掃碼");
+                    + "請改「存 QR 到相簿掃描」，或用另一台裝置掃碼，"
+                    + "或改用 B站官方登入頁");
         }
+    }
+
+    /**
+     * 官方登入頁備援（v1.6.28）：帳號密碼/簡訊只輸入 B站官方頁，
+     * 本 App 不讀取不保存密碼；登入後 cookie 由 CookieManager
+     * 取回、加密存本機並套用到播放器，登出清除。B站可能對
+     * WebView 登入加驗證/風控，失敗請改 QR 同機確認。
+     */
+    private void openBiliOfficialLogin() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackgroundColor(C_BG);
+        box.setPadding(dp(14), dp(12), dp(14), dp(12));
+        TextView guide = infoText(); guide.setTextColor(C_TEXT);
+        guide.setText("在 B站官方頁登入（密碼只進 B站，本 App 不讀取不保存）；"
+                + "登入完成自動套用到播放器。");
+        box.addView(guide);
+        WebView loginWeb = new WebView(this);
+        WebSettings lws = loginWeb.getSettings();
+        lws.setJavaScriptEnabled(true);
+        lws.setDomStorageEnabled(true);
+        lws.setUserAgentString(MOBILE_UA);
+        CookieManager.getInstance().setAcceptCookie(true);
+        CookieManager.getInstance()
+                .setAcceptThirdPartyCookies(loginWeb, true);
+        int h = (int) (getResources().getDisplayMetrics().heightPixels
+                * 0.62);
+        loginWeb.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, h));
+        box.addView(loginWeb);
+        final boolean[] completing = {false};
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setView(box)
+                .setPositiveButton("登入完成，檢查狀態", null)
+                .setNegativeButton("取消", null)
+                .create();
+        Runnable checkLogin = () -> {
+            if (completing[0]) return;
+            String header = CookieManager.getInstance()
+                    .getCookie("https://www.bilibili.com");
+            Map<String, String> cookies =
+                    BiliQrCore.parseCookieHeader(header);
+            if (!BiliQrCore.hasSession(cookies)) return;
+            completing[0] = true;
+            new Thread(() -> {
+                try {
+                    JSONObject store = new JSONObject();
+                    for (Map.Entry<String, String> e : cookies.entrySet())
+                        store.put(e.getKey(), e.getValue());
+                    securePut("bili_session", store.toString());
+                    BiliResp nav = biliSessionRequest("GET",
+                            "https://api.bilibili.com/x/web-interface/nav",
+                            null);
+                    JSONObject navRoot = new JSONObject(nav.body);
+                    int state = BiliQrCore.navState(navRoot);
+                    if (state == BiliQrCore.NAV_EXPIRED) {
+                        prefs.edit().remove("secure_bili_session").apply();
+                        completing[0] = false;
+                        ui.post(() -> toast("官方頁登入未生效，"
+                                + "請完成驗證後再按「登入完成，檢查狀態」，"
+                                + "或改 QR 同機確認"));
+                        return;
+                    }
+                    String uname = BiliQrCore.parseNavUname(navRoot);
+                    if (uname != null && !uname.isEmpty()) {
+                        store.put("uname", uname);
+                        securePut("bili_session", store.toString());
+                    }
+                    prefs.edit().remove("biliSessionExpired")
+                            .remove("biliUnameLast").apply();
+                    biliVerifyAt = System.currentTimeMillis();
+                    biliQrGen++;
+                    applyBiliCookiesToWebView();
+                    ui.post(() -> {
+                        dialog.dismiss();
+                        toast("Bilibili 登入成功"
+                                + (uname == null || uname.isEmpty() ? ""
+                                        : "（帳號 " + uname + "）"));
+                        refreshBiliQrStatus();
+                    });
+                } catch (Exception e) {
+                    completing[0] = false;
+                    ui.post(() -> toast("登入狀態檢查失敗（網路），"
+                            + "稍後按「登入完成，檢查狀態」重試"));
+                }
+            }, "bili-official-login").start();
+        };
+        loginWeb.setWebViewClient(new WebViewClient() {
+            @Override public void onPageFinished(WebView view, String url) {
+                super.onPageFinished(view, url);
+                if (url != null && BilibiliCore.allowedHost(url)
+                        && !url.contains("passport.bilibili.com"))
+                    checkLogin.run();
+            }
+        });
+        dialog.setOnShowListener(d -> dialog
+                .getButton(AlertDialog.BUTTON_POSITIVE)
+                .setOnClickListener(v -> {
+                    String header = CookieManager.getInstance()
+                            .getCookie("https://www.bilibili.com");
+                    if (!BiliQrCore.hasSession(
+                            BiliQrCore.parseCookieHeader(header))) {
+                        toast("尚未偵測到登入：請先在上方官方頁完成登入");
+                        return;
+                    }
+                    checkLogin.run();
+                }));
+        dialog.setOnDismissListener(d -> loginWeb.destroy());
+        dialog.show();
+        loginWeb.loadUrl("https://passport.bilibili.com/login");
     }
 
     private void saveQrToGallery() {
@@ -14429,22 +14792,16 @@ public class MainActivity extends Activity {
         }, "bili-qr-save").start();
     }
 
-    /** nav 查帳號名稱；session 過期（-101）清除並引導重登。 */
+    /** nav 查帳號名稱；明確失效標已失效引導重登（v1.6.28）。 */
     private String fetchBiliUname() {
         try {
             BiliResp r = biliSessionRequest("GET",
                     "https://api.bilibili.com/x/web-interface/nav", null);
             JSONObject root = new JSONObject(r.body);
+            if (BiliQrCore.navState(root) == BiliQrCore.NAV_EXPIRED
+                    && biliLoggedIn())
+                markBiliSessionExpired();
             String uname = BiliQrCore.parseNavUname(root);
-            if (uname == null && root.optInt("code", 0) == -101
-                    && biliLoggedIn()) {
-                prefs.edit().remove("secure_bili_session").apply();
-                ui.post(() -> {
-                    refreshBiliQrStatus();
-                    toast("Bilibili 登入已過期，請重新 QR 掃碼登入");
-                });
-                return "";
-            }
             return uname == null ? "" : uname;
         } catch (Exception e) {
             return "";
@@ -14526,7 +14883,38 @@ public class MainActivity extends Activity {
         toast("載入官方字幕「" + label + "」中…");
         net.execute(() -> {
             try {
-                BiliResp r = biliSessionRequest("GET", url, null);
+                // v1.6.28：字幕檔在 hdslb CDN，舊版被網域檢查擋下。
+                // 放行 hdslb/bilibili 官方網域；session 只送
+                // bilibili.com，不送 hdslb。
+                BiliResp r;
+                if (BilibiliCore.allowedHost(url)) {
+                    r = biliSessionRequest("GET", url, null);
+                } else if (BilibiliCore.subtitleFileAllowedHost(url)) {
+                    HttpURLConnection c = open(url, "GET", 20000);
+                    c.setRequestProperty("User-Agent",
+                            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                                    + "AppleWebKit/537.36 (KHTML, like Gecko) "
+                                    + "Chrome/131.0 Safari/537.36");
+                    c.setRequestProperty("Referer",
+                            "https://www.bilibili.com/");
+                    r = new BiliResp();
+                    r.code = c.getResponseCode();
+                    InputStream in = r.code >= 200 && r.code < 300
+                            ? c.getInputStream() : c.getErrorStream();
+                    if (in != null) {
+                        ByteArrayOutputStream o = new ByteArrayOutputStream();
+                        byte[] b = new byte[16384]; int n;
+                        while ((n = in.read(b)) > 0 && o.size() < 4000000)
+                            o.write(b, 0, n);
+                        r.body = new String(o.toByteArray(),
+                                StandardCharsets.UTF_8);
+                    }
+                    if (r.code < 200 || r.code >= 300)
+                        throw new Exception("字幕檔下載失敗（HTTP "
+                                + r.code + "）");
+                } else {
+                    throw new Exception("字幕檔網址不在官方網域，已拒絕");
+                }
                 JSONObject root = new JSONObject(r.body);
                 JSONArray body = root.optJSONArray("body");
                 if (body == null || body.length() == 0)

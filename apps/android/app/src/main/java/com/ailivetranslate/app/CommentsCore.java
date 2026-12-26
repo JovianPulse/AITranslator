@@ -485,6 +485,34 @@ public final class CommentsCore {
         return c;
     }
 
+    /**
+     * 留言去重（v1.6.28）：分頁/置頂重複回傳時只留第一次。
+     * seenIds 由呼叫端跨頁持有；回傳實際新增清單（原順序）。
+     */
+    public static List<Comment> dedupe(List<Comment> incoming,
+                                       java.util.Set<String> seenIds) {
+        List<Comment> out = new ArrayList<>();
+        if (incoming == null) return out;
+        for (Comment c : incoming) {
+            if (c == null) continue;
+            String id = c.id == null ? "" : c.id;
+            if (!id.isEmpty() && seenIds != null && !seenIds.add(id))
+                continue;
+            out.add(c);
+        }
+        return out;
+    }
+
+    /** 空頁（非關閉）白話原因，避免留言區空白無說明。 */
+    public static String emptyReason(String platform, long totalCount) {
+        if (totalCount > 0)
+            return platform + " 顯示有 " + formatCount(totalCount)
+                    + " 則留言，但這次未回傳內容（可能需登入或暫時限制）。"
+                    + "下一步：重新整理，或按「在官方開啟」確認。";
+        return platform + " 這次沒有回傳留言（可能已關閉、僅限會員，"
+                + "或暫時限制）。下一步：重新整理，或按「在官方開啟」確認。";
+    }
+
     /** Bilibili 評論 API 錯誤白話（412 風控/需登入/關閉）。 */
     public static String bilibiliErrorText(int httpCode, int apiCode,
                                            String apiMessage) {
@@ -493,6 +521,10 @@ public final class CommentsCore {
                     + "播放與字幕不受影響。下一步：稍後再按重新整理，"
                     + "或按「在 Bilibili 開啟」到官方頁看留言。"
                     + "愛翻譯不讀 Cookie、不偽造身分繞風控。";
+        if (apiCode == -352)
+            return "Bilibili 留言驗證未通過（code -352）：已自動更新簽名"
+                    + "重試仍失敗，可能是暫時風控。下一步：稍後重新整理，"
+                    + "或按「在 Bilibili 開啟」看留言；播放與字幕不受影響。";
         if (apiCode == -101)
             return "Bilibili 回應需登入才能看這支影片的留言（code -101）。"
                     + "下一步：按「B站 QR 登入」掃碼登入後再讀，"

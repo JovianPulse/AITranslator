@@ -153,6 +153,23 @@ public final class BilibiliCore {
         return host.equals("bilibili.com") || host.endsWith(".bilibili.com");
     }
 
+    /**
+     * 官方字幕檔網域放行（v1.6.28）：player/v2 回的 subtitle_url 在
+     * aisubtitle.hdslb.com 等 hdslb CDN，舊版只准 bilibili.com 把
+     * 字幕檔擋下。只准 https＋hdslb.com/bilibili.com 網域；呼叫端
+     * 不得把 session cookie 送到 hdslb（只送 bilibili.com）。
+     */
+    public static boolean subtitleFileAllowedHost(String url) {
+        if (url == null) return false;
+        Matcher m = Pattern.compile("^https://([^/:?#]+)",
+                Pattern.CASE_INSENSITIVE).matcher(url.trim());
+        if (!m.find()) return false;
+        String host = m.group(1).toLowerCase(Locale.ROOT);
+        return host.equals("hdslb.com") || host.endsWith(".hdslb.com")
+                || host.equals("bilibili.com")
+                || host.endsWith(".bilibili.com");
+    }
+
     /** 官方嵌入播放器 URL（官方分享碼格式：isOutside＋aid＋bvid＋cid＋p
      *  已知多少帶多少；只帶 bvid 部分影片會顯示「視頻連結失效」錯誤頁，
      *  cid 必須是該分 P 的 cid）。彈幕預設關（不遮翻譯字幕）。 */
@@ -329,6 +346,29 @@ public final class BilibiliCore {
         String f = slash >= 0 ? url.substring(slash + 1) : url;
         int dot = f.indexOf('.');
         return dot > 0 ? f.substring(0, dot) : f;
+    }
+
+    /**
+     * finger/spi 回應取匿名 buvid3/buvid4（v1.6.28）：留言介面
+     * 除 WBI 簽名外還檢查此官方發給瀏覽器的裝置 cookie，缺了回
+     * -352（2026-12-26 真連線驗證：未簽名 -352、簽名 -352、
+     * 簽名＋buvid code 0）。非登入憑證、不偽造 session。
+     */
+    public static String[] parseBuvid(JSONObject spi) {
+        JSONObject d = spi == null ? null : spi.optJSONObject("data");
+        if (d == null) return null;
+        String b3 = d.optString("b_3", ""), b4 = d.optString("b_4", "");
+        if (b3.isEmpty() || b3.contains(";") || b3.contains(" "))
+            return null;
+        if (b4.contains(";") || b4.contains(" ")) b4 = "";
+        return new String[]{b3, b4};
+    }
+
+    public static String buvidCookieHeader(String b3, String b4) {
+        if (b3 == null || b3.isEmpty()) return "";
+        String h = "buvid3=" + b3;
+        if (b4 != null && !b4.isEmpty()) h += "; buvid4=" + b4;
+        return h;
     }
 
     /** 簽名 query（原樣送出，不要讓 HTTP 函式庫重新編碼）。 */
